@@ -1,0 +1,13 @@
+[package]
+name = "office-mcp"
+description = "The local MCP HTTP server and its tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+office-core.workspace = true

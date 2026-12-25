@@ -1,0 +1,16 @@
+[package]
+name = "office-engine"
+description = "The live state of each office floor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+office-core.workspace = true
+office-harnesses.workspace = true
+office-machines.workspace = true
+office-mcp.workspace = true

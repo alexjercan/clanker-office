@@ -1,17 +1,82 @@
 {
-  description = "A very basic flake for Rust";
+  description = "Clanker Office: a GUI app for visualizing agent teams";
 
   inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs?ref=nixos-unstable";
+    # The C reference renders its fonts with the Raylib of this revision.
+    nixpkgs.url = "github:nixos/nixpkgs/23bf3288d87fd6d46b0f2ef6e7050b770839f5d6";
     flake-parts.url = "github:hercules-ci/flake-parts";
-    rust-flake.url = "github:juspay/rust-flake";
+    rust-flake = {
+      url = "github:juspay/rust-flake";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.rust-overlay.url = "github:oxalica/rust-overlay";
+    };
   };
 
-  outputs = inputs: {
-    packages = builtins.mapAttrs (system: pkgs: {
-      hello = pkgs.hello;
+  outputs = inputs @ {flake-parts, ...}:
+    flake-parts.lib.mkFlake {inherit inputs;} {
+      systems = ["x86_64-linux" "aarch64-linux"];
 
-      default = inputs.self.packages.${system}.hello;
-    }) inputs.nixpkgs.legacyPackages;
-  };
+      imports = [
+        inputs.rust-flake.flakeModules.default
+        inputs.rust-flake.flakeModules.nixpkgs
+      ];
+
+      perSystem = {
+        config,
+        self',
+        pkgs,
+        lib,
+        ...
+      }: let
+        libraryCrate = {autoWire = ["clippy"];};
+        ciTools = [pkgs.python3 pkgs.xdotool pkgs.xorg-server pkgs.imagemagick pkgs.shared-mime-info];
+      in {
+        rust-project.crates = {
+          office-core = libraryCrate;
+          office-harnesses = libraryCrate;
+          office-machines = libraryCrate;
+          office-mcp = libraryCrate;
+          office-engine = libraryCrate;
+          office-sim = libraryCrate;
+          office-app = {
+            autoWire = ["clippy"];
+            crane = {
+              args.buildInputs = [pkgs.raylib];
+              extraBuildArgs = {
+                # The tests start real processes and an X server. Run them with the ci shell.
+                doCheck = false;
+                postInstall = ''
+                  mkdir -p $out/share/office
+                  cp -r --no-preserve=mode ${./assets} $out/share/office/assets
+                  cp -r --no-preserve=mode ${./extension} $out/share/office/extension
+                '';
+                meta.mainProgram = "office";
+              };
+            };
+          };
+        };
+
+        packages = let
+          office = config.rust-project.crates.office-app.crane.outputs.drv.crate;
+        in {
+          inherit office;
+          default = office;
+        };
+
+        devShells = {
+          default = pkgs.mkShell {
+            inputsFrom = [self'.devShells.rust];
+            packages = ciTools;
+          };
+          # A runner without a GPU uses the software renderer of Mesa.
+          ci = pkgs.mkShell {
+            inputsFrom = [self'.devShells.rust];
+            packages = ciTools;
+            LD_LIBRARY_PATH = "${lib.getLib pkgs.mesa}/lib";
+            LIBGL_DRIVERS_PATH = "${lib.getLib pkgs.mesa}/lib/dri";
+            __GLX_VENDOR_LIBRARY_NAME = "mesa";
+          };
+        };
+      };
+    };
 }

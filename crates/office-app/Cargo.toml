@@ -1,0 +1,22 @@
+[package]
+name = "office-app"
+description = "The Clanker Office window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+office-core.workspace = true
+office-engine.workspace = true
+office-sim.workspace = true
+
+[build-dependencies]
+pkg-config = "0.3"
+
+[[bin]]
+name = "office"
+path = "src/main.rs"

@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/office-core",
+    "crates/office-harnesses",
+    "crates/office-machines",
+    "crates/office-mcp",
+    "crates/office-engine",
+    "crates/office-sim",
+    "crates/office-app",
+]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[workspace.dependencies]
+office-core = { path = "crates/office-core" }
+office-harnesses = { path = "crates/office-harnesses" }
+office-machines = { path = "crates/office-machines" }
+office-mcp = { path = "crates/office-mcp" }
+office-engine = { path = "crates/office-engine" }
+office-sim = { path = "crates/office-sim" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "process", "sync", "time", "signal"] }
+libc = "0.2"
+sha2 = "0.10"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+debug = "line-tables-only"
