@@ -1,0 +1,41 @@
+You are implementing **Clanker Office (Rust v2)** in `/home/alex/personal/clanker-office` from the complete specification under `clanker/spec/`.
+
+## Objective
+Build the standalone Rust + Raylib implementation of Clanker Office so that it **looks and behaves identically** to the C reference implementation documented in `clanker/spec/`, while natively implementing the v2 architecture from day one:
+1. **Pixel-exact visual & UX parity** with `clanker/spec/ui-catalog.md`, `clanker/spec/visual-reference.html`, `clanker/spec/screenshots/*.png`, and `clanker/spec/room-sim-assets.md` (all 3 JSON CRT themes, day/evening/night lighting, wall clock, speech bubbles, floating badges, tooltips, draggable scrollbars, keyboard shortcuts, and every modal window).
+2. **Full backend & 5-harness parity** with `clanker/spec/backend-and-mcp.md` (`claude`, `pi`, `codex`, `agy`, `copilot`, local async MCP HTTP server with all built-in tools and field-specific `isError: true` validation errors, Away/failover temporary lead, 1h job / 24h printer retention, voice dictation, browser review integration, and persisted v2 JSON/JSONL state).
+3. **v2 native features** from `clanker/spec/v2-architecture.md`:
+   - Multi-Floor Live Offices (per-floor state, zero cross-floor agent ID collisions, non-blocking async backend + UI event drain, clean eviction).
+   - Transparent Wake-on-Demand & Idle Auto-Sleep (`Zzz` badge, safe sleep invariants, `"sleeping"` MCP state, `Failed`/`Away` strictly separate from `Sleeping`).
+   - Pixel-Art Elevator replacing `door.png` (`F1`/`F2` LED indicator, sliding-door animation, stable floor numbers in `recent.json`, Building Directory live status indicators).
+   - Tightened 30x16 room layout with 6 bottom-row Pluggable Machine bays (`y = 14`, standing row `y = 13` facing `DOWN`), unified `OfficeMachine` trait, per-floor scoped MCP tools (`<machine_id>__<tool_name>`), and user-state trust approval gate for `.office/machines.json`.
+
+## Hard Repository & Build Constraints
+- **`flake.nix` MUST use `flake-parts` and `rust-flake`** (wire the existing inputs in `flake.nix`, generate `flake.lock`, and provide `packages.default`, `packages.office`, `devShells.default`, and `devShells.ci` with Raylib, Xvfb, xdotool, ImageMagick, and Python).
+- **`README.md`** stays minimal with only the overview and `## Quickstart` section; keep all docs under `clanker/`.
+- **Strict engineering conventions:**
+  - No silent fallbacks: surface errors clearly.
+  - No magic strings: use typed enums and named constants.
+  - No arbitrary fixed string caps on user-facing text (to-do descriptions, `ask_user`, messages, initial instructions, presets, coffee table drafts) and no 256 KiB HTTP response cap.
+  - Keep `Iosevka-Term.ttf`, pixel-art generators (`gen_assets.py` updated for `elevator.png` + `Zzz` frames in `badges.png`), SFX generator (`gen_sfx.py`), and all 3 JSON CRT theme files bundled and resolved relative to the installed binary (`../share/office/...`).
+
+## Required Reading Order (Before Writing Code)
+1. `clanker/spec/README.md`
+2. `clanker/spec/v2-architecture.md`
+3. `clanker/spec/room-sim-assets.md`
+4. `clanker/spec/backend-and-mcp.md`
+5. `clanker/spec/ui-catalog.md` and `clanker/spec/visual-reference.html` (inspect the reference PNGs in `clanker/spec/screenshots/` directly!)
+
+## Execution & Visual-Parity Loop (MANDATORY)
+Work in clean, tested milestones and commit after each verified milestone:
+1. **Milestone 1 - Nix Flake & Workspace Scaffold:** Wire `flake.nix` with `flake-parts` + `rust-flake`, create the Cargo workspace (`office-core`, `office-harnesses`, `office-mcp`, `office-machines`, `office-sim`, `office-app`), port assets/themes/SFX + generators (`elevator.png`, `Zzz` badges), verify `nix build` and `nix develop .#ci --command cargo test`.
+2. **Milestone 2 - Core, Persistence, 5 Harnesses & Async MCP Server:** Implement `office-core`, `office-harnesses`, `office-mcp`, Away/failover, Wake-on-Demand & Auto-Sleep, and unit/integration tests with fake CLI fixtures covering all 5 harnesses and all MCP tools/errors.
+3. **Milestone 3 - Room Map, Simulation, Themes, SFX & All UI Windows:** Implement the 30x16 room, BFS pathfinding, Elevator, `Zzz`, 6-bay Pluggable Machines (`OfficeMachine` + trust-gated `.office/machines.json` + generic Machine Inspector), all 3 CRT themes, day/evening/night lighting, SFX, and every UI window (Desk Monitor Chat/Settings, Whiteboard, Printer, Server Rack, Coffee Table, Building Directory, Clock Settings) with draggable scrollbars and exact keyboard shortcuts.
+4. **Milestone 4 - Visual Parity Verification Loop (DO NOT STOP UNTIL IT MATCHES):**
+   - Run an automated headless Xvfb screenshot harness inside `nix develop .#ci` that renders every screen, modal, tab, lighting mode, and all 3 CRT themes in your Rust Office app.
+   - Visually inspect your captured screenshots side-by-side against the reference PNGs in `clanker/spec/screenshots/` (and compute pixel/structural diffs where applicable).
+   - **Loop until it looks and behaves the same:** Fix every visual discrepancy (colors, borders, bevels, font sizes, padding, alignment, scrollbar hitboxes, icons, badges, hover outlines, tooltips, lighting, clock hands), re-capture, and re-verify until every screen matches the reference screenshots (accounting only for the intentional v2 additions: Elevator, `Zzz`, tightened desk/lounge rows, and 6 bottom machine bays).
+5. **Milestone 5 - Full End-to-End Verification:**
+   - Run the full test suite (`cargo test` + headless Xvfb GUI tests covering multi-floor live switching, background work, auto-sleep + wake-on-demand, elevator/eviction, pluggable machine trust + tool routing, and all 3 CRT themes).
+   - Verify `nix build` succeeds cleanly and the packaged binary runs from an arbitrary working directory.
+   - Report what was verified, any remaining intentional differences, and keep all commits clean on `master`.

@@ -1,0 +1,1409 @@
+# Office UI visual catalog
+
+This document specifies each Office screen: look, layout, controls, texts, and
+input. The reference is the C and raylib application at commit `2b277fb` of
+`dynamic-linking`. Source paths below are relative to `modules/office/` there.
+
+Related documents:
+
+- [Room, simulation, assets](room-sim-assets.md): tile geometry, draw order,
+  sprites, light numbers, the full theme color table, and sound cues.
+- [Backend and MCP](backend-and-mcp.md): what the agents, jobs, files, and
+  settings do behind these screens.
+
+## How to read the screenshots
+
+- All images are lossless captures of the running application under Xvfb with
+  the software renderer.
+- Images of 960 x 540 come from the module host. Its window has the 960 x 512
+  room and a 28-pixel loader status bar. The dark strip at the bottom is that
+  bar, not a part of the Office. The standalone Office has no strip.
+- Room and UI scale is 1 unless the text says something else.
+- Where a screen has a row of three images, the order is Warm Amber CRT
+  (`warm-amber`, the default), Phosphor Green CRT (`phosphor-green`), and 90s
+  Cozy Pixel OS (`retro-90s`). One image alone uses Warm Amber,
+  unless its text names another theme.
+- Agents, models, and paths in the images are test data. The desk names `pi`,
+  `claude`, `agy`, `codex`, and `copilot` are test employees.
+- Quoted texts are exact. Three UI texts use characters outside ASCII. This
+  document writes them as names: MIDDLE DOT (U+00B7), MULTIPLICATION SIGN
+  (U+00D7), and RIGHT ARROW (U+2192).
+
+## Contents
+
+1. [Main room](#1-main-room)
+2. [Desk computer](#2-desk-computer)
+3. [Whiteboard](#3-whiteboard)
+4. [Printer](#4-printer)
+5. [Server rack](#5-server-rack)
+6. [Coffee table](#6-coffee-table)
+7. [Building Directory](#7-building-directory)
+8. [Clock settings](#8-clock-settings)
+9. [Shared UI primitives](#9-shared-ui-primitives)
+10. [Keyboard and mouse summary](#10-keyboard-and-mouse-summary)
+11. [Known gaps](#11-known-gaps)
+
+## 1. Main room
+
+Sources: `office.c`, `office_tooltip.c`, `office_ui_toast.c`,
+`office_ui_bubble.c`, `office_light.c`.
+
+The room is 30 x 16 tiles of 32 pixels (960 x 512). It uses the largest whole
+scale that fits and is centered. The room art does not change with the theme.
+Nameplates, tooltips, and windows do.
+
+### 1.1 Themes and light
+
+Day, 12:00. Neutral light, lamps off.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![room-day, warm-amber](screenshots/room-day-warm-amber.png) | ![room-day, phosphor-green](screenshots/room-day-phosphor-green.png) | ![room-day, retro-90s](screenshots/room-day-retro-90s.png) |
+
+Evening, 18:30. Warm tint, lamps on.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![room-evening, warm-amber](screenshots/room-evening-warm-amber.png) | ![room-evening, phosphor-green](screenshots/room-evening-phosphor-green.png) | ![room-evening, retro-90s](screenshots/room-evening-retro-90s.png) |
+
+Night, 23:30. Dark blue tint, lamp pools, night sky in the windows.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![room-night, warm-amber](screenshots/room-night-warm-amber.png) | ![room-night, phosphor-green](screenshots/room-night-phosphor-green.png) | ![room-night, retro-90s](screenshots/room-night-retro-90s.png) |
+
+| Start (local time) | Look | Lamps |
+| --- | --- | --- |
+| 06:00 | Morning, light peach tint | Off |
+| 09:00 | Day, no tint | Off |
+| 17:00 | Evening, warm tint | On |
+| 21:00 | Night, dark blue tint | On |
+
+Each look fades in for 90 minutes after its start. The exact numbers are in
+[room-sim-assets.md](room-sim-assets.md). The light changes the room only.
+Names, badges, tooltips, and windows keep their full brightness.
+
+Morning. The lamps are off and the sky is peach.
+
+![light-morning](screenshots/light-morning.png)
+
+During a fade, the window art and the lamps are a blend of two looks.
+
+![light-fade](screenshots/light-fade.png)
+
+### 1.2 Wall clock
+
+The clock shows the local time. The minute hand is red and long, the hour hand
+is dark and short. There is no seconds hand. A pointer over the clock shows its
+name, the time as `HH:MM`, and "Click for the settings". A click opens the
+[clock settings](#8-clock-settings).
+
+Clock tooltip at 06:30.
+
+![light-clock-tooltip](screenshots/light-clock-tooltip.png)
+
+### 1.3 Hover outline and tooltips
+
+An agent or a prop under the pointer gets an outline, 1 room pixel wide. The
+outline and the reporting lines have the same colors in all themes. The tooltip
+starts 16 pixels from the pointer, stays in the window, and has a maximum of
+12 lines and 56 columns. It uses the theme panel. The first line is in the
+`heading` color, details are in `text` or `muted`.
+
+Whiteboard: outline and the open to-dos as a tree.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![hover-whiteboard, warm-amber](screenshots/hover-whiteboard-warm-amber.png) | ![hover-whiteboard, phosphor-green](screenshots/hover-whiteboard-phosphor-green.png) | ![hover-whiteboard, retro-90s](screenshots/hover-whiteboard-retro-90s.png) |
+
+Desk of an employee.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![hover-desk, warm-amber](screenshots/hover-desk-warm-amber.png) | ![hover-desk, phosphor-green](screenshots/hover-desk-phosphor-green.png) | ![hover-desk, retro-90s](screenshots/hover-desk-retro-90s.png) |
+
+Door: "Click to switch to another office".
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![hover-door, warm-amber](screenshots/hover-door-warm-amber.png) | ![hover-door, phosphor-green](screenshots/hover-door-phosphor-green.png) | ![hover-door, retro-90s](screenshots/hover-door-retro-90s.png) |
+
+Coffee table: "Click for the team, a retro, or an all-hands".
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![hover-table, warm-amber](screenshots/hover-table-warm-amber.png) | ![hover-table, phosphor-green](screenshots/hover-table-phosphor-green.png) | ![hover-table, retro-90s](screenshots/hover-table-retro-90s.png) |
+
+Printer: "Click for the files of all agents".
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![hover-printer, warm-amber](screenshots/hover-printer-warm-amber.png) | ![hover-printer, phosphor-green](screenshots/hover-printer-phosphor-green.png) | ![hover-printer, retro-90s](screenshots/hover-printer-retro-90s.png) |
+
+Server rack with jobs.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![hover-rack, warm-amber](screenshots/hover-rack-warm-amber.png) | ![hover-rack, phosphor-green](screenshots/hover-rack-phosphor-green.png) | ![hover-rack, retro-90s](screenshots/hover-rack-retro-90s.png) |
+
+Clock: the time, and "Click for the settings".
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![hover-clock, warm-amber](screenshots/hover-clock-warm-amber.png) | ![hover-clock, phosphor-green](screenshots/hover-clock-phosphor-green.png) | ![hover-clock, retro-90s](screenshots/hover-clock-retro-90s.png) |
+
+Free desk.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![hover-free-desk, warm-amber](screenshots/hover-free-desk-warm-amber.png) | ![hover-free-desk, phosphor-green](screenshots/hover-free-desk-phosphor-green.png) | ![hover-free-desk, retro-90s](screenshots/hover-free-desk-retro-90s.png) |
+
+An employee with a boss, and the line to the boss.
+
+![hover-boss](screenshots/hover-boss.png)
+
+| Target | Tooltip lines |
+| --- | --- |
+| Employee | Name. State. Error text after a failure. "Temporary lead" if true. "Reports to X" or "Reports to you". Harness, model, thinking level. |
+| Desk with an employee | "Desk N: Name". State. "Works on #id title". "N more to-dos" or "No to-dos". "N background jobs". "Context: x% of yk tokens". |
+| Free desk | "Desk N". "Free". |
+| Desk of an away employee | "Away". Return time or "Manual Return". Reason. Detail. |
+| Whiteboard | "To-dos: a of b done", the open items with indentation, "+N more". Or "All work is done". Or "The board is empty". |
+| Server rack | "Background jobs", then "Name, state, duration: command" for each job. Or "No jobs". |
+| Clock, coffee table, door, printer | Name and the click text shown above. |
+
+State texts are "Idle", "Starting", "Working", "Cancelling", "Redirecting",
+"Compacting", "Has a question for you", "Waits for a background job",
+"CLI failed", and "Away".
+
+### 1.4 Reporting lines
+
+A pointer over an employee draws a line to the boss and a line to each
+report. The two directions have different colors.
+
+Lines from a boss to the reports.
+
+![room-hierarchy](screenshots/room-hierarchy.png)
+
+### 1.5 Floating badges
+
+A badge is a small bubble above the head. Only one badge shows at a time.
+
+| Priority | Badge | Meaning | Motion |
+| ---: | --- | --- | --- |
+| 1 | `?` | The employee waits for an answer from the user | Moves up and down 2 pixels |
+| 2 | `!` | The last turn failed. It stays until the next start | Moves up and down 2 pixels |
+| 3 | none | A toast shows for this employee | - |
+| 4 | `...` | Thinks, speaks with an employee, or speaks at the table | 3 frames |
+| 5 | Hourglass | Waits for a background job | 4 frames |
+
+Away employees have no badge.
+
+`?` badge. The employee sits at the computer and the monitor shows code.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![room-question, warm-amber](screenshots/room-question-warm-amber.png) | ![room-question, phosphor-green](screenshots/room-question-phosphor-green.png) | ![room-question, retro-90s](screenshots/room-question-retro-90s.png) |
+
+`!` badge after a failed turn.
+
+![room-error-badge](screenshots/room-error-badge.png)
+
+Tooltip of the same employee: "CLI failed" and the error text.
+
+![room-error-tooltip](screenshots/room-error-tooltip.png)
+
+`...` badge, and a toast.
+
+![room-badge-speech](screenshots/room-badge-speech.png)
+
+Hourglass badge.
+
+![room-badge-hourglass](screenshots/room-badge-hourglass.png)
+
+### 1.6 Toast notices
+
+A toast is a paper note above the employee with the start of the newest
+message.
+
+- Maximum 32 columns and 2 rows, then `...`.
+- It shows for 7 seconds. The last 0.8 seconds fade. A pointer over it stops
+  the timer.
+- A message to a teammate starts with `-> Name: `.
+- A click opens the bubble of the employee, or the computer if the employee is
+  away.
+- The paper is `#fffdf7`, the shade `#e7e0d0`, the ink `#1c1917`, in all themes.
+
+Toast of an answer.
+
+![toast](screenshots/toast.png)
+
+Toast of a message to a teammate.
+
+![toast-peer](screenshots/toast-peer.png)
+
+Many toasts at the same time.
+
+![toast-crowd](screenshots/toast-crowd.png)
+
+### 1.7 Speech bubble
+
+A click on an employee opens a short conversation without the computer. It is a
+paper card that follows the employee.
+
+- Width 66 columns. Maximum height is 60% of the window, but a long question
+  can use more. A minimum of 3 history rows stays visible if there is space.
+- The header is "Name - state" and an `x` button, above a dashed line.
+- The history shows messages and memos only, not tool calls.
+- The composer has Mic and a gold Send, or a red Stop while a turn runs.
+- A question from the employee shows as a yellow card with its options.
+- It opens below the employee if there is no space above.
+- A click on the same employee, a click outside, `x`, or Escape closes it.
+- `/btw` is refused: "/btw is available only on the computer of the agent."
+
+Open bubble. The paper is the same in all themes. The tooltip is not.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![bubble, warm-amber](screenshots/bubble-warm-amber.png) | ![bubble, phosphor-green](screenshots/bubble-phosphor-green.png) | ![bubble, retro-90s](screenshots/bubble-retro-90s.png) |
+
+Red Stop while a turn runs and the draft is empty.
+
+![bubble-stop](screenshots/bubble-stop.png)
+
+Send comes back when the draft has text.
+
+![bubble-steer](screenshots/bubble-steer.png)
+
+Voice dictation: Mic becomes Rec.
+
+![bubble-recording](screenshots/bubble-recording.png)
+
+Markdown and the scrollbar.
+
+![bubble-markdown](screenshots/bubble-markdown.png)
+
+A long question scrolls inside its yellow card.
+
+![bubble-question](screenshots/bubble-question.png)
+
+Dictation of a free answer.
+
+![bubble-question-recording](screenshots/bubble-question-recording.png)
+
+Memo between employees.
+
+![bubble-memo](screenshots/bubble-memo.png)
+
+The same conversation, scrolled up.
+
+![bubble-memo-up](screenshots/bubble-memo-up.png)
+
+### 1.8 Nameplates, hire, fire, and Away in the room
+
+A nameplate is above each occupied desk, with a maximum of 16 columns. An away
+employee has a three-row sign in place of it: "Name: Away", the reason, and
+"Back at ..." or "Manual Return". The sign has a maximum of 24 columns. A click
+on it opens the computer.
+
+Team at work.
+
+![room-team](screenshots/room-team.png)
+
+A new employee brings a box to the desk.
+
+![room-hired-box](screenshots/room-hired-box.png)
+
+A fired employee packs the box.
+
+![room-fired-packs](screenshots/room-fired-packs.png)
+
+The employee carries the box to the door.
+
+![room-fired-box](screenshots/room-fired-box.png)
+
+Employees at the coffee table after "Call Break".
+
+![room-coffee-break](screenshots/room-coffee-break.png)
+
+An employee visits a teammate to give a message.
+
+![room-peer-visit](screenshots/room-peer-visit.png)
+
+Away signs, day, Warm Amber.
+
+![away-sign-warm-amber](screenshots/away-sign-warm-amber.png)
+
+Away signs at night, Phosphor Green. The signs stay bright.
+
+![away-sign-phosphor-green-night](screenshots/away-sign-phosphor-green-night.png)
+
+Away signs, day, 90s Cozy Pixel OS.
+
+![away-sign-retro-90s](screenshots/away-sign-retro-90s.png)
+
+The employee goes away after a failure. A toast gives the reason.
+
+![away-new](screenshots/away-new.png)
+
+Tooltip of the desk of an away employee.
+
+![away-tooltip](screenshots/away-tooltip.png)
+
+### 1.9 Room input
+
+- Click an employee: bubble. Click a desk: computer. Click a free desk: hire
+  form. Click a prop: its window. Click the water dispenser: a sound only.
+- Keys `1` to `8`, also on the keypad and without modifiers, open the computer
+  of that desk when no window or bubble is open.
+- An open window takes all input. The click that closes a window or a bubble
+  does nothing in the room.
+
+## 2. Desk computer
+
+Sources: `office_ui_monitor.c`, `office_ui_chat.c`, `office_tool.c`,
+`chat_editor.c`.
+
+The window is a CRT case with a screen of 116 columns x 27 rows. The label on
+the case is "CLANKER PC", MIDDLE DOT, "DESK N", and the employee name in upper
+case. The header has:
+
+- a portrait, 2 lines high;
+- "Name, state" in `heading`;
+- harness, model, and thinking level in `muted`, with MIDDLE DOT between them;
+- the buttons Activity, Settings, and X. The active page button has the accent
+  colors. An away employee also has the primary button Return.
+
+After a failure the second line is the reason in the danger color. For an away
+employee it is "Back at ..." or "Manual Return." and the reason.
+
+### 2.1 Activity page (chat)
+
+Empty conversation: "No messages yet".
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-chat-empty, warm-amber](screenshots/computer-chat-empty-warm-amber.png) | ![computer-chat-empty, phosphor-green](screenshots/computer-chat-empty-phosphor-green.png) | ![computer-chat-empty, retro-90s](screenshots/computer-chat-empty-retro-90s.png) |
+
+Conversation, a closed `/btw` row, and a two-line draft. Send is enabled.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-draft, warm-amber](screenshots/computer-draft-warm-amber.png) | ![computer-draft, phosphor-green](screenshots/computer-draft-phosphor-green.png) | ![computer-draft, retro-90s](screenshots/computer-draft-retro-90s.png) |
+
+From top to bottom: the context bar, the history, and the composer.
+
+**Context bar.** "Context", then a row of blocks 8 pixels wide, then the text
+"~123 / 300K (0%)" or "n/a". Blocks use `led`. From 70% they use `heading`, and
+from 90% `danger_border`.
+
+Context at 75%.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-context-75, warm-amber](screenshots/computer-context-75-warm-amber.png) | ![computer-context-75, phosphor-green](screenshots/computer-context-75-phosphor-green.png) | ![computer-context-75, retro-90s](screenshots/computer-context-75-retro-90s.png) |
+
+Context at 95%.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-context-95, warm-amber](screenshots/computer-context-95-warm-amber.png) | ![computer-context-95, phosphor-green](screenshots/computer-context-95-phosphor-green.png) | ![computer-context-95, retro-90s](screenshots/computer-context-95-retro-90s.png) |
+
+The state "Compacting" and its card.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-compacting, warm-amber](screenshots/computer-compacting-warm-amber.png) | ![computer-compacting, phosphor-green](screenshots/computer-compacting-phosphor-green.png) | ![computer-compacting, retro-90s](screenshots/computer-compacting-retro-90s.png) |
+
+**Messages.** A message is a box with a maximum of 90% of the width. User
+messages are at the right in the accent colors. Agent messages are at the left
+on `panel`. The head has the name ("You", "You", MIDDLE DOT, "Queued", or the
+employee name), the time, and a Copy button. Copy shows "Copied!" for 1.2
+seconds. The time is `HH:MM` today, or `Dec 24, 16:05` on an older day. The body
+shows Markdown.
+
+Times of messages.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-times, warm-amber](screenshots/computer-times-warm-amber.png) | ![computer-times, phosphor-green](screenshots/computer-times-phosphor-green.png) | ![computer-times, retro-90s](screenshots/computer-times-retro-90s.png) |
+
+Times on memo cards.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-times-memo, warm-amber](screenshots/computer-times-memo-warm-amber.png) | ![computer-times-memo, phosphor-green](screenshots/computer-times-memo-phosphor-green.png) | ![computer-times-memo, retro-90s](screenshots/computer-times-memo-retro-90s.png) |
+
+"Copied!" on a Copy button, a closed group with a failed call, and the hourglass state text.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-copied, warm-amber](screenshots/computer-copied-warm-amber.png) | ![computer-copied, phosphor-green](screenshots/computer-copied-phosphor-green.png) | ![computer-copied, retro-90s](screenshots/computer-copied-retro-90s.png) |
+
+**Tool call cards.** A card is one row: caret, icon, label, target, note, fact,
+badge. A colored edge at the left shows the state. A click opens a terminal
+below it. A click on the terminal copies its text ("Copied.").
+
+- Labels: READ, EDIT, EXEC, SEARCH, WRITE, MCP, WHITEBOARD, SERVER RACK,
+  PRINTER, DIRECTORY, TOOL, ASIDE.
+- Badges: RUN, OK, ERR, OFF.
+- Facts: the duration, or `+a -b` lines for an edit.
+- Four or more calls in sequence become one group, "N TOOL CALLS", with
+  "N failed".
+- The terminal has a title bar such as "SHELL OUTPUT" with "exit 0", "DIFF" with
+  the file, or "WHITEBOARD", MIDDLE DOT, "TO-DOS" with "0/1 done".
+- Details stop at 32768 bytes.
+
+Open EXEC card.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-tool-exec, warm-amber](screenshots/computer-tool-exec-warm-amber.png) | ![computer-tool-exec, phosphor-green](screenshots/computer-tool-exec-phosphor-green.png) | ![computer-tool-exec, retro-90s](screenshots/computer-tool-exec-retro-90s.png) |
+
+Group of tool calls with one failed call.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-tool-group, warm-amber](screenshots/computer-tool-group-warm-amber.png) | ![computer-tool-group, phosphor-green](screenshots/computer-tool-group-phosphor-green.png) | ![computer-tool-group, retro-90s](screenshots/computer-tool-group-retro-90s.png) |
+
+EDIT card with a diff.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-tool-edit, warm-amber](screenshots/computer-tool-edit-warm-amber.png) | ![computer-tool-edit, phosphor-green](screenshots/computer-tool-edit-phosphor-green.png) | ![computer-tool-edit, retro-90s](screenshots/computer-tool-edit-retro-90s.png) |
+
+MEMO card. Memos between employees are always open.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-memo, warm-amber](screenshots/computer-memo-warm-amber.png) | ![computer-memo, phosphor-green](screenshots/computer-memo-phosphor-green.png) | ![computer-memo, retro-90s](screenshots/computer-memo-retro-90s.png) |
+
+Open EXEC card below a memo.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-tool-shell, warm-amber](screenshots/computer-tool-shell-warm-amber.png) | ![computer-tool-shell, phosphor-green](screenshots/computer-tool-shell-phosphor-green.png) | ![computer-tool-shell, retro-90s](screenshots/computer-tool-shell-retro-90s.png) |
+
+Open WHITEBOARD card with a list of to-dos.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-tool-todo-list, warm-amber](screenshots/computer-tool-todo-list-warm-amber.png) | ![computer-tool-todo-list, phosphor-green](screenshots/computer-tool-todo-list-phosphor-green.png) | ![computer-tool-todo-list, retro-90s](screenshots/computer-tool-todo-list-retro-90s.png) |
+
+WHITEBOARD card of a new to-do.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-tool-todo-create, warm-amber](screenshots/computer-tool-todo-create-warm-amber.png) | ![computer-tool-todo-create, phosphor-green](screenshots/computer-tool-todo-create-phosphor-green.png) | ![computer-tool-todo-create, retro-90s](screenshots/computer-tool-todo-create-retro-90s.png) |
+
+SERVER RACK card.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-tool-job, warm-amber](screenshots/computer-tool-job-warm-amber.png) | ![computer-tool-job, phosphor-green](screenshots/computer-tool-job-phosphor-green.png) | ![computer-tool-job, retro-90s](screenshots/computer-tool-job-retro-90s.png) |
+
+Job card with an exit code that is not zero.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-tool-job-output, warm-amber](screenshots/computer-tool-job-output-warm-amber.png) | ![computer-tool-job-output, phosphor-green](screenshots/computer-tool-job-output-phosphor-green.png) | ![computer-tool-job-output, retro-90s](screenshots/computer-tool-job-output-retro-90s.png) |
+
+DIRECTORY card: desks in use, and state badges.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-tool-directory, warm-amber](screenshots/computer-tool-directory-warm-amber.png) | ![computer-tool-directory, phosphor-green](screenshots/computer-tool-directory-phosphor-green.png) | ![computer-tool-directory, retro-90s](screenshots/computer-tool-directory-retro-90s.png) |
+
+PRINTER card. It is open from the start and has an Open button.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-tool-files, warm-amber](screenshots/computer-tool-files-warm-amber.png) | ![computer-tool-files, phosphor-green](screenshots/computer-tool-files-phosphor-green.png) | ![computer-tool-files, retro-90s](screenshots/computer-tool-files-retro-90s.png) |
+
+**Side question.** `/btw` asks without a change of the conversation. The row has
+the label ASIDE. The open card has the title "SIDE QUESTION", the question, a
+line, and the answer.
+
+Closed ASIDE row.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-btw, warm-amber](screenshots/computer-btw-warm-amber.png) | ![computer-btw, phosphor-green](screenshots/computer-btw-phosphor-green.png) | ![computer-btw, retro-90s](screenshots/computer-btw-retro-90s.png) |
+
+Open ASIDE card.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-btw-open, warm-amber](screenshots/computer-btw-open-warm-amber.png) | ![computer-btw-open, phosphor-green](screenshots/computer-btw-open-phosphor-green.png) | ![computer-btw-open, retro-90s](screenshots/computer-btw-open-retro-90s.png) |
+
+**Composer.** The placeholder is "Say something to Name...". The field has a
+maximum of 5 visible rows and then scrolls. The buttons are Mic and Send.
+
+- While a turn runs and the draft is empty, Send becomes a red Stop. For 0.5
+  seconds after a send, Stop ignores clicks.
+- While a turn runs and the draft has text, Send gives the text to the running
+  turn or puts it in the queue.
+- Mic becomes a red Rec while it records. Ctrl+R does the same. Enter while it
+  records stops it and sends the text.
+- Commands: `/clear`, `/new`, `/compact`, `/btw`.
+- The draft stays when the window closes and after a restart. After Stop or
+  Away, user text that the agent did not take goes back to the start of the
+  draft.
+- An away employee does not take a prompt. The notice says to click Return, and
+  the draft stays.
+
+Stop during a turn.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-stop, warm-amber](screenshots/computer-stop-warm-amber.png) | ![computer-stop, phosphor-green](screenshots/computer-stop-phosphor-green.png) | ![computer-stop, retro-90s](screenshots/computer-stop-retro-90s.png) |
+
+Send during a turn, with a draft.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-steer, warm-amber](screenshots/computer-steer-warm-amber.png) | ![computer-steer, phosphor-green](screenshots/computer-steer-phosphor-green.png) | ![computer-steer, retro-90s](screenshots/computer-steer-retro-90s.png) |
+
+Dictation.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-recording, warm-amber](screenshots/computer-recording-warm-amber.png) | ![computer-recording, phosphor-green](screenshots/computer-recording-phosphor-green.png) | ![computer-recording, retro-90s](screenshots/computer-recording-retro-90s.png) |
+
+**Question card.** It takes the place of the composer while the employee waits.
+
+- The title has the prefix "(1/2) " if there is more than one question.
+- The text has a maximum of 8 rows and then scrolls.
+- Options start with `[ ] ` or `[x] ` and have a maximum of 3 rows each.
+- A field "Type an answer..." and Mic permit a free answer.
+- Buttons: Dismiss, Back, Next, and Submit. Submit is disabled without an answer.
+- Up and Down move between options, Space selects, Enter continues, Tab and
+  Shift+Tab move the focus.
+
+First of two questions.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-question, warm-amber](screenshots/computer-question-warm-amber.png) | ![computer-question, phosphor-green](screenshots/computer-question-phosphor-green.png) | ![computer-question, retro-90s](screenshots/computer-question-retro-90s.png) |
+
+One question. Submit is disabled.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-question-single, warm-amber](screenshots/computer-question-single-warm-amber.png) | ![computer-question-single, phosphor-green](screenshots/computer-question-single-phosphor-green.png) | ![computer-question-single, retro-90s](screenshots/computer-question-single-retro-90s.png) |
+
+**Scrollbars.** The history, a long message in the composer, and a long
+question each have a bar that the user can drag. PageUp, PageDown, and the wheel
+(3 rows) also scroll the history. New text keeps the view at the end only if it
+was at the end.
+
+Drag of the history bar.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-scroll-history, warm-amber](screenshots/computer-scroll-history-warm-amber.png) | ![computer-scroll-history, phosphor-green](screenshots/computer-scroll-history-phosphor-green.png) | ![computer-scroll-history, retro-90s](screenshots/computer-scroll-history-retro-90s.png) |
+
+Bar of the composer.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-scroll-draft, warm-amber](screenshots/computer-scroll-draft-warm-amber.png) | ![computer-scroll-draft, phosphor-green](screenshots/computer-scroll-draft-phosphor-green.png) | ![computer-scroll-draft, retro-90s](screenshots/computer-scroll-draft-retro-90s.png) |
+
+Bar of a question.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-scroll-question, warm-amber](screenshots/computer-scroll-question-warm-amber.png) | ![computer-scroll-question, phosphor-green](screenshots/computer-scroll-question-phosphor-green.png) | ![computer-scroll-question, retro-90s](screenshots/computer-scroll-question-retro-90s.png) |
+
+### 2.2 Hire form
+
+A free desk opens this form with the title "Hire an agent".
+
+Empty hire form.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-hire, warm-amber](screenshots/computer-hire-warm-amber.png) | ![computer-hire, phosphor-green](screenshots/computer-hire-phosphor-green.png) | ![computer-hire, retro-90s](screenshots/computer-hire-retro-90s.png) |
+
+An error message, an instructions preset, and a selected skill.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-hire-filled, warm-amber](screenshots/computer-hire-filled-warm-amber.png) | ![computer-hire-filled, phosphor-green](screenshots/computer-hire-filled-phosphor-green.png) | ![computer-hire-filled, retro-90s](screenshots/computer-hire-filled-retro-90s.png) |
+
+Open Harness menu.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-menu, warm-amber](screenshots/computer-menu-warm-amber.png) | ![computer-menu, phosphor-green](screenshots/computer-menu-phosphor-green.png) | ![computer-menu, retro-90s](screenshots/computer-menu-retro-90s.png) |
+
+A menu opens upward if there is no space below. It scrolls after 8 rows.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-menu-up, warm-amber](screenshots/computer-menu-up-warm-amber.png) | ![computer-menu-up, phosphor-green](screenshots/computer-menu-up-phosphor-green.png) | ![computer-menu-up, retro-90s](screenshots/computer-menu-up-retro-90s.png) |
+
+| Column | Field | Details |
+| --- | --- | --- |
+| Left | Name | Placeholder "Employee name" |
+| Left | Reports to | "You (Boss)" or an employee |
+| Left | Look | 8 avatars |
+| Left | Harness | Pi, Claude Code, AGY, Codex, GitHub Copilot |
+| Left | Model | List of the harness. Without models: "Add models in the clock settings" |
+| Left | Thinking | One button for each level of the model |
+| Right | Auto-compact at | Default 250K. Placeholder "Off" |
+| Right | Auto-claim to-dos | Toggle `[ ]` or `[x]` |
+| Right | Instructions | Menu "Use a preset..." (Team Lead, Engineer, Reviewer, and user or project presets) and an area "What this agent does" |
+| Right | Skills (N) | Checklist. A missing file has the suffix " (file is missing)" |
+
+The primary button is Hire. Messages: "Enter a name.", "Select a harness, a
+model, and a thinking level.", and "Enter a token count such as 250K, or leave
+it blank.". Escape or a click outside closes an open menu first, and then the
+window. Tab moves the focus.
+
+### 2.3 Settings page
+
+The page is the same form with Save. Name, Look, and Harness show a padlock and
+cannot change. A good save shows "Saved.". Save stays enabled while the employee
+works. A change of the model or the thinking level is then refused: "Cannot
+change configuration while the agent is working or waiting for an answer.". Other
+changes are saved at once.
+
+Settings of an employee.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-settings, warm-amber](screenshots/computer-settings-warm-amber.png) | ![computer-settings, phosphor-green](screenshots/computer-settings-phosphor-green.png) | ![computer-settings, retro-90s](screenshots/computer-settings-retro-90s.png) |
+
+Settings while the employee works.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-settings-busy, warm-amber](screenshots/computer-settings-busy-warm-amber.png) | ![computer-settings-busy, phosphor-green](screenshots/computer-settings-busy-phosphor-green.png) | ![computer-settings-busy, retro-90s](screenshots/computer-settings-busy-retro-90s.png) |
+
+Settings with changed values.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-settings-saved, warm-amber](screenshots/computer-settings-saved-warm-amber.png) | ![computer-settings-saved, phosphor-green](screenshots/computer-settings-saved-phosphor-green.png) | ![computer-settings-saved, retro-90s](screenshots/computer-settings-saved-retro-90s.png) |
+
+In a window of 640 x 360 the form scrolls.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-settings-small, warm-amber](screenshots/computer-settings-small-warm-amber.png) | ![computer-settings-small, phosphor-green](screenshots/computer-settings-small-phosphor-green.png) | ![computer-settings-small, retro-90s](screenshots/computer-settings-small-retro-90s.png) |
+
+Bar of the instructions.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-scroll-instructions, warm-amber](screenshots/computer-scroll-instructions-warm-amber.png) | ![computer-scroll-instructions, phosphor-green](screenshots/computer-scroll-instructions-phosphor-green.png) | ![computer-scroll-instructions, retro-90s](screenshots/computer-scroll-instructions-retro-90s.png) |
+
+Bar of the skills list.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-scroll-skills, warm-amber](screenshots/computer-scroll-skills-warm-amber.png) | ![computer-scroll-skills, phosphor-green](screenshots/computer-scroll-skills-phosphor-green.png) | ![computer-scroll-skills, retro-90s](screenshots/computer-scroll-skills-retro-90s.png) |
+
+### 2.4 Fire
+
+"Fire..." is at the left of the footer in the danger colors. It changes the
+footer to "Fire Name?" with Keep and a solid red "Yes, fire". A gap of 12 columns
+keeps the two apart. Escape closes the computer, and the employee stays. A
+working employee also stays: "Wait for the agent to stop before
+deleting it.".
+
+Fire question.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-fire, warm-amber](screenshots/computer-fire-warm-amber.png) | ![computer-fire, phosphor-green](screenshots/computer-fire-phosphor-green.png) | ![computer-fire, retro-90s](screenshots/computer-fire-retro-90s.png) |
+
+### 2.5 Away
+
+An employee goes away after a usage limit or a failure that continues. The
+header shows the reason and the Return button.
+
+Computer of an away employee.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![computer-away, warm-amber](screenshots/computer-away-warm-amber.png) | ![computer-away, phosphor-green](screenshots/computer-away-phosphor-green.png) | ![computer-away, retro-90s](screenshots/computer-away-retro-90s.png) |
+
+## 3. Whiteboard
+
+Source: `office_ui_todos.c`. Case label: "WHITEBOARD". Screen: 116 x 27 cells,
+as for all prop windows. X, Escape, or a click outside closes it.
+
+Hierarchy with all status marks, and the editor.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![whiteboard, warm-amber](screenshots/whiteboard-warm-amber.png) | ![whiteboard, phosphor-green](screenshots/whiteboard-phosphor-green.png) | ![whiteboard, retro-90s](screenshots/whiteboard-retro-90s.png) |
+
+The toolbar has "New to-do" (primary), "Hide completed" or "Show completed", and
+"a of b done". The list at the left has 48% of the width.
+
+| Mark | Status | Color key |
+| --- | --- | --- |
+| `[ ]` | Pending | `text` |
+| `[~]` | In progress | `heading` |
+| `[x]` | Completed | `led` |
+| `[!]` | Blocked | `danger_border` |
+| `[-]` | Cancelled | `muted` |
+
+A row has the mark, `#id title` with 2 columns of indentation for each level, and
+the assignee in 12 columns. Completed and cancelled titles are `muted`. A click
+on the mark changes the to-do to completed or back. A click on the row opens it
+in the editor.
+
+The editor title is "To-do #N", "New to-do", or "New subtask of #N". Fields:
+Title ("What to do", one line, maximum 256 bytes), Status (5 choices), Assigned
+to (3 columns of names and "Nobody"), and Description ("Details for the agent").
+
+| Editor state | Buttons |
+| --- | --- |
+| No change | "Delete...", "Add subtask", and Save (disabled) |
+| Changed | Discard and Save |
+| New | Discard and Add. Add needs a title |
+| Delete question | Keep and "Yes, delete" |
+
+New subtask.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![whiteboard-subtask, warm-amber](screenshots/whiteboard-subtask-warm-amber.png) | ![whiteboard-subtask, phosphor-green](screenshots/whiteboard-subtask-phosphor-green.png) | ![whiteboard-subtask, retro-90s](screenshots/whiteboard-subtask-retro-90s.png) |
+
+Delete question with the number of subtasks. The delete includes them.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![whiteboard-delete, warm-amber](screenshots/whiteboard-delete-warm-amber.png) | ![whiteboard-delete, phosphor-green](screenshots/whiteboard-delete-phosphor-green.png) | ![whiteboard-delete, retro-90s](screenshots/whiteboard-delete-retro-90s.png) |
+
+Pointer over "Delete...": the button is solid red.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![whiteboard-delete-hover, warm-amber](screenshots/whiteboard-delete-hover-warm-amber.png) | ![whiteboard-delete-hover, phosphor-green](screenshots/whiteboard-delete-hover-phosphor-green.png) | ![whiteboard-delete-hover, retro-90s](screenshots/whiteboard-delete-hover-retro-90s.png) |
+
+Pointer over "Yes, delete".
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![whiteboard-delete-confirm-hover, warm-amber](screenshots/whiteboard-delete-confirm-hover-warm-amber.png) | ![whiteboard-delete-confirm-hover, phosphor-green](screenshots/whiteboard-delete-confirm-hover-phosphor-green.png) | ![whiteboard-delete-confirm-hover, retro-90s](screenshots/whiteboard-delete-confirm-hover-retro-90s.png) |
+
+"Save or discard your changes first."
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![whiteboard-unsaved, warm-amber](screenshots/whiteboard-unsaved-warm-amber.png) | ![whiteboard-unsaved, phosphor-green](screenshots/whiteboard-unsaved-phosphor-green.png) | ![whiteboard-unsaved, retro-90s](screenshots/whiteboard-unsaved-retro-90s.png) |
+
+Completed to-dos are hidden.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![whiteboard-filter, warm-amber](screenshots/whiteboard-filter-warm-amber.png) | ![whiteboard-filter, phosphor-green](screenshots/whiteboard-filter-phosphor-green.png) | ![whiteboard-filter, retro-90s](screenshots/whiteboard-filter-retro-90s.png) |
+
+A refused change: "Cannot add a subtask below a completed or cancelled to-do."
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![whiteboard-refused, warm-amber](screenshots/whiteboard-refused-warm-amber.png) | ![whiteboard-refused, phosphor-green](screenshots/whiteboard-refused-phosphor-green.png) | ![whiteboard-refused, retro-90s](screenshots/whiteboard-refused-retro-90s.png) |
+
+Drag of the list bar.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![whiteboard-scroll, warm-amber](screenshots/whiteboard-scroll-warm-amber.png) | ![whiteboard-scroll, phosphor-green](screenshots/whiteboard-scroll-phosphor-green.png) | ![whiteboard-scroll, retro-90s](screenshots/whiteboard-scroll-retro-90s.png) |
+
+Other texts: "Select a to-do, or add a new one.", "The board is empty.", "All
+to-dos are completed.", "Someone deleted this to-do.", "Could not read the
+to-dos.". Tab moves between title and description. Enter in the title saves.
+
+Empty whiteboard.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![whiteboard-empty, warm-amber](screenshots/whiteboard-empty-warm-amber.png) | ![whiteboard-empty, phosphor-green](screenshots/whiteboard-empty-phosphor-green.png) | ![whiteboard-empty, retro-90s](screenshots/whiteboard-empty-retro-90s.png) |
+
+## 4. Printer
+
+Sources: `office_ui_files.c`, `office_ui_paper.c`. Case label: "PRINTER".
+
+Text preview.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![printer-text, warm-amber](screenshots/printer-text-warm-amber.png) | ![printer-text, phosphor-green](screenshots/printer-text-phosphor-green.png) | ![printer-text, retro-90s](screenshots/printer-text-retro-90s.png) |
+
+Image preview, scaled down to fit and centered.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![printer-image, warm-amber](screenshots/printer-image-warm-amber.png) | ![printer-image, phosphor-green](screenshots/printer-image-phosphor-green.png) | ![printer-image, retro-90s](screenshots/printer-image-retro-90s.png) |
+
+The title is "Files from the agents: N". The list at the left has 52% of the
+width, with the newest file first. A row has the icon of the file kind, the name,
+the owner (8 columns), the time, and a danger button with MULTIPLICATION SIGN and
+"Detach". Detach removes the entry only. The file stays on the disk.
+
+The right side has Open (primary), "Copy path" ("Copied the path."), the size,
+"Kind, presented <time>", the path in 2 rows, and the preview.
+
+- Kinds: File, Web page, Image, Video, Sound, Text, PDF, Data, Code, Archive.
+- Text and Markdown previews show the plain source. Markdown is not rendered
+  here. A long file adds "only the start is visible".
+- A video shows "Click Open to play this video.".
+- Other kinds show "No preview available for this file type.".
+- An entry stays for 24 hours after its last presentation.
+- An entry of a removed temporary file goes away. An entry of a removed project
+  file stays, with Open disabled and "File missing or inaccessible.".
+- Empty list: "No agent has presented a file.".
+
+A long file: only its start shows.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![printer-long-text, warm-amber](screenshots/printer-long-text-warm-amber.png) | ![printer-long-text, phosphor-green](screenshots/printer-long-text-phosphor-green.png) | ![printer-long-text, retro-90s](screenshots/printer-long-text-retro-90s.png) |
+
+A video.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![printer-video, warm-amber](screenshots/printer-video-warm-amber.png) | ![printer-video, phosphor-green](screenshots/printer-video-phosphor-green.png) | ![printer-video, retro-90s](screenshots/printer-video-retro-90s.png) |
+
+Empty printer.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![printer-empty, warm-amber](screenshots/printer-empty-warm-amber.png) | ![printer-empty, phosphor-green](screenshots/printer-empty-phosphor-green.png) | ![printer-empty, retro-90s](screenshots/printer-empty-retro-90s.png) |
+
+Icons of the file kinds.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![printer-kinds, warm-amber](screenshots/printer-kinds-warm-amber.png) | ![printer-kinds, phosphor-green](screenshots/printer-kinds-phosphor-green.png) | ![printer-kinds, retro-90s](screenshots/printer-kinds-retro-90s.png) |
+
+List after the retention check.
+
+![printer-retention](screenshots/printer-retention.png)
+
+List after Detach.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![printer-detach, warm-amber](screenshots/printer-detach-warm-amber.png) | ![printer-detach, phosphor-green](screenshots/printer-detach-phosphor-green.png) | ![printer-detach, retro-90s](screenshots/printer-detach-retro-90s.png) |
+
+Pointer over Detach, and a missing file.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![printer-missing, warm-amber](screenshots/printer-missing-warm-amber.png) | ![printer-missing, phosphor-green](screenshots/printer-missing-phosphor-green.png) | ![printer-missing, retro-90s](screenshots/printer-missing-retro-90s.png) |
+
+Drag of the list bar.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![printer-scroll, warm-amber](screenshots/printer-scroll-warm-amber.png) | ![printer-scroll, phosphor-green](screenshots/printer-scroll-phosphor-green.png) | ![printer-scroll, retro-90s](screenshots/printer-scroll-retro-90s.png) |
+
+## 5. Server rack
+
+Source: `office_ui_jobs.c`. Case label: "SERVER RACK".
+
+A running job with its live output, and a failed job.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![rack, warm-amber](screenshots/rack-warm-amber.png) | ![rack, phosphor-green](screenshots/rack-phosphor-green.png) | ![rack, retro-90s](screenshots/rack-retro-90s.png) |
+
+The title is "Background jobs: N active, M finished". Active jobs are first. In
+each part the last start is first. A row has a 6-pixel state dot, the owner, the
+state, the duration, the command, the start time, and a danger button: Stop for
+an active job, or MULTIPLICATION SIGN and "Delete" for a finished one.
+
+- States: running, stopping, timing out, finishing, done, stopped, timed out,
+  terminated, failed.
+- Durations: `2.8s` below a minute, `5m 00s` below an hour, then `1h 05m`.
+- The right side has "Name, job #N state duration, exit code X", "Started ...,
+  ended ...", the command (maximum one third of the height), and the output.
+- The output follows the end while the view is at the end. Scroll up to stop
+  this, and scroll to the end to start it again.
+- If the start of the output is gone: "(The start of the output is not
+  available.)".
+- A finished job stays for 1 hour, with a maximum of 16 for each agent.
+- Empty list: "No agent has a background job.".
+
+Duration of more than one minute: `1m 03s`.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![rack-minutes, warm-amber](screenshots/rack-minutes-warm-amber.png) | ![rack-minutes, phosphor-green](screenshots/rack-minutes-phosphor-green.png) | ![rack-minutes, retro-90s](screenshots/rack-minutes-retro-90s.png) |
+
+Empty server rack.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![rack-empty, warm-amber](screenshots/rack-empty-warm-amber.png) | ![rack-empty, phosphor-green](screenshots/rack-empty-phosphor-green.png) | ![rack-empty, retro-90s](screenshots/rack-empty-retro-90s.png) |
+
+Order of active and finished jobs.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![rack-order, warm-amber](screenshots/rack-order-warm-amber.png) | ![rack-order, phosphor-green](screenshots/rack-order-phosphor-green.png) | ![rack-order, retro-90s](screenshots/rack-order-retro-90s.png) |
+
+A finished job with exit code 3.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![rack-ended, warm-amber](screenshots/rack-ended-warm-amber.png) | ![rack-ended, phosphor-green](screenshots/rack-ended-phosphor-green.png) | ![rack-ended, retro-90s](screenshots/rack-ended-retro-90s.png) |
+
+Pointer over Stop.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![rack-stop-hover, warm-amber](screenshots/rack-stop-hover-warm-amber.png) | ![rack-stop-hover, phosphor-green](screenshots/rack-stop-hover-phosphor-green.png) | ![rack-stop-hover, retro-90s](screenshots/rack-stop-hover-retro-90s.png) |
+
+Pointer over Delete of a finished job.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![rack-delete-hover, warm-amber](screenshots/rack-delete-hover-warm-amber.png) | ![rack-delete-hover, phosphor-green](screenshots/rack-delete-hover-phosphor-green.png) | ![rack-delete-hover, retro-90s](screenshots/rack-delete-hover-retro-90s.png) |
+
+## 6. Coffee table
+
+Source: `office_ui_coffee.c`. Case label: "OFFICE LOUNGE TERMINAL". Title:
+"COFFEE TABLE". Tabs: Team, "Team Retro", "All-Hands".
+
+### 6.1 Team
+
+Team tab.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![coffee-team, warm-amber](screenshots/coffee-team-warm-amber.png) | ![coffee-team, phosphor-green](screenshots/coffee-team-phosphor-green.png) | ![coffee-team, retro-90s](screenshots/coffee-team-retro-90s.png) |
+
+The toolbar has "Call idle employees away from their desks to the coffee table."
+and "Call Break". Call Break closes the window, and the idle employees walk to the
+table. Each card has a face, the name, a role line, and a badge. The role line is
+"Boss", "Reports to you", or "Reports to X", with the desk number, and "Temporary
+lead" if true. The badge is Lounge, "Coffee table", a state, or a red Away. An
+away card also has the reason, the return time, and Return.
+
+An away lead, Return, and a temporary lead.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![coffee-team-away, warm-amber](screenshots/coffee-team-away-warm-amber.png) | ![coffee-team-away, phosphor-green](screenshots/coffee-team-away-phosphor-green.png) | ![coffee-team-away, retro-90s](screenshots/coffee-team-away-retro-90s.png) |
+
+Without employees, Call Break is disabled and the text is "Nobody works here yet.
+Click a free desk to hire somebody.".
+
+Coffee table without employees.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![coffee-empty, warm-amber](screenshots/coffee-empty-warm-amber.png) | ![coffee-empty, phosphor-green](screenshots/coffee-empty-phosphor-green.png) | ![coffee-empty, retro-90s](screenshots/coffee-empty-retro-90s.png) |
+
+### 6.2 Team Retro
+
+"Start Retro" asks all available employees the same question. When all have
+answered, one lead combines the answers. The result is a green card with the role
+"Combined takeaways" and a badge for each `.md` file that it names. The user can
+then reply to that lead.
+
+During a retro, Start Retro is disabled.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![coffee-retro-running, warm-amber](screenshots/coffee-retro-running-warm-amber.png) | ![coffee-retro-running, phosphor-green](screenshots/coffee-retro-running-phosphor-green.png) | ![coffee-retro-running, retro-90s](screenshots/coffee-retro-running-retro-90s.png) |
+
+Combined takeaways with an `AGENTS.md` badge.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![coffee-takeaways, warm-amber](screenshots/coffee-takeaways-warm-amber.png) | ![coffee-takeaways, phosphor-green](screenshots/coffee-takeaways-phosphor-green.png) | ![coffee-takeaways, retro-90s](screenshots/coffee-takeaways-retro-90s.png) |
+
+A reply to the lead and the answer.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![coffee-retro-reply, warm-amber](screenshots/coffee-retro-reply-warm-amber.png) | ![coffee-retro-reply, phosphor-green](screenshots/coffee-retro-reply-phosphor-green.png) | ![coffee-retro-reply, retro-90s](screenshots/coffee-retro-reply-retro-90s.png) |
+
+### 6.3 All-Hands
+
+The user sends one message to all employees. Each gets a card with its own state
+and answer.
+
+Answers of the team.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![coffee-all-hands, warm-amber](screenshots/coffee-all-hands-warm-amber.png) | ![coffee-all-hands, phosphor-green](screenshots/coffee-all-hands-phosphor-green.png) | ![coffee-all-hands, retro-90s](screenshots/coffee-all-hands-retro-90s.png) |
+
+"1 of 5 agents did not get the message."
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![coffee-all-hands-missed, warm-amber](screenshots/coffee-all-hands-missed-warm-amber.png) | ![coffee-all-hands-missed, phosphor-green](screenshots/coffee-all-hands-missed-phosphor-green.png) | ![coffee-all-hands-missed, retro-90s](screenshots/coffee-all-hands-missed-retro-90s.png) |
+
+Dictation of a message.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![coffee-recording, warm-amber](screenshots/coffee-recording-warm-amber.png) | ![coffee-recording, phosphor-green](screenshots/coffee-recording-phosphor-green.png) | ![coffee-recording, retro-90s](screenshots/coffee-recording-retro-90s.png) |
+
+- Card states: "Gets the message", "Speaking...", "Done", "Failed", "Got a newer
+  message", "Not sent", "Did not get it. Answer its question first.", "Away: "
+  with the reason, "Does not work here anymore".
+- A status line counts the answers: "Tab: a of b answered, n failed".
+- The composer has 3 lines, Mic, and Send. Ctrl+R starts and stops Mic.
+- Placeholders: "Reply to the takeaways of the retro...", "Reply to X...", and
+  "Send a message to everybody in the office...".
+- Empty feeds: "Everybody answers here, and the boss combines the takeaways."
+  and "Your message and the answers of everybody show here.".
+- The Office adds rounds itself: "Temporary lead check-in" when a lead goes away,
+  and a handover when the lead returns.
+
+## 7. Building Directory
+
+Source: `office_ui_folder.c`. Case label: "OFFICE BUILDING DIRECTORY". Screen:
+134 x 22 cells.
+
+### 7.1 At startup
+
+The standalone Office opens with this screen on black. The title is "Building
+Directory". There is no X, and the user must select an office.
+
+Startup screen.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![directory-start, warm-amber](screenshots/directory-start-warm-amber.png) | ![directory-start, phosphor-green](screenshots/directory-start-phosphor-green.png) | ![directory-start, retro-90s](screenshots/directory-start-retro-90s.png) |
+
+First start, without recent offices.
+
+![directory-start-first](screenshots/directory-start-first.png)
+
+### 7.2 From the door
+
+In the room, the same screen is a window with the title "Building Directory -
+Switch Office" and X.
+
+Window from the door.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![directory, warm-amber](screenshots/directory-warm-amber.png) | ![directory, phosphor-green](screenshots/directory-phosphor-green.png) | ![directory, retro-90s](screenshots/directory-retro-90s.png) |
+
+- **RECENT OFFICES** at the left: cards with a floor number `F<n>`, the folder
+  name, and the path. The newest office has the highest floor and is on top.
+- **OPEN ANOTHER FOLDER** at the right: Up, a path field ("/path/to/project"), and
+  the subfolders ("No subfolders").
+- The heading of the active side has the `heading` color.
+- The footer has "Evict..." (danger, only for a selected recent office) and the
+  primary button "Enter Office" with RIGHT ARROW.
+
+Folder browser is active. Evict is disabled.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![directory-browse, warm-amber](screenshots/directory-browse-warm-amber.png) | ![directory-browse, phosphor-green](screenshots/directory-browse-phosphor-green.png) | ![directory-browse, retro-90s](screenshots/directory-browse-retro-90s.png) |
+
+Recent list with more offices.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![directory-recent, warm-amber](screenshots/directory-recent-warm-amber.png) | ![directory-recent, phosphor-green](screenshots/directory-recent-phosphor-green.png) | ![directory-recent, retro-90s](screenshots/directory-recent-retro-90s.png) |
+
+30 floors with a scrollbar.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![directory-long, warm-amber](screenshots/directory-long-warm-amber.png) | ![directory-long, phosphor-green](screenshots/directory-long-phosphor-green.png) | ![directory-long, retro-90s](screenshots/directory-long-retro-90s.png) |
+
+Drag of the bar of the recent list.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![directory-scroll, warm-amber](screenshots/directory-scroll-warm-amber.png) | ![directory-scroll, phosphor-green](screenshots/directory-scroll-phosphor-green.png) | ![directory-scroll, retro-90s](screenshots/directory-scroll-retro-90s.png) |
+
+"This folder does not exist."
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![directory-missing, warm-amber](screenshots/directory-missing-warm-amber.png) | ![directory-missing, phosphor-green](screenshots/directory-missing-phosphor-green.png) | ![directory-missing, retro-90s](screenshots/directory-missing-retro-90s.png) |
+
+Small window.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![directory-small, warm-amber](screenshots/directory-small-warm-amber.png) | ![directory-small, phosphor-green](screenshots/directory-small-phosphor-green.png) | ![directory-small, retro-90s](screenshots/directory-small-retro-90s.png) |
+
+### 7.3 Evict
+
+Evict removes the office from the recent list. A red rule and "Evict X?" replace
+the footer, with Keep, a gap of 5 columns, and a solid red "Yes, evict".
+
+Evict question.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![directory-evict, warm-amber](screenshots/directory-evict-warm-amber.png) | ![directory-evict, phosphor-green](screenshots/directory-evict-phosphor-green.png) | ![directory-evict, retro-90s](screenshots/directory-evict-retro-90s.png) |
+
+Other texts: "No recent offices yet.", "The path must start at the root folder.",
+"Could not read the recent offices.", "Could not save the recent offices.".
+
+Keys: Tab changes the side, Up and Down move, Right enters a folder, Backspace
+goes up when no field has the focus, Enter opens the office, Escape is Keep or
+closes the window. During the evict question, Enter does nothing.
+
+## 8. Clock settings
+
+Sources: `office_ui_clock.c`, `office_ui_settings.c`. Case label: "OFFICE CLOCK".
+Title: "Office Settings". The case is 512 pixels wide at scale 1. X, Escape, or a
+click outside closes it. The tabs are Office, Accounts, Dictation, and Models.
+The images here are 960 x 760, so that the full page shows, unless the text says
+something else.
+
+### 8.1 Office
+
+Theme and sound.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![settings-office, warm-amber](screenshots/settings-office-warm-amber.png) | ![settings-office, phosphor-green](screenshots/settings-office-phosphor-green.png) | ![settings-office, retro-90s](screenshots/settings-office-retro-90s.png) |
+
+"Color theme" has one row for each theme: `[x]` or `[ ]`, the name, and 7 color
+swatches. A click, or Up and Down, selects a theme at once. "Audio Settings" has
+"Sounds" with On and Off. Theme and sound are saved for each office.
+
+The same page at 960 x 540.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![settings-office-small, warm-amber](screenshots/settings-office-small-warm-amber.png) | ![settings-office-small, phosphor-green](screenshots/settings-office-small-phosphor-green.png) | ![settings-office-small, retro-90s](screenshots/settings-office-small-retro-90s.png) |
+
+Sounds off.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![settings-sounds-off, warm-amber](screenshots/settings-sounds-off-warm-amber.png) | ![settings-sounds-off, phosphor-green](screenshots/settings-sounds-off-phosphor-green.png) | ![settings-sounds-off, retro-90s](screenshots/settings-sounds-off-retro-90s.png) |
+
+"The saved sound setting is not on or off." Phosphor Green.
+
+![settings-sounds-error](screenshots/settings-sounds-error.png)
+
+A saved theme that does not exist opens this window.
+
+![settings-theme-missing](screenshots/settings-theme-missing.png)
+
+"Another app has browser review."
+
+![settings-browser-issue](screenshots/settings-browser-issue.png)
+
+Other errors: "Could not save the theme.", "Could not read the saved theme.",
+"Could not save the sound setting.", "Could not read the saved sound setting.".
+
+### 8.2 Accounts
+
+Accounts with usage bars.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![settings-accounts, warm-amber](screenshots/settings-accounts-warm-amber.png) | ![settings-accounts, phosphor-green](screenshots/settings-accounts-phosphor-green.png) | ![settings-accounts, retro-90s](screenshots/settings-accounts-retro-90s.png) |
+
+One card for each harness: Codex, Claude Code, AGY, Pi, GitHub Copilot. The
+status is "Signed in", "Signed out", "Ready", "Checking sign-in...", or "Account
+check failed.". Refresh checks again.
+
+A usage row has the period, "N% used", a bar 6 pixels high, and the reset time. The
+period is "5-hour limit", "Weekly limit", or "Monthly allowance". Other periods
+give "N-day limit", "N-hour limit", "N-min limit", or "N-sec limit", and an unknown
+period gives "Usage limit". A mark of 2 x 14 pixels on the bar shows how much of
+the period is over. A fill past the mark means that the use is faster than the
+time.
+
+Signed out: "Limits unavailable."
+
+![settings-accounts-failed](screenshots/settings-accounts-failed.png)
+
+Other texts: "Checking usage limits..." and "No usage limits reported.".
+
+### 8.3 Dictation
+
+Recorder, microphone, and speech service.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![settings-dictation, warm-amber](screenshots/settings-dictation-warm-amber.png) | ![settings-dictation, phosphor-green](screenshots/settings-dictation-phosphor-green.png) | ![settings-dictation, retro-90s](screenshots/settings-dictation-retro-90s.png) |
+
+Status cards for Recorder ("PipeWire available") and Microphone ("Input
+detected"), then the fields "Endpoint URL", Model, and "API key variable"
+(placeholder "Optional"), then Save ("Saved."). The key field has the name of an
+environment variable, not the key.
+
+"Microphone not detected. Check the default audio input."
+
+![settings-dictation-no-microphone](screenshots/settings-dictation-no-microphone.png)
+
+### 8.4 Models
+
+Models of a harness.
+
+| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+| --- | --- | --- |
+| ![settings-models, warm-amber](screenshots/settings-models-warm-amber.png) | ![settings-models, phosphor-green](screenshots/settings-models-phosphor-green.png) | ![settings-models, retro-90s](screenshots/settings-models-retro-90s.png) |
+
+A harness selector, the list of models with Remove, the fields "Display name"
+("Optional") and "Model ID" ("Model ID from harness"), and "Add model". Texts:
+"Model added.", "Model removed.", "No models for this harness.".
+
+## 9. Shared UI primitives
+
+Sources: `office_ui.c`, `office_ui_window.c`, `chat_editor.c`, `office_theme.c`.
+
+### 9.1 Scale and text
+
+- `scale` is the whole room scale. It is 1 at 960 x 512 and 2 from 1920 x 1024.
+- The font is Iosevka Term (`assets/Iosevka-Term.ttf`). Its size is
+  `min(16 + 4 * (scale - 1), 28)` pixels. The line height is the size plus 5. The
+  cell width is the width of `M`.
+- The border is `2 * scale`. Window margin and padding are 8 pixels each. The gap
+  between controls is 6 pixels.
+- Long text on one line ends with `...`. Other text wraps at spaces.
+
+Window of 1920 x 1080, scale 2: the art is 2x.
+
+![large-room](screenshots/large-room.png)
+
+The same window: text is 20 pixels, borders are 4 pixels. The computer is still 116 x 27 cells and does not fill the window.
+
+![large-computer](screenshots/large-computer.png)
+
+### 9.2 CRT case
+
+The room behind a window gets black at 60%. The case is centered and never
+larger than the window minus its margins. With `b` as the border:
+
+- The rim is `6 * b`. The outside line is `casing_shadow`. The bevel has
+  `casing_light` at the top and left, `casing_dark` at the bottom and right, and
+  `casing` as the fill.
+- Inside are thin lines of `bezel_inner`, `bezel`, and `border`, then `screen`.
+- The chin below is one line plus `2 * b`. It has the label at the left, and 3
+  vents and a lamp at the right. The lamp is `led` with a glow at 35%.
+- Scan lines cover the screen: each `3 * scale` pixels, `scale` pixels high, in
+  `scanline`. There is no curve and no shader.
+
+### 9.3 Boxes, buttons, and lists
+
+Boxes have no corner pixels. A field is a sunken box: `input` fill, `border`, and
+`border_active` with the focus.
+
+| Button kind | Normal colors | Pointer over it | Use |
+| --- | --- | --- | --- |
+| Plain | `button`, `button_border`, `text` | Fill 12% lighter | Most buttons |
+| Primary | `primary`, `primary_border`, `primary_text` | Fill 12% lighter | Hire, Save, Send, "New to-do", Open |
+| Danger | `danger`, `danger_border`, `danger_text` | `danger_solid` fill, `primary_text` | "Delete...", "Yes, delete", Detach, "Fire...", "Evict...", Stop and Delete at the rack, Rec at the coffee table |
+| Solid danger | `danger_solid`, `danger_border`, `primary_text` | Fill 12% lighter | "Yes, fire", "Yes, evict", Stop and Rec at the computer |
+| Disabled | Plain colors, text in `button_border` | No change | All kinds |
+
+A button is its text plus 2 cells wide, and one line plus 2 borders high. Its
+lower edge is 35% darker, as on a key. A disabled button of any kind has the
+plain fill. A selected choice or tab uses `accent`,
+`accent_border`, and `accent_text`. The selected list row uses `accent`, and the
+row under the pointer uses `panel`.
+
+Note: "Yes, delete" at the whiteboard is Danger, but the other two "Yes" buttons
+are Solid danger. This document records the difference. It does not say that it
+is intended.
+
+### 9.4 Scrollbars
+
+- A bar is 3 pixels wide. The area that takes the pointer is wider than the bar.
+- A drag continues when the pointer leaves the bar or the window.
+- A click on the track moves the view to that position.
+- The wheel moves a list 1 row, a text 3 lines, and the history 3 rows.
+- The bar shows only if the content does not fit.
+
+### 9.5 Text fields
+
+- Prompt fields grow to 5 rows and then scroll.
+- Enter sends. Shift+Enter adds a line. In a multiline form field, Enter also
+  adds a line.
+- Editing keys are in [section 10](#10-keyboard-and-mouse-summary).
+- A drag selects text and scrolls at the edges. A file dropped on a prompt adds
+  its path.
+- The caret is 2 pixels wide and blinks with a period of 1 second.
+- Texts: "Text field is full." and "Could not allocate text field memory.".
+
+### 9.6 Notices and times
+
+A window has one notice line at its bottom, in `heading`. Short times are `HH:MM`
+today or `Dec 24`. Message times are `HH:MM` today or `Dec 24, 16:05`. Full times
+are always `Dec 24, 16:05`.
+
+### 9.7 Theme color keys
+
+Themes are JSON files in `assets/office/themes/`. The full value table and the
+load rules are in [room-sim-assets.md](room-sim-assets.md).
+
+| Keys | Use |
+| --- | --- |
+| `casing*`, `bezel*`, `led`, `scanline` | CRT case |
+| `screen`, `panel`, `input`, `border`, `border_active` | Surfaces and edges |
+| `text`, `muted`, `heading` | Text |
+| `accent*` | Selection, active tab, user message |
+| `button*`, `primary*`, `danger*` | Buttons |
+| `term*` | Terminal in an open tool card |
+| `tool*` | Tool card row |
+| `ok*`, `run*`, `err*` | State badges |
+| `diff_*` | Diff lines |
+| `memo_in*`, `memo_out*` | Received and sent memos |
+
+The paper of toasts and bubbles, the hover outlines, the reporting lines, and the
+room art do not use theme colors.
+
+### 9.8 Module host status bar
+
+This bar is a part of the C module host, not of the Office. The Rust version does
+not need it.
+
+Loader status bar.
+
+![host-status-bar](screenshots/host-status-bar.png)
+
+## 10. Keyboard and mouse summary
+
+| Context | Input | Result |
+| --- | --- | --- |
+| Room | `1` to `8` | Open the computer of the desk |
+| Any window | Escape, X, click outside | Close an open menu first, then the window. At the whiteboard and the directory, Escape answers an open question with Keep first |
+| Startup directory | Escape | Keep, if an evict question shows. The screen does not close |
+| Composer | Enter / Shift+Enter | Send / new line |
+| Composer | Ctrl+R | Start or stop dictation |
+| Computer history | PageUp, PageDown, wheel | Scroll |
+| Question | Up, Down, Space, Enter, Tab, Shift+Tab | Move, select, continue, change the focus |
+| Lists | Up, Down, wheel | Move the selection, scroll |
+| Forms | Tab | Next field |
+| Whiteboard | Enter in the title | Save or add |
+| Directory | Tab, Right, Backspace, Enter | Change side, enter a folder, go up, open |
+| Text | Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V | Select all, copy, cut, paste |
+| Text | Left, Right, with Ctrl | Move by character, by word |
+| Text | Home, End, with Ctrl | Start or end of the line, of the text |
+| Text | Backspace, Delete, with Ctrl | Delete a character, a word |
+| Text | Shift with a movement key | Select |
+
+Keys must keep their order, also in a slow frame: text that is typed before Enter
+goes into the message, and text after it goes into the next one.
+
+## 11. Known gaps
+
+These states have a description from the source, but no screenshot:
+
+- a job duration of one hour or more;
+- the "Redirecting" and "Cancelling" states, which are very short;
+- the automatic check-in and handover rounds at the coffee table.
+
+Not captured at all: a real GPU, a real monitor with a fractional scale, and
+Windows. Animation, sound, and fades cannot show in a still image. Their numbers
+are in [room-sim-assets.md](room-sim-assets.md).

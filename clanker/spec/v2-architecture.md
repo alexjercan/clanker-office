@@ -1,0 +1,296 @@
+# Rust v2 Architecture Addendum
+
+This document specifies the target architecture for the standalone Rust rewrite
+of **Clanker Office** (`clanker-office`). It builds directly on the baseline
+behavior documented in [ui-catalog.md](ui-catalog.md),
+[backend-and-mcp.md](backend-and-mcp.md), and
+[room-sim-assets.md](room-sim-assets.md), and integrates the two major v2
+capabilities natively from day one:
+
+1. **Multi-Floor Live Offices, Pixel-Art Elevator, Wake-on-Demand & Auto-Sleep (`Zzz`)**
+2. **Pluggable Machines (Built-in Modules + Per-Floor External MCPs) on a 6-Bay Bottom Row**
+
+---
+
+## 1. Repository, Platforms & Build Requirements
+
+- **Root `README.md`:** Contains only the short overview and `## Quickstart`
+  section. All technical documentation, conventions, and specifications live
+  under `clanker/` (specifically `clanker/spec/` initially).
+- **Nix Flake (`flake.nix`):** **MUST** use `flake-parts` and `rust-flake`
+  (inputs are already declared in `flake.nix`; wire `outputs` through
+  `flake-parts.lib.mkFlake` and `rust-flake.flakeModules.default`, and commit
+  `flake.lock`).
+  - Expose Linux packages (`default` / `office` and portable AppImage variant)
+    and dev/CI shells (`devShells.default`, `devShells.ci`) with Raylib,
+    Xvfb/xdotool/ImageMagick for headless GUI tests, and Python for asset/SFX
+    generation.
+  - Preserve standalone resource resolution relative to the installed binary
+    (`../share/office/...`) as in the C packaging layout.
+- **Target Platforms:** Match C v1 by shipping for both **Linux** (Nix package
+  + portable x86-64 AppImage) and **Windows** (x86-64 ZIP archive).
+- **Rendering Stack:** **Rust + Raylib** is the recommended frontend stack so
+  the 30x16 integer-scaled pixel room, `Iosevka-Term.ttf` metrics, 3 JSON CRT
+  themes, custom bevel/sunken controls, draggable scrollbars, clipboard, and
+  headless Xvfb/Mesa CI tests port 1:1 with zero visual drift.
+- **Core Conventions (carried over from `clanker/conventions.md`):**
+  - No silent fallbacks: report errors explicitly.
+  - No backward-compatibility shims for dead code paths.
+  - No magic strings: use typed enums and named constants for protocol keys,
+    tool names, status values, and paths.
+  - Every bug fix gets a regression test proven to fail before the fix.
+
+### Suggested Workspace / Crate Layout
+
+| Crate / Module | Responsibility |
+| --- | --- |
+| `office-core` | Domain types (agents, to-dos, floors, recent list, themes, persisted JSON/JSONL state), zero UI dependencies. |
+| `office-harnesses` | Async subprocess adapters for all 5 harnesses (`claude`, `pi`, `codex`, `agy`, `copilot`), session resume, compaction, usage reporting, voice capture. |
+| `office-mcp` | Async HTTP MCP server (per-floor auth + dynamic `tools/list` / `tools/call` routing), browser review native host bridge. |
+| `office-machines` | `OfficeMachine` trait, built-in machine modules (Whiteboard, Printer, Server Rack, Coffee Table), and generic external MCP-backed machine host. |
+| `office-sim` | 30x16 room map, BFS pathfinding with rotated neighbor order (matching `room-sim-assets.md`), employee state machine, elevator/hire/fire/sleep animations, day/night lighting, speech bubbles. |
+| `office-app` | Raylib window loop, multi-floor manager, UI windows/modals, CRT theme renderer, SFX playback. |
+
+### Persistence, State Directory & Migration Decision
+
+- **Dedicated v2 state directory:** Rust v2 uses its own state directory
+  (`$XDG_STATE_HOME/clanker-office-v2` on Linux, `%LOCALAPPDATA%\clanker-office-v2`
+  on Windows) so it never collides with C v1's `agents.lock` or `agents.json`
+  version 1 format. For browser review, v2 continues using the shared
+  `clanker/browser.json` and `browser.lock` so the existing browser extension
+  and native host keep working without changes.
+- **On-disk layout:** Split mutable metadata (`floor.json`: agents, desks,
+  to-dos, settings) from per-agent append-only JSONL transcript files
+  (`transcripts/agent-<id>.jsonl`), so background turns never rewrite entire
+  chat histories and sleeping floors can unload transcript buffers from RAM.
+- **One-time import (not a live compatibility shim):** On first open of a
+  project that has C v1 state in `clanker-office/<key>/` and no v2 state yet,
+  offer a clean one-time read-only import into the v2 layout.
+
+### C-Era Limitations Eliminated by Rust v2
+
+- **No arbitrary fixed `char[]` caps on user-facing text:** All to-do
+  descriptions, `ask_user` questions/options/answers, peer messages, initial
+  instructions, prompt presets, and coffee table drafts are owned UTF-8
+  `String` values.
+- **No 256 KiB HTTP response cap:** `office-mcp` allocates responses
+  dynamically (with a generous configurable safety cap, e.g. 16 MiB) so large
+  `todo_get` or `check_agent_status` replies never return empty HTTP 500.
+- **Specific MCP validation errors everywhere:** Every MCP tool returns
+  structured `isError: true` tool errors naming the offending field and limit
+  (e.g. 256-byte UTF-8 `title` cap) rather than generic JSON-RPC `-32602`.
+- **Memory safety by construction:** Eliminates missing-NUL JSON parse bugs,
+  `memcpy(NULL, ...)` UB, shallow struct copies across UIs, and manual OOM
+  teardown bugs.
+- **Low idle CPU:** Avoid Raylib's busy-spinning `WaitTime()` loop on Linux
+  (use OS sleep / event-driven frame pacing when idle).
+
+---
+
+## 2. Multi-Floor Live Offices, Elevator, Wake-on-Demand & Auto-Sleep (`Zzz`)
+
+### 2.1 Transparent Wake-on-Demand (No "Stopped" UI State)
+
+- Opening an Office floor loads its saved agents, desk assignments, and to-dos
+  **without** spawning CLI subprocesses immediately, unless an agent already
+  has pending assigned or auto-claimable work.
+- Every hired employee is always visually present in the room. There is no
+  manual "Stopped" state or Stop/Stop All UI in Office.
+- A sleeping agent's CLI subprocess is transparently started (woken) whenever:
+  1. The user sends a message (speech bubble, desk monitor, or Coffee Table
+     retro/all-hands),
+  2. Another agent sends a peer `send_message` (queued and delivered once
+     awake),
+  3. A to-do is assigned to it or becomes eligible for auto-claim,
+  4. A finished background-job notice or pending user answer needs delivery, or
+  5. Auto-compaction needs to run.
+- **Second prompt during wake:** Queues cleanly rather than rejecting with
+  `"Wait for the provider session to open"`.
+- **Failure isolation:** Keep `Failed` / `Away` strictly separate from
+  `Sleeping` so a broken CLI never spins in a per-tick restart loop.
+- **Context usage across sleep:** Persist/retain last known context usage across
+  sleep so the meter does not blank to `0/0` until the next turn.
+- **Harness resume parity (all 5 harnesses):**
+  - `claude`, `pi`: handle pre-first-turn sleep cleanly (do not pass a resume
+    ID that the CLI has never persisted a turn for).
+  - `codex`: `thread/resume`.
+  - `agy`: `session/resume`.
+  - `copilot`: `session/load` only after first turn and when advertised.
+
+### 2.2 Idle Auto-Sleep (`Zzz`)
+
+- Track a per-agent `last_active` timestamp.
+- An Office agent transitions to `Sleeping` (gracefully stopping its CLI
+  subprocess while keeping full transcript on disk and session ID intact)
+  **only** when **all** of the following hold for `IDLE_SLEEP_TIMEOUT`
+  (default: 10 minutes; overridable via `OFFICE_IDLE_SLEEP_SECS` for tests):
+  - Not busy (`!busy`) and not currently starting/waking,
+  - Zero active background jobs (`background_active == 0`),
+  - No open `?` user question (`!waiting`) and no unsent user answer,
+  - No queued peer messages and no unsent opening prompt,
+  - No unread CLI stdout/stderr output,
+  - No compaction in progress, no undelivered finished-job notice, and no
+    running `/btw` side-question.
+- **MCP state:** `list_agents` reports `"sleeping"` for sleeping agents.
+- **Visuals & simulation:**
+  - Floating 3-4 frame animated pixel `Zzz` badge from `assets/office/badges.png`
+    (priority strictly below `?`, `!`, `...`, and hourglass).
+  - Sleeping employees prefer lounging on the sofa/lounge area.
+  - Waking removes `Zzz` immediately and plays an optional wake-up blip SFX.
+
+### 2.3 Multi-Floor Live Engine & Threading Model
+
+- **Async backend vs. UI frame:** `office-mcp` and `office-harnesses` run on a
+  dedicated async runtime (`tokio`) off the Raylib UI thread, pushing typed
+  events into per-floor bounded channels. Each UI frame is strictly
+  non-blocking: it drains pending backend events for all open floors (updating
+  each floor's `OfficeSim`, badges, and Building Directory status) and renders
+  only the currently active floor.
+- Visiting a second folder does **not** close the previous floor. Each visited
+  floor stays alive in a `FloorRegistry` holding:
+  - Per-floor `AgentNamespace` (workspace lock, MCP HTTP listener, agents,
+    to-dos, jobs, printer files),
+  - Per-floor `OfficeSim` (employee positions, animations, speech bubbles),
+  - Per-floor UI state (drafts, scroll offsets, active Coffee Table retro,
+    per-floor theme/sound settings as in v1, with an optional global default
+    for newly opened floors).
+- **Zero ID collisions:** Because agent IDs start at 1 on every floor, all UI
+  state (monitor, bubble, coffee table, whiteboard, printer, server rack) is
+  keyed by `(FloorId, AgentId)` or owned directly by the floor - never static
+  globals keyed by bare `AgentId`.
+- **Memory while asleep:** Stopping idle CLI subprocesses drops CLI process
+  RAM to 0; inactive background floors may also unload in-memory transcript
+  caches (reloading from `transcripts/agent-<id>.jsonl` when opened).
+- **Instant floor switch:** Swaps the active room view and window title
+  immediately, closes any open modal from the previous floor, and lets any
+  in-progress Coffee Table retro continue on its own floor.
+- **Clean eviction & exit:** Evicting a live floor warns if agents are actively
+  working/running jobs, gracefully stops all agents, closes its MCP listener,
+  releases its workspace lock, and frees its floor state. Evicting the active
+  floor switches to another live floor (or the Building Directory start window
+  if it was the last floor).
+
+### 2.4 Pixel-Art Elevator & Building Directory
+
+- Replace `door.png` / `OFFICE_DOOR` on the top wall with a pixel-art
+  **Elevator** (`assets/office/elevator.png`) featuring:
+  - Sliding-door animation frames (closed, partial, open) triggered on hire
+    arrival, fire departure, and floor switch, plus an optional elevator chime
+    SFX.
+  - A tiny glowing theme-colored LED floor readout (`F1`, `F2`, ...) above the
+    doors.
+- **Stable floor numbers (`recent.json` v2 schema):**
+  - Stored in the v2 state directory as:
+    `{"next_floor": 3, "floors": [{"path": "/abs/path", "floor": 1}, ...]}`
+    (at most 32 entries, most recently visited first).
+  - Opening a known path moves its entry to the front **without** changing its
+    `floor` integer.
+  - Opening a new path assigns `next_floor` and increments `next_floor`
+    monotonically. Evicting an entry removes that entry without renumbering any
+    remaining floor. When exceeding 32 entries, never drop a live floor: drop
+    the oldest non-live entry instead.
+- **Hover & click:** Hovering shows `"Elevator - F<n> | Switch floor"` (plain
+  ASCII, matching `Iosevka-Term.ttf`); clicking opens the Building Directory.
+- **Live indicators in Building Directory:** Open floors in `Recent Offices`
+  show a subtle theme-colored indicator when a floor is actively working /
+  running a background job or has an open `?` question needing user input.
+
+---
+
+## 3. Pluggable Machines & Tightened 30x16 Room Layout
+
+### 3.1 Tightened 30x16 Floor Plan (Exact Tile Coordinates)
+
+Keeping the native **30x16 tile grid** (32x32 px tiles, 960x512 native
+resolution) while tightening vertical spacing opens a full 6-bay machine row
+along the bottom of the room:
+
+| Zone / Prop | Baseline (C v1) | Target (Rust v2) |
+| --- | --- | --- |
+| Top wall (`y = 0..1`) | Clock `(13,0)`, 4 Windows, Whiteboard `(8..11,0..1)`, Door `(15..16,0..1)` | Clock `(13,0)`, 4 Windows, Whiteboard `(8..11,0..1)`, **Elevator** `(15..16,0..1)` |
+| Top floor fixtures (`y = 2`) | Plant `(0,2)`, Printer `(21..22,2)`, Server Rack `(27..28,2)` | Same permanent core fixtures: Plant `(0,2)`, Printer `(21..22,2)`, Server Rack `(27..28,2)` |
+| Desk Row 1 (Desks 1-4) | `y = 5` (chairs `y = 6`), `x = 1, 6, 11, 16` | **`y = 4`** (chairs `y = 5`), `x = 1, 6, 11, 16` |
+| Mid aisle | `y = 7..8` | `y = 6` (walkable corridor between rows) |
+| Desk Row 2 (Desks 5-8) | `y = 10` (chairs `y = 11`), `x = 1, 6, 11, 16` | **`y = 8`** (chairs `y = 9`), `x = 1, 6, 11, 16` |
+| Lounge & Coffee Table | Sofa/Water/Lamp `y = 7`, Coffee Table `(25..26,10)`, coffee spots `y = 9..11`, lounge spots `y = 8..12` | Water `(22,5)`, Sofa `(24..26,5)`, Lamp `(28,5)`, Coffee Table `(25..26,8)`; coffee spots `y = 7..9` (`(25,7),(26,9),(24,8),(27,8),(26,7),(25,9),(24,9),(27,9)`); 8 lounge spots `y = 6..10` (`(22,6),(23,8),(28,8),(25,10),(26,6),(24,6),(28,6),(27,10)`) |
+| Lower corridor | `y = 12..13` | **`y = 11..12`** (2-tile walkable corridor across full width) |
+| Bottom corners | Lamp `(0,14)`, Plants `(20,14)` and `(29,14)` | Keep Lamp `(0,14)` and Plant `(29,14)`; remove `(20,14)` plant to clear Bay 5 |
+| **6 Bottom Machine Bays** | None | **6 bays at `y = 14`** (2-tile-wide sprites `y = 13..14`, blocking base `y = 14`), left tiles **`x = 2, 7, 12, 17, 22, 27`**. `y = 13` remains walkable as the standing row: each bay's two interaction spots are **`(x, 13)` and `(x+1, 13)` facing `OFFICE_DOWN`** (y-sorting draws the bay's lower console row in front of the employee's feet). |
+
+Unused bays on a floor render as clean open floor. Rug rectangles shift up to
+match the new lounge (`x = 22..28, y = 6..10`) and desk rows.
+
+### 3.2 `OfficeMachine` Module Architecture
+
+Rather than hardcoding `switch (prop_kind)` across map, sim, UI, and MCP, every
+interactive machine implements one unified `OfficeMachine` contract:
+
+1. **Identity, Visuals & Interaction Spots:** Unique `machine_id`, display
+   name, sprite (built-in pixel-art asset, generic machine skin such as
+   terminal/radar/cabinet, or project-local PNG), footprint, and its own
+   declared `spots()` (tile coordinates + facing direction). Built-in core
+   fixtures (Whiteboard, Printer, Server Rack, Coffee Table) declare their own
+   top-wall/lounge spots; bay-mounted machines use their assigned bay's
+   `(x, 13)` / `(x+1, 13)` `OFFICE_DOWN` spots.
+2. **Per-Floor Scoped MCP Tools & Namespacing:**
+   - Built-in machines keep their exact v1 tool names (`todo_create`,
+     `attach_files`, `background_start`, etc.) so the v1 `tools/list` parity
+     check covers all built-in tools unchanged.
+   - External/custom machine tools are exposed as `<machine_id>__<tool_name>`
+     (validating `machine_id` as `[a-z0-9_-]+`, capping the combined
+     `<machine_id>__<tool_name>` length at 48 ASCII bytes so harness prefixes
+     like `mcp__clanker__` stay within 64-character model API limits, and
+     rejecting duplicates, collisions, or over-length names on load with a
+     clear UI error).
+   - The floor's MCP server includes a machine's tools in `tools/list` and
+     routes `tools/call` **only** on floors where that machine is enabled.
+   - **Live machine add/remove:** Emits MCP `notifications/tools/list_changed`.
+     Because not all 5 harnesses dynamically refresh tools mid-session, Office
+     also surfaces a non-blocking banner offering to restart/resume active
+     agents on that floor so they pick up the updated toolset.
+3. **Room Activity Hook:** Whenever an agent invokes a machine's tool, the
+   simulation routes that employee to one of that machine's declared spots and
+   displays its tool icon/activity.
+4. **Inspector UI Window:** Clicking the machine opens either:
+   - A **built-in rich module window** (Whiteboard, Printer, Server Rack,
+     Coffee Table, or first-party integrations), or
+   - A **generic Machine Inspector window** (live status, recent tool calls
+     with formatted JSON/Markdown results, and quick manual refresh/test
+     actions) for external MCP-backed machines.
+
+### 3.3 Security & Trust Model for `.office/machines.json`
+
+Because `.office/machines.json` lives inside a project repository and specifies
+executable commands (`command`, `args`, optional `env`), **opening a project
+must NEVER auto-run machine commands without explicit user consent**:
+
+- Before starting any external machine for the first time (and whenever its
+  `command`, `args`, or `env` changes, verified by SHA-256 hash), Office shows
+  a confirmation modal displaying the exact `command`, all `args`, and **all
+  `env` names and values** and requiring explicit user approval.
+- Approvals are keyed by `(project_path, machine_id)` plus the SHA-256 hash
+  (never by hash alone, so approving `./tool.py` in one project never approves
+  it in another) and stored in the **user state directory**
+  (`$XDG_STATE_HOME/clanker-office-v2/trusted-machines.json`), never inside the
+  project repository.
+- If `command` or any argument resolves to a file inside the project directory,
+  include that file's SHA-256 hash in the approval hash (and note in the modal
+  if an interpreter/script may invoke other project files whose contents can
+  change).
+- **Secrets rule:** Project-committed `.office/machines.json` must never store
+  API keys or tokens in `env`. Per-machine secret environment variables are
+  configured in the user's local machine settings (stored in the user state
+  directory) or inherited from the user's shell environment.
+
+---
+
+## 4. Open Decisions (Defaults Recommended)
+
+| # | Decision | Recommended Default |
+| --- | --- | --- |
+| 1 | Default idle sleep timeout | `10 minutes` (overridable via `OFFICE_IDLE_SLEEP_SECS` for tests) |
+| 2 | Maximum simultaneous live floors | Soft limit of `8` live floors (oldest fully-sleeping floor unloads cleanly if exceeded) |
+| 3 | Hire, `/new`, and config edits on a sleeping floor | Start/wake the agent immediately as in v1 |
+| 4 | Built-in Printer & Server Rack placement | Permanent core fixtures at `y = 2`; all 6 bottom bays (`y = 14`) reserved for optional per-floor machines |
+| 5 | CLI crash recovery | Keep manual Return-to-retry (matches v1) unless user enables auto-retry |
+| 6 | Restart persistence for queued messages / jobs | Defer to post-v2.0 unless trivial in `office-core` |
