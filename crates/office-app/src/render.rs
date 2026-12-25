@@ -10,6 +10,7 @@ use office_sim::map::{HEIGHT, WIDTH};
 use raylib::prelude::*;
 
 use crate::assets::{FOLDER, FONT, Sheet};
+use crate::preview::Pixels;
 use crate::ui::canvas::{Canvas, Color as Tint, Draw, Lamp, LightLayer, Picture, Rect, WHITE};
 
 /// The Unicode ranges in the font file.
@@ -70,6 +71,8 @@ pub struct Renderer {
     fonts: HashMap<i32, Font>,
     light: Light,
     files: HashMap<PathBuf, File>,
+    /// The images of the canvas by their number. `None` if the graphics card has no place.
+    images: HashMap<u64, Option<Texture2D>>,
     sender: Sender<FileResult>,
     receiver: Receiver<FileResult>,
 }
@@ -84,6 +87,35 @@ fn rectangle(area: Rect) -> Rectangle {
 
 fn point(point: crate::ui::canvas::Point) -> Vector2 {
     Vector2::new(point.x, point.y)
+}
+
+fn missing(target: &mut impl RaylibDraw, area: Rect) {
+    target.draw_rectangle_lines_ex(rectangle(area), MISSING_WIDTH, color(MISSING));
+}
+
+fn load_pixels(
+    window: &mut RaylibHandle,
+    thread: &RaylibThread,
+    pixels: &Pixels,
+) -> Option<Texture2D> {
+    let (width, height) = (pixels.width as i32, pixels.height as i32);
+    let image = Image::gen_image_color(width, height, Color::BLANK);
+    let texture = window.load_texture_from_image(thread, &image);
+    let filled = texture.map_err(|error| error.to_string());
+    let filled = filled.and_then(|mut texture| {
+        let result = texture.update_texture(&pixels.rgba);
+        result.map(|()| texture).map_err(|error| error.to_string())
+    });
+    match filled {
+        Ok(texture) => {
+            texture.set_texture_filter(thread, TextureFilter::TEXTURE_FILTER_BILINEAR);
+            Some(texture)
+        }
+        Err(error) => {
+            eprintln!("office: Could not show an image: {error}");
+            None
+        }
+    }
 }
 
 impl Renderer {
@@ -120,6 +152,7 @@ impl Renderer {
                 shown: None,
             },
             files: HashMap::new(),
+            images: HashMap::new(),
             sender,
             receiver,
         })
@@ -202,6 +235,7 @@ impl Renderer {
 
     /// Draw the textures that the canvas needs. Call it before the frame starts.
     pub fn prepare(&mut self, window: &mut RaylibHandle, thread: &RaylibThread, canvas: &Canvas) {
+        let mut images = HashMap::new();
         for command in &canvas.commands {
             match command {
                 Draw::Light(layer) if self.light.shown.as_ref() != Some(layer) => {
@@ -212,9 +246,19 @@ impl Renderer {
                     picture: Picture::File(path),
                     ..
                 } => self.request(path),
+                Draw::Image {
+                    picture: Picture::Pixels(pixels),
+                    ..
+                } => {
+                    let known = self.images.remove(&pixels.id);
+                    let texture = known.unwrap_or_else(|| load_pixels(window, thread, pixels));
+                    images.insert(pixels.id, texture);
+                }
                 _ => {}
             }
         }
+        // An image that no window shows goes away.
+        self.images = images;
     }
 
     fn draw_light(&mut self, window: &mut RaylibHandle, thread: &RaylibThread, layer: &LightLayer) {
@@ -354,12 +398,12 @@ impl Renderer {
                     let all = Rect::at(0, 0, texture.width(), texture.height());
                     (texture, all)
                 }
-                Some(File::Failed) => {
-                    let missing = color(MISSING);
-                    target.draw_rectangle_lines_ex(rectangle(area), MISSING_WIDTH, missing);
-                    return;
-                }
+                Some(File::Failed) => return missing(target, area),
                 Some(File::Loading) | None => return,
+            },
+            Picture::Pixels(pixels) => match self.images.get(&pixels.id) {
+                Some(Some(texture)) => (texture, source),
+                Some(None) | None => return missing(target, area),
             },
         };
         target.draw_texture_pro(

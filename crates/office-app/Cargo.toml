@@ -16,6 +16,7 @@ office-harnesses.workspace = true
 office-machines.workspace = true
 office-sim.workspace = true
 office-mcp.workspace = true
+image.workspace = true
 jiff.workspace = true
 pulldown-cmark.workspace = true
 raylib.workspace = true

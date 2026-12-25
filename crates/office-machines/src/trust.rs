@@ -304,6 +304,13 @@ impl TrustStore {
         })
     }
 
+    /// The next start of the machine asks again.
+    pub fn revoke(&self, project: &Path, machine: &MachineId) -> Result<()> {
+        self.change(TRUST_FILE, |machines: &mut Vec<Approved>| {
+            machines.retain(|entry| entry.project != project || entry.machine != *machine);
+        })
+    }
+
     pub fn secrets(&self, project: &Path, machine: &MachineId) -> Result<Secrets> {
         let machines: Vec<SecretValues> = match self.open()? {
             Some(folder) => load(&folder, SECRETS_FILE)?,

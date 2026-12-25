@@ -12,6 +12,7 @@ const LABEL: &str = "MACHINE APPROVAL";
 const INTRO: &str = "This project wants to start a program on your computer, with your rights. Approve \
                      it only if you trust the project.";
 const CHANGED: &str = "This is not the program that you approved before. Something changed.";
+const CHANGED_NOW: &str = "The content changed while this window was open. Read all of it again.";
 const PROJECT: &str = "PROJECT";
 const COMMAND: &str = "COMMAND";
 const ARGUMENTS: &str = "ARGUMENTS";
@@ -35,7 +36,10 @@ const WAIT_SECONDS: f64 = 0.5;
 #[derive(Clone, Debug)]
 pub struct Approval {
     machine: MachineId,
-    opened: f64,
+    /// The hash of the content that the user sees, and the time since when.
+    shown: Option<(String, f64)>,
+    /// The content changed while the window was open.
+    changed: bool,
     scroll: Scroll,
     notice: Option<String>,
 }
@@ -108,10 +112,11 @@ fn describe(machine: &MachineView, approval: &MachineApproval) -> Vec<Block> {
 }
 
 impl Approval {
-    pub fn open(machine: MachineId, elapsed: f64) -> Self {
+    pub fn open(machine: MachineId) -> Self {
         Self {
             machine,
-            opened: elapsed,
+            shown: None,
+            changed: false,
             scroll: Scroll::default(),
             notice: None,
         }
@@ -132,7 +137,23 @@ impl Approval {
         let Some(approval) = &machine.approval else {
             return false;
         };
-        let blocks = describe(machine, approval);
+        // An answer is only for the content that the user could read.
+        let elapsed = ui.clock.elapsed;
+        let since = match &self.shown {
+            Some((hash, since)) if *hash == approval.hash => *since,
+            old => {
+                self.changed |= old.is_some();
+                self.scroll = Scroll::default();
+                self.notice = None;
+                self.shown = Some((approval.hash.clone(), elapsed));
+                elapsed
+            }
+        };
+        let mut blocks = describe(machine, approval);
+        if self.changed {
+            blocks.insert(0, Block::new(Tone::Error, CHANGED_NOW));
+            ui.cues.error(CHANGED_NOW);
+        }
         let title = format!("Start the machine {:?}?", machine.name);
         let dialog = Dialog {
             label: LABEL,
@@ -142,7 +163,7 @@ impl Approval {
             leave: LATER,
             can_close: true,
             buttons: &BUTTONS,
-            enabled: ui.clock.elapsed - self.opened >= WAIT_SECONDS,
+            enabled: elapsed - since >= WAIT_SECONDS,
         };
         let change = match ui.dialog(&dialog, &mut self.scroll) {
             None => return true,

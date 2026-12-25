@@ -8,6 +8,7 @@ use office_sim::map::{HEIGHT, View, WIDTH};
 use raylib::prelude::KeyboardKey;
 use raylib::prelude::{
     Color as RaylibColor, MouseButton, RaylibDraw, RaylibHandle, RaylibThread, TraceLogLevel,
+    set_trace_log,
 };
 
 use crate::app::App;
@@ -38,9 +39,11 @@ pub fn open() -> (RaylibHandle, RaylibThread) {
         .size(WIDTH, HEIGHT)
         .title(TITLE)
         .resizable()
-        // The app shows its own errors. The font gives a warning for each large glyph.
-        .log_level(TraceLogLevel::LOG_ERROR)
+        // The warnings tell why there is no window.
+        .log_level(TraceLogLevel::LOG_WARNING)
         .build();
+    // The app shows its own errors. The font gives a warning for each large glyph.
+    set_trace_log(TraceLogLevel::LOG_ERROR);
     window.set_window_min_size(MIN_WIDTH, MIN_HEIGHT);
     window.set_exit_key(None);
     // The loop below sleeps by itself.

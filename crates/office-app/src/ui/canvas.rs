@@ -2,11 +2,13 @@
 //! the list, and a frame that shows the same as the last one is not drawn again.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 pub use office_core::theme::Rgba as Color;
 use office_sim::map::Area;
 
 use crate::assets::Sheet;
+use crate::preview::Pixels;
 
 pub const WHITE: Color = rgb(255, 255, 255);
 pub const BLACK: Color = rgb(0, 0, 0);
@@ -162,6 +164,7 @@ pub enum Picture {
     Sheet(Sheet),
     /// A picture of a project. The renderer loads it in the background.
     File(PathBuf),
+    Pixels(Arc<Pixels>),
 }
 
 /// One light on the light layer, in room pixels.

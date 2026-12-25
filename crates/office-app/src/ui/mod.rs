@@ -2,6 +2,7 @@
 //! input of the frame.
 
 pub mod approval;
+pub mod banner;
 pub mod bubble;
 pub mod canvas;
 pub mod cards;
@@ -12,13 +13,20 @@ pub mod controls;
 pub mod dialog;
 pub mod directory;
 pub mod editor;
+pub mod files;
 pub mod form;
 pub mod history;
+pub mod inspector;
+pub mod jobs;
+pub mod lounge;
 pub mod markdown;
 pub mod notice;
 pub mod paper;
+pub mod prop;
 pub mod scroll;
+pub mod settings;
 pub mod toast;
+pub mod todos;
 pub mod tooltip;
 
 use std::path::PathBuf;

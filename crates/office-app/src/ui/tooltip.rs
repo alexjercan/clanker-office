@@ -40,6 +40,8 @@ pub struct Facts<'a> {
     pub sim: &'a Sim,
     pub clock: &'a Clock,
     pub theme: &'a ThemeColors,
+    /// The answers to the last message at the coffee table.
+    pub meeting: Option<&'a str>,
 }
 
 /// When an away agent comes back.
@@ -231,7 +233,12 @@ impl Tooltip {
                 tooltip.line(theme.text, time);
                 "Click for the settings"
             }
-            PropKind::CoffeeTable => "Click for the team, a retro, or an all-hands",
+            PropKind::CoffeeTable => {
+                if let Some(meeting) = facts.meeting {
+                    tooltip.line(theme.text, meeting);
+                }
+                "Click for the team, a retro, or an all-hands"
+            }
             PropKind::Printer => "Click for the files of all agents",
             _ => return tooltip,
         };

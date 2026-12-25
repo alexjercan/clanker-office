@@ -18,12 +18,12 @@ use office_core::content::{Prompt, Skill};
 use office_core::event::{Activity, AgentEvent, EventBatch};
 use office_core::harness::{AgentConfig, ContextUsage, Harness, Thinking};
 use office_core::ids::{AgentId, FloorId, JobId, TodoId};
-use office_core::job::JobOutput;
+use office_core::job::{JobOutput, JobState};
 use office_core::machine::{Bay, Inspector, MachineStatus, MachineView, MachinesView, Sprite};
 use office_core::models::{Model, ModelCatalog};
 use office_core::settings::{FloorSettings, VoiceSettings};
-use office_core::todo::{TodoFile, TodoRecord, TodoStatus, TodoTree};
-use office_core::transcript::{Record, TranscriptView};
+use office_core::todo::{TodoChange, TodoFile, TodoRecord, TodoStatus, TodoTree};
+use office_core::transcript::{Record, RecordBody, TranscriptView};
 use serde_json::{Value, json};
 
 pub const TEST_MODEL: &str = "test/gpt";
@@ -150,7 +150,15 @@ struct FloorState {
     /// The next command fails with this error.
     error: Option<String>,
     unsent: Option<String>,
+    outputs: BTreeMap<(AgentId, JobId), JobOutput>,
+    settings_problem: Option<String>,
+    files_in: Option<PathBuf>,
+    answers: Option<Answers>,
 }
+
+/// The answer of an agent to a prompt: its name, the number of the turn and the prompt. The turn runs on
+/// without an answer.
+pub type Answers = fn(&str, usize, &str) -> Option<String>;
 
 pub struct FakeFloor {
     view: Mutex<Arc<FloorView>>,
@@ -210,6 +218,48 @@ impl FakeFloor {
         lock(&self.state).settings.theme = Some(theme.into());
     }
 
+    /// Each prompt gets an answer at once.
+    pub fn set_answers(&self, answers: Answers) {
+        lock(&self.state).answers = Some(answers);
+    }
+
+    fn prompt(&self, agent: AgentId, text: &str) -> Result<(), String> {
+        let Some(answers) = lock(&self.state).answers else {
+            return Ok(());
+        };
+        let view = self.view();
+        let summary = &view.agent(agent).expect("the agent works here").summary;
+        if summary.waiting {
+            return Err("Answer the question first.".into());
+        }
+        let (id, name) = (agent.get(), &summary.name);
+        self.add_record(id, user(text));
+        let records = self.transcript(agent, None).unwrap().records;
+        let is_user = |record: &&Arc<Record>| matches!(record.body, RecordBody::User { .. });
+        let turn = records.iter().filter(is_user).count();
+        match answers(name, turn, text) {
+            Some(answer) => self.add_record(id, assistant(&answer)),
+            None => self.change_agent(id, |agent| agent.summary.turn = TurnState::Active),
+        }
+        Ok(())
+    }
+
+    /// Add a record to the conversation.
+    pub fn add_record(&self, agent: u32, body: Value) {
+        let mut state = lock(&self.state);
+        let view = state.transcripts.entry(agent_id(agent)).or_default();
+        let mut body = body;
+        body["id"] = json!(view.records.len() + 1);
+        view.records
+            .push(Arc::new(serde_json::from_value(body).unwrap()));
+        view.revision += 1;
+    }
+
+    /// Read the presented files from this folder, and show their own paths.
+    pub fn set_files_folder(&self, folder: PathBuf) {
+        lock(&self.state).files_in = Some(folder);
+    }
+
     pub fn set_sounds(&self, sounds: bool) {
         lock(&self.state).settings.sounds = sounds;
     }
@@ -235,6 +285,55 @@ impl FakeFloor {
         lock(&self.state).error = Some(error.into());
     }
 
+    /// Why the saved settings are not usable.
+    pub fn set_settings_problem(&self, problem: &str) {
+        lock(&self.state).settings_problem = Some(problem.into());
+    }
+
+    pub fn set_output(&self, agent: u32, job: u32, text: &str, truncated: bool) {
+        let mut state = lock(&self.state);
+        let key = (agent_id(agent), JobId::new(job).unwrap());
+        let revision = state.outputs.get(&key).map_or(0, |old| old.revision) + 1;
+        let output = JobOutput {
+            text: text.into(),
+            truncated,
+            revision,
+        };
+        state.outputs.insert(key, output);
+    }
+
+    /// Change the to-dos, as a tool of an agent does.
+    pub fn change_todos(&self, change: TodoChange) -> Result<Option<TodoId>, String> {
+        let mut result = Ok(None);
+        self.change(|view| {
+            let todos = Arc::make_mut(&mut view.todos);
+            result = todos.apply(change).map_err(|error| error.to_string());
+        });
+        result
+    }
+
+    /// Do what a command changes in the view.
+    fn apply(&self, command: Command) -> Result<Outcome, String> {
+        match command {
+            Command::Todo(change) => return self.change_todos(change).map(Outcome::Todo),
+            Command::DetachFile { agent, path } => self.change_agent(agent.get(), |agent| {
+                agent.files.retain(|file| file.path != path);
+            }),
+            Command::RemoveJob { agent, job } => self.change_agent(agent.get(), |agent| {
+                agent.jobs.retain(|other| other.id != job);
+            }),
+            Command::StopJob { agent, job } => self.change_agent(agent.get(), |agent| {
+                let mut jobs = agent.jobs.iter_mut();
+                if let Some(job) = jobs.find(|other| other.id == job) {
+                    job.state = JobState::Cancelling;
+                }
+            }),
+            Command::Prompt { agent, text } => self.prompt(agent, &text)?,
+            _ => {}
+        }
+        Ok(Outcome::Done)
+    }
+
     pub fn return_text(&self, agent: u32, text: &str) {
         lock(&self.state).unsent = Some(text.into());
         self.change_agent(agent, |agent| agent.has_unsent = true);
@@ -246,6 +345,11 @@ impl FakeFloor {
 }
 
 impl FloorApi for FakeFloor {
+    fn file_location(&self, path: &Path) -> PathBuf {
+        let folder = lock(&self.state).files_in.clone();
+        folder.map_or(path.into(), |folder| folder.join(path.file_name().unwrap()))
+    }
+
     fn id(&self) -> FloorId {
         lock(&self.view).floor
     }
@@ -267,8 +371,12 @@ impl FloorApi for FakeFloor {
             return Ok(Outcome::Unsent(text));
         }
         let mut state = lock(&self.state);
-        state.commands.push(command);
-        state.error.take().map_or(Ok(Outcome::Done), Err)
+        state.commands.push(command.clone());
+        if let Some(error) = state.error.take() {
+            return Err(error);
+        }
+        drop(state);
+        self.apply(command)
     }
 
     fn drain_events(&self) -> EventBatch {
@@ -302,8 +410,13 @@ impl FloorApi for FakeFloor {
         lock(&self.state).settings = settings;
     }
 
-    fn job_output(&self, _: AgentId, _: JobId, _: Option<u64>) -> Option<JobOutput> {
-        None
+    fn settings_problem(&self) -> Option<String> {
+        lock(&self.state).settings_problem.clone()
+    }
+
+    fn job_output(&self, agent: AgentId, job: JobId, known: Option<u64>) -> Option<JobOutput> {
+        let output = lock(&self.state).outputs.get(&(agent, job)).cloned()?;
+        (known != Some(output.revision)).then_some(output)
     }
 
     fn job_log(&self, _: AgentId, _: JobId) -> Option<PathBuf> {
@@ -471,8 +584,36 @@ impl OfficeApi for FakeOffice {
     }
 }
 
+/// What the settings window asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingsCall {
+    RefreshAccounts,
+    RefreshContent,
+    SaveVoice(VoiceSettings),
+    CheckVoice(VoiceSettings),
+    CheckMicrophone,
+    StartDictation,
+    StopDictation,
+    CancelDictation,
+}
+
+fn default_voice() -> VoiceView {
+    VoiceView {
+        settings: VoiceSettings::default(),
+        warning: None,
+        check: VoiceCheck::Ready,
+        recorder: "test",
+        recorder_unavailable: None,
+        microphone: VoiceCheck::Ready,
+    }
+}
+
 #[derive(Default)]
 struct SettingsState {
+    accounts: Vec<AccountView>,
+    voice: Option<VoiceView>,
+    calls: Vec<SettingsCall>,
+
     dictation: DictationState,
     events: Vec<DictationEvent>,
     /// The next start fails with this error.
@@ -529,6 +670,22 @@ impl FakeSettings {
         lock(&self.0).content_problem = problem.map(Into::into);
     }
 
+    pub fn set_accounts(&self, accounts: Vec<AccountView>) {
+        lock(&self.0).accounts = accounts;
+    }
+
+    pub fn change_voice(&self, change: impl FnOnce(&mut VoiceView)) {
+        change(lock(&self.0).voice.get_or_insert_with(default_voice));
+    }
+
+    pub fn take_calls(&self) -> Vec<SettingsCall> {
+        std::mem::take(&mut lock(&self.0).calls)
+    }
+
+    fn call(&self, call: SettingsCall) {
+        lock(&self.0).calls.push(call);
+    }
+
     /// The service sends text.
     pub fn say(&self, text: &str) {
         let mut state = lock(&self.0);
@@ -550,10 +707,12 @@ impl FakeSettings {
 
 impl SettingsApi for FakeSettings {
     fn accounts(&self) -> Vec<AccountView> {
-        Vec::new()
+        lock(&self.0).accounts.clone()
     }
 
-    fn refresh_accounts(&self) {}
+    fn refresh_accounts(&self) {
+        self.call(SettingsCall::RefreshAccounts);
+    }
 
     fn harness_problem(&self, harness: Harness) -> Option<String> {
         lock(&self.0).problems.get(&harness).cloned()
@@ -567,11 +726,15 @@ impl SettingsApi for FakeSettings {
         lock(&self.0).models_warning.clone()
     }
 
-    fn add_model(&self, _: Harness, _: Model) -> Result<(), String> {
-        Ok(())
+    fn add_model(&self, harness: Harness, model: Model) -> Result<(), String> {
+        let models = &mut lock(&self.0).models;
+        let result = Arc::make_mut(models).add(harness, model);
+        result.map_err(|error| error.to_string())
     }
 
-    fn remove_model(&self, _: Harness, _: &str) -> Result<(), String> {
+    fn remove_model(&self, harness: Harness, id: &str) -> Result<(), String> {
+        let models = &mut lock(&self.0).models;
+        Arc::make_mut(models).remove(harness, id);
         Ok(())
     }
 
@@ -587,28 +750,31 @@ impl SettingsApi for FakeSettings {
         lock(&self.0).content_problem.clone()
     }
 
-    fn refresh_content(&self) {}
-
-    fn voice(&self) -> VoiceView {
-        VoiceView {
-            settings: VoiceSettings::default(),
-            warning: None,
-            check: VoiceCheck::Ready,
-            recorder: "test",
-            recorder_unavailable: None,
-            microphone: VoiceCheck::Ready,
-        }
+    fn refresh_content(&self) {
+        self.call(SettingsCall::RefreshContent);
     }
 
-    fn save_voice(&self, _: VoiceSettings) -> Result<(), String> {
+    fn voice(&self) -> VoiceView {
+        lock(&self.0).voice.clone().unwrap_or_else(default_voice)
+    }
+
+    fn save_voice(&self, settings: VoiceSettings) -> Result<(), String> {
+        settings.check().map_err(|error| error.to_string())?;
+        self.call(SettingsCall::SaveVoice(settings.clone()));
+        self.change_voice(|voice| voice.settings = settings);
         Ok(())
     }
 
-    fn check_voice(&self, _: VoiceSettings) {}
+    fn check_voice(&self, settings: VoiceSettings) {
+        self.call(SettingsCall::CheckVoice(settings));
+    }
 
-    fn check_microphone(&self) {}
+    fn check_microphone(&self) {
+        self.call(SettingsCall::CheckMicrophone);
+    }
 
     fn start_dictation(&self) -> Result<(), String> {
+        self.call(SettingsCall::StartDictation);
         let mut state = lock(&self.0);
         if let Some(error) = state.error.take() {
             return Err(error);
@@ -621,12 +787,14 @@ impl SettingsApi for FakeSettings {
     }
 
     fn stop_dictation(&self) {
+        self.call(SettingsCall::StopDictation);
         let mut state = lock(&self.0);
         state.dictation.recording = false;
         state.dictation.transcribing = true;
     }
 
     fn cancel_dictation(&self) {
+        self.call(SettingsCall::CancelDictation);
         let mut state = lock(&self.0);
         state.dictation = DictationState::default();
         state.events.clear();

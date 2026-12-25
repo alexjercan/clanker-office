@@ -409,6 +409,73 @@ fn an_approval_can_wait_or_be_refused() {
     assert_eq!(change(&floor), [MachineChange::Approve { hash }]);
 }
 
+const CHANGED: &str = "The content changed while this window was open.";
+
+#[test]
+fn a_change_of_an_open_approval_needs_a_new_look() {
+    let floor = alpha();
+    install(&floor, toaster("one", "--last"));
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.wait(1.0);
+    for _ in 0..20 {
+        desktop.key(Key::KEY_PAGE_DOWN);
+    }
+    desktop.sees(&["The command can use more files."]);
+    assert!(!desktop.shows("ARGUMENTS") && !desktop.shows(CHANGED));
+
+    // The window shows the new content from its start, and it says why.
+    install(&floor, toaster("two", "--other"));
+    desktop.frame();
+    desktop.sees(&[CHANGED, "This project wants to start", "ARGUMENTS"]);
+    assert!(!desktop.shows("The command can use more files."));
+    // The line stays after the wait.
+    desktop.wait(1.0);
+    desktop.sees(&[CHANGED]);
+    desktop.press("Approve", "");
+    let hash = "two".into();
+    assert_eq!(change(&floor), [MachineChange::Approve { hash }]);
+}
+
+#[test]
+fn a_change_of_an_open_approval_locks_the_buttons_again() {
+    let floor = alpha();
+    install(&floor, toaster("one", "--last"));
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.wait(1.0);
+    install(&floor, toaster("two", "--other"));
+    desktop.frame();
+    for button in ["Approve", "Refuse"] {
+        desktop.click(button);
+        desktop.wait(0.1);
+    }
+    assert!(floor.take_commands().is_empty());
+    assert!(desktop.app.approval().is_some());
+    desktop.wait(0.5);
+    desktop.press("Refuse", "");
+    assert_eq!(change(&floor), [MachineChange::Refuse]);
+}
+
+#[test]
+fn a_click_in_the_frame_of_a_change_approves_nothing() {
+    let floor = alpha();
+    install(&floor, toaster("one", "--last"));
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.wait(1.0);
+    let at = desktop.control("Approve", "").unwrap().center();
+    desktop.point(at);
+    let modifiers = Modifiers::default();
+    install(&floor, toaster("two", "--other"));
+    desktop.app.ui.input.push(Event::Click { at, modifiers });
+    desktop.advance(1.0);
+    assert!(floor.take_commands().is_empty());
+    desktop.sees(&[CHANGED]);
+    // The time of a slow frame does not count, because the user saw nothing in it.
+    desktop.app.ui.input.push(Event::Click { at, modifiers });
+    desktop.frame();
+    assert!(floor.take_commands().is_empty());
+    assert!(desktop.app.approval().is_some());
+}
+
 #[test]
 fn notices_come_one_after_the_other() {
     let floor = alpha();

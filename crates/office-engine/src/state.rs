@@ -121,6 +121,7 @@ pub(crate) struct State {
     saved_todos: Arc<TodoTree>,
     presets: Vec<Prompt>,
     pub settings: FloorSettings,
+    pub settings_problem: Option<String>,
     pub events: EventQueue,
     notices: Vec<String>,
     pub effects: Vec<Effect>,
@@ -155,6 +156,7 @@ pub(crate) struct Loaded {
     pub todos: TodoTree,
     pub agents: Vec<Agent>,
     pub settings: FloorSettings,
+    pub settings_problem: Option<String>,
 }
 
 impl State {
@@ -164,6 +166,7 @@ impl State {
             todos,
             mut agents,
             settings,
+            settings_problem,
         } = loaded;
         agents.sort_by_key(|agent| agent.id);
         let todos = Arc::new(todos);
@@ -181,6 +184,7 @@ impl State {
             saved_todos: Arc::clone(&todos),
             presets: file.prompt_presets,
             settings,
+            settings_problem,
             events: EventQueue::default(),
             notices: Vec::new(),
             effects: Vec::new(),

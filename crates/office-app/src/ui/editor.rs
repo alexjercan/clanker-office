@@ -183,6 +183,8 @@ impl Text<'_> {
     }
 }
 
+const SECRET_MARK: char = '*';
+
 /// How a field takes keys and the pointer in this frame.
 #[derive(Clone, Copy, Debug)]
 pub struct Mode {
@@ -202,6 +204,8 @@ pub struct Editor {
     left: usize,
     columns: usize,
     pub focused: bool,
+    /// Show a mark for each character, and never copy the text.
+    is_secret: bool,
     dragging: bool,
     /// The caret is at the end of a soft wrap, not at the start of the next row.
     row_end: bool,
@@ -218,6 +222,14 @@ impl Editor {
             anchor: text.len(),
             focused,
             blink_start: elapsed,
+            ..Self::default()
+        }
+    }
+
+    /// A field for a value that nobody must see.
+    pub fn secret() -> Self {
+        Self {
+            is_secret: true,
             ..Self::default()
         }
     }
@@ -293,7 +305,7 @@ impl Editor {
             self.anchor = 0;
         } else if control && (pressed(Key::KEY_C) || (editable && pressed(Key::KEY_X))) {
             changed = false;
-            if !selection.is_empty() {
+            if !selection.is_empty() && !self.is_secret {
                 let cut = pressed(Key::KEY_X);
                 ui.copied = Some(field.get()[selection].to_owned());
                 if cut && let Text::Edit(text) = field {
@@ -561,6 +573,7 @@ impl Editor {
                 if selection.contains(&(row.start + at)) {
                     ui.fill(mark(column), selected);
                 }
+                let c = if self.is_secret { SECRET_MARK } else { c };
                 ui.glyph(c, left + column * cell, y, color);
                 column += 1;
             }

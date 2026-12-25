@@ -7,6 +7,9 @@ use jiff::tz::TimeZone;
 const SHORT_TIME: &str = "%H:%M";
 const SHORT_DATE: &str = "%b %d";
 const FULL_TIME: &str = "%b %d, %H:%M";
+const RESET_TODAY: &str = "Resets at %H:%M";
+const RESET_THIS_YEAR: &str = "Resets %a, %b %d %H:%M";
+const RESET_LATER: &str = "Resets %Y-%m-%d %H:%M";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TimeFormat {
@@ -72,6 +75,19 @@ impl Clock {
         Some(self.local(self.now)?.date())
     }
 
+    /// When a usage limit starts again.
+    pub fn reset_text(&self, at: i64) -> Option<String> {
+        let (time, today) = (self.local(at).filter(|_| at > 0)?, self.local(self.now)?);
+        let format = if time.date() == today.date() {
+            RESET_TODAY
+        } else if time.year() == today.year() {
+            RESET_THIS_YEAR
+        } else {
+            RESET_LATER
+        };
+        Some(time.strftime(format).to_string())
+    }
+
     /// Local time of Unix seconds. Empty without a time.
     pub fn text(&self, at: i64, format: TimeFormat) -> String {
         let (Some(time), Some(today)) = (self.local(at), self.local(self.now)) else {
@@ -107,6 +123,11 @@ mod tests {
         assert_eq!(clock.text(at - 86400, TimeFormat::Short), "Dec 23");
         assert_eq!(clock.text(at - 86400, TimeFormat::Message), "Dec 23, 16:05");
         assert_eq!(clock.text(0, TimeFormat::Full), "");
+        let reset = |at| clock.reset_text(at).unwrap();
+        assert_eq!(reset(at), "Resets at 16:05");
+        assert_eq!(reset(at + 3 * 86400), "Resets Sun, Dec 27 16:05");
+        assert_eq!(reset(at + 10 * 86400), "Resets 2027-01-03 16:05");
+        assert_eq!(clock.reset_text(0), None);
         assert_eq!(clock.day_seconds(), (16 * 60 + 6) * 60);
     }
 }

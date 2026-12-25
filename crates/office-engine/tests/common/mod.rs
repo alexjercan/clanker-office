@@ -94,7 +94,7 @@ impl World {
     }
 
     /// A child process writes the file, because another test can fork while a writer has it open.
-    fn install(&self, name: &str, text: &str) {
+    pub fn install(&self, name: &str, text: &str) {
         let mut writer = Process::new(Environment::inherit().find_program("sh").unwrap())
             .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
             .arg(self.path("bin").join(name))

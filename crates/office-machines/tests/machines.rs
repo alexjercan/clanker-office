@@ -218,6 +218,29 @@ async fn an_approval_lasts_until_a_change() {
 }
 
 #[tokio::test]
+async fn a_revoked_machine_stops_and_asks_again() {
+    let mut office = Office::new(&config(json!({})));
+    assert_eq!(office.approve().await.status, MachineStatus::Ready);
+    office.machines.revoke(&id()).unwrap();
+    let view = office.status(MachineStatus::Refused).await;
+    assert!(view.tools.is_empty());
+    let trusted = office
+        .folder
+        .path()
+        .join("state/clanker-office-v2/trusted-machines.json");
+    while fs::read_to_string(&trusted).unwrap().contains("tests") {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    office.machines.refresh(&id()).unwrap();
+    office.status(MachineStatus::NeedsApproval).await;
+    office.open_again().await;
+    let view = office.status(MachineStatus::NeedsApproval).await;
+    assert!(!view.approval.unwrap().changed);
+    assert_eq!(office.starts().len(), 1);
+    office.machines.close().await;
+}
+
+#[tokio::test]
 async fn tools_have_the_name_of_the_machine() {
     let office = Office::new(&config(json!({})));
     let mut changes = office.machines.tools_changed();

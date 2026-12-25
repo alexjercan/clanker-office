@@ -1,0 +1,716 @@
+//! The windows of the whiteboard, the server rack and the printer.
+
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use office_app::input::Key;
+use office_app::ui::canvas::{Draw, Picture, Point};
+use office_app::ui::prop::Page;
+use office_core::agent::Desk;
+use office_core::api::{Command, FloorApi};
+use office_core::floor::PresentedFile;
+use office_core::ids::{JobId, TodoId};
+use office_core::job::{JobState, JobView};
+use office_core::todo::{TodoChange, TodoFields, TodoRecord, TodoStatus};
+use office_sim::map::PropKind;
+
+use crate::common::{FakeFloor, agent_id, todos};
+use crate::desktop::{Desktop, FLOOR, FRAME, HELD, PROJECT, floor};
+
+const UNSAVED: &str = "Save or discard your changes first.";
+const DETACH: &str = "\u{d7} Detach";
+const DELETE_JOB: &str = "\u{d7} Delete";
+/// Beside each window, but in the room.
+const OUTSIDE: Point = Point { x: 2.0, y: 2.0 };
+const THEMES: [&str; 3] = ["warm-amber", "phosphor-green", "retro-90s"];
+/// More rows than a window shows.
+const LINES: usize = 200;
+
+fn ada_bob() -> Arc<FakeFloor> {
+    floor(1, PROJECT, &["Ada", "Bob"])
+}
+
+fn id(number: u32) -> TodoId {
+    TodoId::new(number).unwrap()
+}
+
+fn task(floor: &FakeFloor, title: &str) -> Option<TodoRecord> {
+    let todos = floor.view().todos.clone();
+    let task = todos.walk().find(|todo| todo.record.title == title);
+    task.map(|todo| todo.record.clone())
+}
+
+fn update(floor: &FakeFloor, id: TodoId, fields: TodoFields) {
+    let change = TodoChange::Update { id, fields };
+    floor.change_todos(change).unwrap();
+}
+
+fn status(status: TodoStatus) -> TodoFields {
+    TodoFields {
+        status: Some(status),
+        ..TodoFields::default()
+    }
+}
+
+impl Desktop {
+    fn close(&mut self) {
+        self.key(Key::KEY_ESCAPE);
+        assert!(!self.has_window(), "{}", self.text());
+    }
+}
+
+#[test]
+fn a_window_closes_in_three_ways() {
+    let mut desktop = Desktop::new(&[ada_bob()]);
+    for kind in [
+        PropKind::Whiteboard,
+        PropKind::ServerRack,
+        PropKind::Printer,
+        PropKind::CoffeeTable,
+    ] {
+        desktop.open(&kind);
+        desktop.key(Key::KEY_ESCAPE);
+        assert!(!desktop.has_window(), "{kind:?}");
+        desktop.open(&kind);
+        desktop.press("X", "");
+        assert!(!desktop.has_window(), "{kind:?}");
+        // The room does not get the click outside, so the rack does not open.
+        desktop.open(&kind);
+        desktop.click_at(desktop.prop(&PropKind::ServerRack));
+        assert!(!desktop.has_window(), "{kind:?}");
+        desktop.open(&kind);
+        desktop.click_at(OUTSIDE);
+        assert!(!desktop.has_window(), "{kind:?}");
+    }
+    // A click that closes a bubble opens nothing.
+    desktop.click_worker(1);
+    desktop.click_at(desktop.prop(&PropKind::Whiteboard));
+    assert!(desktop.app.bubble().is_none() && !desktop.has_window());
+}
+
+#[test]
+fn the_user_adds_a_todo_and_a_subtask() {
+    let floor = ada_bob();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open(&PropKind::Whiteboard);
+    desktop.sees(&["The board is empty.", "Select a to-do, or add a new one."]);
+    assert!(desktop.items("To-do").is_empty() && desktop.control("Add", "").is_none());
+
+    desktop.press("New to-do", "");
+    desktop.write("Paint the wall");
+    desktop.fill("Description", "Use blue");
+    desktop.press("Status", "Blocked");
+    desktop.press("Assignee", "Ada");
+    desktop.press("Add", "");
+    let wall = task(&floor, "Paint the wall").unwrap();
+    assert_eq!(wall.status, TodoStatus::Blocked);
+    assert_eq!(wall.assigned_to, Some(agent_id(1)));
+    assert_eq!(wall.description, "Use blue");
+    assert_eq!(wall.created_by, None);
+
+    // The title has the focus, and Enter adds the subtask.
+    desktop.press("Add subtask", "");
+    desktop.sees(&["New subtask of #1"]);
+    desktop.send("Buy paint");
+    let paint = task(&floor, "Buy paint").unwrap();
+    assert_eq!(paint.parent_id, Some(wall.id));
+    assert_eq!(
+        (paint.status, paint.assigned_to),
+        (TodoStatus::Pending, None)
+    );
+    assert_eq!(desktop.items("To-do"), ["Paint the wall", "Buy paint"]);
+    desktop.sees(&["0 of 1 done", "To-do #2"]);
+
+    // A title that is too long is an error. The text stays.
+    let long = "x".repeat(300);
+    desktop.fill("Title", &long);
+    desktop.press("Save", "");
+    assert!(desktop.message().contains("256"), "{}", desktop.message());
+    assert!(task(&floor, "Buy paint").is_some());
+    desktop.press("Discard", "");
+    assert_eq!(desktop.message(), "");
+}
+
+#[test]
+fn the_form_keeps_unsaved_text() {
+    let floor = ada_bob();
+    let list = [
+        (1, "Paint the wall", TodoStatus::Pending, None, Some(1)),
+        (2, "Buy paint", TodoStatus::Pending, Some(1), None),
+    ];
+    floor.change(|view| view.todos = Arc::new(todos(&list)));
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open(&PropKind::Whiteboard);
+    desktop.press("To-do", "Buy paint");
+    desktop.fill("Title", "Buy blue paint");
+    // A change of an agent shows, and does not replace the text of the user.
+    update(
+        &floor,
+        id(2),
+        TodoFields {
+            description: Some("Two cans".into()),
+            ..status(TodoStatus::InProgress)
+        },
+    );
+    desktop.frame();
+    desktop.sees(&["Buy blue paint", "Two cans"]);
+    desktop.press("To-do", "Paint the wall");
+    assert_eq!(desktop.message(), UNSAVED);
+    desktop.press("New to-do", "");
+    assert_eq!(desktop.message(), UNSAVED);
+    desktop.sees(&["To-do #2"]);
+
+    desktop.close();
+    desktop.point(desktop.prop(&PropKind::Whiteboard));
+    desktop.sees(&["Buy paint", "In progress"]);
+    desktop.open(&PropKind::Whiteboard);
+    desktop.press("Save", "");
+    // Only the changed field goes to the engine.
+    let fields = TodoFields {
+        title: Some("Buy blue paint".into()),
+        ..TodoFields::default()
+    };
+    let change = TodoChange::Update { id: id(2), fields };
+    assert_eq!(floor.take_commands(), [Command::Todo(change)]);
+    let saved = task(&floor, "Buy blue paint").unwrap();
+    assert_eq!(saved.status, TodoStatus::InProgress);
+    assert_eq!(saved.description, "Two cans");
+
+    desktop.fill("Title", "Nothing");
+    desktop.press("Discard", "");
+    desktop.press("Delete...", "");
+    assert!(task(&floor, "Buy blue paint").is_some());
+}
+
+#[test]
+fn the_box_finishes_a_todo_and_opens_it_again() {
+    let floor = ada_bob();
+    let list = [(1, "Paint", TodoStatus::InProgress, None, None)];
+    floor.change(|view| view.todos = Arc::new(todos(&list)));
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open(&PropKind::Whiteboard);
+    desktop.press("Mark", "Paint");
+    assert_eq!(task(&floor, "Paint").unwrap().status, TodoStatus::Completed);
+    desktop.sees(&["[x]", "1 of 1 done"]);
+    desktop.press("Mark", "Paint");
+    assert_eq!(task(&floor, "Paint").unwrap().status, TodoStatus::Pending);
+
+    // A finished to-do takes no new subtasks. The form keeps the text.
+    desktop.press("To-do", "Paint");
+    desktop.press("Status", "Completed");
+    desktop.press("Save", "");
+    desktop.press("Add subtask", "");
+    desktop.write("Too late");
+    desktop.press("Add", "");
+    let message = desktop.message();
+    assert!(message.contains("completed or cancelled"), "{message}");
+    assert!(task(&floor, "Too late").is_none());
+    update(&floor, id(1), status(TodoStatus::Blocked));
+    desktop.press("Add", "");
+    assert_eq!(task(&floor, "Too late").unwrap().parent_id, Some(id(1)));
+}
+
+#[test]
+fn a_deletion_asks_first() {
+    let floor = ada_bob();
+    let list = [
+        (1, "Paint", TodoStatus::Pending, None, None),
+        (2, "Buy paint", TodoStatus::Pending, Some(1), None),
+    ];
+    floor.change(|view| view.todos = Arc::new(todos(&list)));
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open(&PropKind::Whiteboard);
+    desktop.press("To-do", "Paint");
+    desktop.press("Delete...", "");
+    desktop.sees(&["Delete #1 and 1 subtask?"]);
+    // Escape answers the question with No, and the next one closes the window.
+    desktop.key(Key::KEY_ESCAPE);
+    assert!(desktop.has_window() && desktop.control("Yes, delete", "").is_none());
+    desktop.press("Delete...", "");
+    desktop.press("Keep", "");
+    assert!(floor.take_commands().is_empty());
+    desktop.press("Delete...", "");
+    desktop.press("Yes, delete", "");
+    assert!(floor.view().todos.is_empty());
+    desktop.sees(&["The board is empty."]);
+
+    let create = |title: &str| TodoChange::Create {
+        fields: TodoFields {
+            title: Some(title.into()),
+            ..TodoFields::default()
+        },
+        parent: None,
+        created_by: Some(agent_id(1)),
+    };
+    let made = floor.change_todos(create("From an agent")).unwrap();
+    desktop.frame();
+    assert_eq!(desktop.items("To-do"), ["From an agent"]);
+    // Somebody else deletes the open one.
+    desktop.press("To-do", "From an agent");
+    let id = made.unwrap();
+    let recursive = false;
+    floor
+        .change_todos(TodoChange::Delete { id, recursive })
+        .unwrap();
+    desktop.frame();
+    assert_eq!(desktop.message(), "Someone deleted this to-do.");
+}
+
+#[test]
+fn the_filter_changes_only_the_list() {
+    let floor = ada_bob();
+    let list = [
+        (1, "Shipped", TodoStatus::Completed, None, None),
+        (2, "Below shipped", TodoStatus::Blocked, Some(1), None),
+        (3, "Dropped", TodoStatus::Cancelled, None, None),
+        (4, "Last one", TodoStatus::Blocked, None, None),
+    ];
+    floor.change(|view| view.todos = Arc::new(todos(&list)));
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open(&PropKind::Whiteboard);
+    // The filter does not drop the text of a to-do that it hides.
+    desktop.press("To-do", "Shipped");
+    desktop.fill("Title", "Shipped today");
+    desktop.press("Hide completed", "");
+    assert_eq!(desktop.message(), UNSAVED);
+    assert_eq!(desktop.items("To-do").len(), 4);
+    desktop.press("Discard", "");
+    desktop.press("Hide completed", "");
+    assert_eq!(desktop.items("To-do"), ["Dropped", "Last one"]);
+    assert!(desktop.control("Title", "").is_none(), "no hidden form");
+
+    desktop.press("To-do", "Last one");
+    desktop.press("Show completed", "");
+    desktop.press("Hide completed", "");
+    assert!(desktop.control("Title", "").is_some());
+    desktop.close();
+    desktop.open(&PropKind::Whiteboard);
+    assert_eq!(desktop.items("To-do"), ["Dropped", "Last one"]);
+    assert!(floor.take_commands().is_empty());
+    // The row of a finished to-do goes away, but its form stays.
+    desktop.press("Mark", "Last one");
+    assert_eq!(desktop.items("To-do"), ["Dropped"]);
+    assert!(desktop.control("Title", "").is_some());
+    desktop.press("Mark", "Dropped");
+    desktop.press("Mark", "Dropped");
+    desktop.sees(&["All to-dos are completed."]);
+    desktop.press("Show completed", "");
+    assert_eq!(desktop.items("To-do").len(), 4);
+}
+
+struct Job<'a> {
+    agent: u32,
+    id: u32,
+    state: JobState,
+    /// Seconds before now.
+    age: i64,
+    command: &'a str,
+}
+
+fn start(floor: &FakeFloor, now: i64, job: &Job) {
+    let is_active = job.state.is_active();
+    let at = now - job.age;
+    floor.change_agent(job.agent, |agent| {
+        agent.jobs.push(JobView {
+            id: JobId::new(job.id).unwrap(),
+            state: job.state,
+            argv: job.command.split(' ').map(Into::into).collect(),
+            error: None,
+            exit_code: (job.state == JobState::Exited).then_some(0),
+            started_at: Some(at),
+            ended_at: (!is_active).then_some(at + 60),
+            duration_ms: Some(1500),
+            output_revision: 0,
+        });
+    });
+}
+
+fn job(agent: u32, id: u32, state: JobState, age: i64, command: &str) -> Job<'_> {
+    Job {
+        agent,
+        id,
+        state,
+        age,
+        command,
+    }
+}
+
+#[test]
+fn the_rack_has_the_active_jobs_first() {
+    let floor = ada_bob();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open(&PropKind::ServerRack);
+    desktop.sees(&["No agent has a background job."]);
+    let now = desktop.now;
+    for job in [
+        job(1, 1, JobState::Exited, 400, "true 1"),
+        job(2, 1, JobState::Running, 300, "sleep 301"),
+        job(1, 2, JobState::Running, 200, "sleep 302"),
+        job(2, 2, JobState::Exited, 100, "true 2"),
+    ] {
+        start(&floor, now, &job);
+    }
+    desktop.frame();
+    assert_eq!(
+        desktop.items("Job"),
+        ["sleep 302", "sleep 301", "true 2", "true 1"]
+    );
+    desktop.sees(&["Background jobs: 2 active, 2 finished"]);
+    for agent in [1, 2] {
+        floor.change_agent(agent, |agent| {
+            for job in &mut agent.jobs {
+                if job.state.is_active() {
+                    job.state = JobState::Cancelled;
+                }
+            }
+        });
+    }
+    desktop.frame();
+    assert_eq!(
+        desktop.items("Job"),
+        ["true 2", "sleep 302", "sleep 301", "true 1"]
+    );
+}
+
+#[test]
+fn the_rack_shows_output_and_stops_jobs() {
+    let floor = ada_bob();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    let now = desktop.now;
+    start(&floor, now, &job(1, 1, JobState::Running, 60, "server"));
+    start(&floor, now, &job(2, 1, JobState::Exited, 120, "short"));
+    let lines = |count: usize| -> String { (0..count).map(|i| format!("line {i}\n")).collect() };
+    floor.set_output(1, 1, &lines(LINES), true);
+    floor.set_output(2, 1, "bob was here", false);
+    desktop.open(&PropKind::ServerRack);
+    // The active job is first and selected. Its output is live, and its end stays visible.
+    desktop.sees(&["Ada, job #1", "Started Jan 01, 11:59", "line 199"]);
+    assert!(!desktop.shows(", ended"));
+    floor.set_output(1, 1, &(lines(LINES) + "late"), true);
+    desktop.frame();
+    desktop.sees(&["late"]);
+    let output = desktop.control("Output", "").unwrap();
+    desktop.click_at(Point::new(output.right() - 5.0, output.y + 4.0));
+    desktop.sees(&["(The start of the output is not available.)", "line 0"]);
+    assert_eq!(desktop.items("Stop"), ["server"]);
+    assert_eq!(desktop.items(DELETE_JOB), ["short"]);
+
+    // After a click on the output, the keys move in the output.
+    desktop.press("Job", "server");
+    desktop.key(Key::KEY_DOWN);
+    desktop.sees(&["bob was here", "Started Jan 01, 11:58, ended Jan 01, 11:59"]);
+    desktop.sees(&["exit code 0"]);
+    assert!(!desktop.shows("late"));
+    desktop.press(DELETE_JOB, "");
+    let gone = Command::RemoveJob {
+        agent: agent_id(2),
+        job: JobId::new(1).unwrap(),
+    };
+    assert_eq!(floor.take_commands(), [gone]);
+    assert_eq!(desktop.items("Job"), ["server"]);
+    desktop.press("Stop", "");
+    let stop = Command::StopJob {
+        agent: agent_id(1),
+        job: JobId::new(1).unwrap(),
+    };
+    assert_eq!(floor.take_commands(), [stop]);
+    // While it stops, there is no button.
+    assert!(desktop.control("Stop", "").is_none() && desktop.control(DELETE_JOB, "").is_none());
+    floor.change_agent(1, |agent| agent.jobs[0].state = JobState::Cancelled);
+    desktop.frame();
+    desktop.close();
+    desktop.point(desktop.prop(&PropKind::ServerRack));
+    desktop.sees(&["Ada, stopped, 1.5s: server"]);
+    desktop.open(&PropKind::ServerRack);
+    floor.fail_next("The job still runs.");
+    desktop.press(DELETE_JOB, "");
+    assert_eq!(desktop.message(), "The job still runs.");
+    desktop.press(DELETE_JOB, "");
+    desktop.sees(&["No agent has a background job."]);
+    desktop.close();
+    desktop.point(FLOOR);
+    desktop.point(desktop.prop(&PropKind::ServerRack));
+    desktop.sees(&["No jobs"]);
+}
+
+/// The files of a printer in a private folder.
+struct Files {
+    folder: tempfile::TempDir,
+    floor: Arc<FakeFloor>,
+}
+
+impl Files {
+    fn new() -> Self {
+        Self {
+            folder: tempfile::tempdir().unwrap(),
+            floor: ada_bob(),
+        }
+    }
+
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.folder.path().join(name)
+    }
+
+    fn present(&self, agent: u32, name: &str, at: i64) {
+        let path = self.path(name);
+        self.floor
+            .change_agent(agent, |agent| agent.files.push(PresentedFile { path, at }));
+    }
+}
+
+impl Desktop {
+    /// Another thread reads the file.
+    fn until(&mut self, label: &str, check: impl Fn(&Self) -> bool) {
+        for _ in 0..1000 {
+            self.wait(0.1);
+            if check(self) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("{label}:\n{}", self.text());
+    }
+
+    fn settle(&mut self) {
+        self.until("the file is there", |desktop| !desktop.app.is_loading());
+    }
+
+    fn show_file(&mut self, name: &str) {
+        self.press("File", name);
+        self.settle();
+    }
+
+    /// The size of the picture in the window.
+    fn picture(&self) -> Option<(f32, f32)> {
+        let mut commands = self.app.ui.canvas.commands.iter();
+        commands.find_map(|command| match command {
+            Draw::Image {
+                picture: Picture::Pixels(_),
+                source,
+                ..
+            } => Some((source.width, source.height)),
+            _ => None,
+        })
+    }
+
+    fn preview_row(&self) -> usize {
+        match self.app.prop().map(|prop| prop.page()) {
+            Some(Page::Printer(files)) => files.scroll(),
+            page => panic!("{page:?}"),
+        }
+    }
+}
+
+fn picture(path: &Path, width: u32, height: u32) {
+    let picture = image::RgbImage::from_pixel(width, height, image::Rgb([200, 90, 40]));
+    picture.save(path).unwrap();
+}
+
+#[test]
+fn the_printer_has_the_newest_file_first() {
+    let files = Files::new();
+    let text: String = (0..LINES).map(|i| format!("Line {i}\n")).collect();
+    fs::write(files.path("report.md"), format!("# Report\n{text}")).unwrap();
+    picture(&files.path("picture.png"), 120, 80);
+    let mut desktop = Desktop::new(std::slice::from_ref(&files.floor));
+    let now = desktop.now;
+    desktop.point(desktop.prop(&PropKind::Printer));
+    desktop.sees(&["Printer", "files of all agents"]);
+    desktop.open(&PropKind::Printer);
+    desktop.sees(&["No agent has presented a file."]);
+    files.present(1, "report.md", now - 30);
+    files.present(1, "picture.png", now - 20);
+    files.present(1, "report.md", now - 20);
+    files.present(2, "picture.png", now - 10);
+    desktop.settle();
+    // Each file once for each agent.
+    assert_eq!(
+        desktop.items("File"),
+        ["picture.png", "report.md", "picture.png"]
+    );
+    desktop.sees(&["Files from the agents: 3"]);
+    desktop.show_file("report.md");
+    desktop.sees(&["# Report", "Line 1"]);
+    assert_eq!(desktop.picture(), None);
+    desktop.show_file("picture.png");
+    assert_eq!(desktop.picture(), Some((120.0, 80.0)));
+    desktop.sees(&["120 x 80"]);
+
+    // Detach removes one entry of one agent. The file stays on the disk.
+    desktop.press(DETACH, "report.md");
+    desktop.settle();
+    let path = files.path("report.md");
+    let agent = agent_id(1);
+    assert_eq!(
+        files.floor.take_commands(),
+        [Command::DetachFile {
+            agent,
+            path: path.clone()
+        }]
+    );
+    assert_eq!(desktop.items("File"), ["picture.png", "picture.png"]);
+    assert!(path.is_file() && desktop.message().is_empty());
+    // The last control is the entry of Ada. Bob presented the picture later.
+    desktop.press(DETACH, "picture.png");
+    desktop.settle();
+    assert_eq!(files.floor.view().agents[0].files, []);
+    assert_eq!(desktop.picture(), Some((120.0, 80.0)));
+    desktop.close();
+
+    // A file that the agent presents again is at the top.
+    files.present(1, "report.md", now);
+    desktop.open(&PropKind::Printer);
+    desktop.settle();
+    assert_eq!(desktop.items("File"), ["report.md", "picture.png"]);
+}
+
+#[test]
+fn a_file_opens_in_another_program_unless_it_is_gone() {
+    let files = Files::new();
+    fs::write(files.path("notes.txt"), "Some notes").unwrap();
+    let mut desktop = Desktop::new(std::slice::from_ref(&files.floor));
+    files.present(1, "notes.txt", desktop.now);
+    desktop.open(&PropKind::Printer);
+    desktop.settle();
+    desktop.press("Open", "");
+    let path = files.path("notes.txt");
+    assert_eq!(desktop.opened.as_deref(), Some(path.as_path()));
+    desktop.press("Copy path", "");
+    assert_eq!(desktop.copied.as_deref(), path.to_str());
+    assert_eq!(desktop.message(), "Copied the path.");
+
+    desktop.opened = None;
+    fs::remove_file(&path).unwrap();
+    desktop.until("the file is gone", |desktop| !desktop.shows("Some notes"));
+    if desktop.control("Open", "").is_some() {
+        desktop.press("Open", "");
+    }
+    assert_eq!(desktop.opened, None, "a file that is gone has no Open");
+    assert_eq!(desktop.items("File"), ["notes.txt"]);
+}
+
+#[test]
+fn the_printer_names_the_kind_of_a_file() {
+    let kinds = [
+        ("page.html", "Web page"),
+        ("drawing.svg", "Image"),
+        ("clip.mp4", "Video"),
+        ("bell.wav", "Sound"),
+        ("notes.txt", "Text"),
+        ("paper.pdf", "PDF"),
+        ("table.csv", "Data"),
+        ("tool.py", "Code"),
+        ("source.zip", "Archive"),
+        ("blob.bin", "File"),
+    ];
+    let files = Files::new();
+    let mut desktop = Desktop::new(std::slice::from_ref(&files.floor));
+    for (name, _) in kinds {
+        fs::write(files.path(name), "Example\n").unwrap();
+        files.present(1, name, desktop.now);
+    }
+    desktop.open(&PropKind::Printer);
+    for (name, kind) in kinds {
+        desktop.show_file(name);
+        desktop.sees(&[&format!("{kind}, presented Jan 01, 12:00")]);
+    }
+}
+
+#[test]
+fn the_bar_of_the_preview_follows_the_pointer() {
+    let files = Files::new();
+    let text: String = (0..LINES).map(|i| format!("Line {i}\n")).collect();
+    fs::write(files.path("report.md"), text).unwrap();
+    let mut desktop = Desktop::new(std::slice::from_ref(&files.floor));
+    files.present(1, "report.md", desktop.now);
+    desktop.open(&PropKind::Printer);
+    desktop.settle();
+    let view = desktop.control("Preview", "").unwrap();
+    let bar = view.right() - 5.0;
+    let middle = view.center().y;
+    desktop.hold(Point::new(bar, view.y + 6.0));
+    assert_eq!(desktop.preview_row(), 0);
+    desktop.drag_to(Point::new(bar, middle));
+    let half = desktop.preview_row();
+    assert!(half > 50, "{half}");
+    // The drag goes on outside the window.
+    desktop.drag_to(Point::new(5.0, 505.0));
+    let last = desktop.preview_row();
+    assert!(last > half + half / 2, "{half} {last}");
+    desktop.drag_to(Point::new(5.0, 5.0));
+    assert_eq!(desktop.preview_row(), 0);
+    desktop.point(Point::new(bar, middle));
+    assert_eq!(desktop.preview_row(), 0, "no drag after the release");
+    assert!(desktop.has_window());
+    // A click on the track jumps there.
+    desktop.click_at(Point::new(bar, view.bottom() - 4.0));
+    assert_eq!(desktop.preview_row(), last);
+    desktop.wheel(Point::new(bar, middle), 1.0);
+    let row = desktop.preview_row();
+    assert!(0 < row && row < last);
+}
+
+#[test]
+fn the_buttons_that_remove_something_are_red() {
+    let files = Files::new();
+    fs::write(files.path("notes.txt"), "Some notes").unwrap();
+    for theme in THEMES {
+        for (size, height) in [((960, 512), 512), ((1920, 1052), 1052)] {
+            let floor = &files.floor;
+            floor.set_theme(theme);
+            floor.change(|view| {
+                for agent in &mut view.agents {
+                    agent.jobs.clear();
+                    agent.files.clear();
+                }
+            });
+            let mut desktop = Desktop::new(std::slice::from_ref(floor));
+            let now = desktop.now;
+            files.present(1, "notes.txt", now);
+            start(floor, now, &job(1, 1, JobState::Running, 60, "server"));
+            start(floor, now, &job(2, 1, JobState::Exited, 120, "short"));
+            for (kind, rows, labels) in [
+                (PropKind::ServerRack, "Job", vec!["Stop", DELETE_JOB]),
+                (PropKind::Printer, "File", vec![DETACH]),
+            ] {
+                desktop.open(&kind);
+                desktop.size = size;
+                desktop.point(Point::new(5.0, 5.0));
+                let count = desktop.items(rows).len();
+                for label in labels {
+                    let area = desktop.control(label, "").unwrap();
+                    let (plain, solid) = (
+                        desktop.app.ui.theme.danger,
+                        desktop.app.ui.theme.danger_solid,
+                    );
+                    assert!(desktop.is_filled(area, plain), "{theme} {label} {height}");
+                    // A click next to the button does nothing.
+                    desktop.click_at(Point::new(area.x - 3.0, area.center().y));
+                    assert_eq!(desktop.items(rows).len(), count);
+                    assert!(desktop.has_window() && desktop.message().is_empty());
+                    desktop.point(area.center());
+                    assert!(desktop.is_filled(area, solid), "{theme} {label} {height}");
+                }
+                desktop.size = (960, 512);
+                desktop.close();
+            }
+            assert!(floor.take_commands().is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_running_job_shows_its_lamp_and_an_open_window_stops_the_number_keys() {
+    let floor = ada_bob();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open(&PropKind::Whiteboard);
+    desktop.key(Key::KEY_THREE);
+    desktop.key_with(Key::KEY_A, HELD);
+    assert!(desktop.app.computer().is_none() && desktop.has_window());
+    desktop.close();
+    desktop.advance(FRAME);
+    desktop.key(Key::KEY_THREE);
+    let desk = desktop.app.computer().map(|computer| computer.desk());
+    assert_eq!(desk, Desk::new(3));
+}

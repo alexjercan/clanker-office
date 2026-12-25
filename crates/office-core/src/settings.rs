@@ -16,6 +16,9 @@ pub const THEME_FILE: &str = "theme";
 pub const SOUNDS_FILE: &str = "sounds";
 const SOUNDS_ON: &str = "on";
 const SOUNDS_OFF: &str = "off";
+const THEME_PROBLEM: &str = "Could not read the saved theme.";
+const SOUNDS_PROBLEM: &str = "Could not read the saved sound setting.";
+const SOUNDS_INVALID: &str = "The saved sound setting is not on or off.";
 
 /// A loaded setting, and a text for the user if the source was not usable.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -230,30 +233,31 @@ impl Default for FloorSettings {
 }
 
 impl FloorSettings {
-    /// Read the settings of a floor. The floor can be closed.
-    pub fn load(folder: &StateFolder) -> Result<Self, String> {
-        let read = |name: &str| -> Result<Option<String>, String> {
-            let data = folder.read(name).map_err(|error| error.to_string())?;
-            let Some(data) = data else { return Ok(None) };
-            let text = String::from_utf8(data)
-                .map_err(|_| format!("{} is not valid UTF-8.", folder.file(name).display()))?;
-            Ok(Some(text.trim().to_owned()))
-        };
-        let sounds = match read(SOUNDS_FILE)?.as_deref() {
-            None | Some(SOUNDS_ON) => true,
-            Some(SOUNDS_OFF) => false,
-            Some(other) => {
-                let path = folder.file(SOUNDS_FILE);
-                return Err(format!(
-                    "{}: use \"on\" or \"off\", not \"{other}\".",
-                    path.display()
-                ));
+    /// Read the settings of a floor. The floor can be closed. A setting that is not usable gets its default
+    /// value and a warning.
+    pub fn load(folder: &StateFolder) -> Loaded<Self> {
+        let mut warnings = Vec::new();
+        let mut read = |name: &str, problem: &str| match folder.read(name) {
+            Ok(data) => data.map(|data| String::from_utf8_lossy(&data).trim().to_owned()),
+            Err(error) => {
+                warnings.push(format!("{problem} {error}"));
+                None
             }
         };
-        Ok(Self {
-            theme: read(THEME_FILE)?,
-            sounds,
-        })
+        let theme = read(THEME_FILE, THEME_PROBLEM).filter(|theme| !theme.is_empty());
+        let sounds = read(SOUNDS_FILE, SOUNDS_PROBLEM);
+        let sounds = match sounds.as_deref() {
+            None | Some(SOUNDS_ON) => true,
+            Some(SOUNDS_OFF) => false,
+            Some(_) => {
+                warnings.push(SOUNDS_INVALID.to_owned());
+                true
+            }
+        };
+        Loaded {
+            value: Self { theme, sounds },
+            warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
+        }
     }
 
     pub const fn sounds_text(on: bool) -> &'static str {
@@ -357,24 +361,22 @@ mod tests {
     fn floor_settings_have_plain_files() {
         let root = tempfile::tempdir().unwrap();
         let folder = StateFolder::create(root.path().join("f")).unwrap();
-        assert_eq!(
-            FloorSettings::load(&folder).unwrap(),
-            FloorSettings::default()
-        );
+        let load = || {
+            let loaded = FloorSettings::load(&folder);
+            (loaded.value, loaded.warning)
+        };
+        assert_eq!(load(), (FloorSettings::default(), None));
         folder.replace(THEME_FILE, b"retro-90s\n").unwrap();
         folder
             .replace(SOUNDS_FILE, FloorSettings::sounds_text(false).as_bytes())
             .unwrap();
-        let settings = FloorSettings {
+        let settings = |sounds| FloorSettings {
             theme: Some("retro-90s".into()),
-            sounds: false,
+            sounds,
         };
-        assert_eq!(FloorSettings::load(&folder).unwrap(), settings);
+        assert_eq!(load(), (settings(false), None));
+        // One damaged file does not change the other setting.
         folder.replace(SOUNDS_FILE, b"loud").unwrap();
-        assert!(
-            FloorSettings::load(&folder)
-                .unwrap_err()
-                .ends_with("use \"on\" or \"off\", not \"loud\".")
-        );
+        assert_eq!(load(), (settings(true), Some(SOUNDS_INVALID.into())));
     }
 }

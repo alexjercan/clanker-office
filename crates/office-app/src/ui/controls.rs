@@ -68,6 +68,13 @@ pub struct Scroll {
     above: bool,
 }
 
+impl Scroll {
+    /// Go back to the end of an area that follows its content.
+    pub fn follow(&mut self) {
+        self.above = false;
+    }
+}
+
 /// The scroll position and the selection of a list, in rows.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ListState {

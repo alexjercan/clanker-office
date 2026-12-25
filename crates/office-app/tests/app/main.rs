@@ -1,10 +1,15 @@
 //! The complete user interface on fixture data, without a window. The canvas tells what the user sees.
 
 mod building;
+mod coffee;
 #[path = "../common/mod.rs"]
 mod common;
 mod computer;
 mod desktop;
+mod machines;
+mod props;
+mod scroll;
+mod settings;
 
 use std::sync::Arc;
 

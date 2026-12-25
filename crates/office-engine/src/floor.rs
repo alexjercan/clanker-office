@@ -570,6 +570,7 @@ impl Shared {
         match change {
             MachineChange::Approve { hash } => self.machines.approve(id, &hash),
             MachineChange::Refuse => self.machines.refuse(id),
+            MachineChange::Revoke => self.machines.revoke(id),
             MachineChange::Refresh => self.machines.refresh(id),
             MachineChange::Test { tool, arguments } => self.machines.test(id, &tool, &arguments),
             MachineChange::SetSecret { name, value } => {
@@ -718,6 +719,10 @@ impl FloorApi for Shared {
 
     fn settings(&self) -> FloorSettings {
         self.lock().settings.clone()
+    }
+
+    fn settings_problem(&self) -> Option<String> {
+        self.lock().settings_problem.clone()
     }
 
     fn save_settings(&self, settings: FloorSettings) {

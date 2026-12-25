@@ -255,6 +255,26 @@ impl Machines {
         Ok(())
     }
 
+    /// Forget the approval of the user, and stop the machine. `refresh` asks again.
+    pub fn revoke(&self, id: &MachineId) -> Result<(), String> {
+        let machine = self.external(id)?;
+        let approval = machine
+            .approval()
+            .ok_or("The machine has no approval to revoke.")?;
+        let (store, id, notify) = (
+            self.place.store.clone(),
+            id.clone(),
+            Arc::clone(&self.notify),
+        );
+        machine.refuse();
+        self.place.runtime.spawn_blocking(move || {
+            if let Err(error) = store.revoke(&approval.project, &id) {
+                notify(format!("Could not remove the approval. {error}"));
+            }
+        });
+        Ok(())
+    }
+
     /// Start the machine again, and read its tools again.
     pub fn refresh(&self, id: &MachineId) -> Result<(), String> {
         self.external(id)?.start();

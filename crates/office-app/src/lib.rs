@@ -4,6 +4,8 @@ pub mod app;
 pub mod assets;
 pub mod desktop;
 pub mod input;
+pub mod meetings;
+pub mod preview;
 pub mod render;
 pub mod room;
 pub mod sound;

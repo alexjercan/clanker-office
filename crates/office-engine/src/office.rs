@@ -14,7 +14,7 @@ use office_core::api::{
 use office_core::ids::{AgentId, FloorId};
 use office_core::recent::{RecentFile, RecentFloors};
 use office_core::resources::Resources;
-use office_core::settings::FloorSettings;
+use office_core::settings::{FloorSettings, Loaded};
 use office_core::state::{Folders, StateFolder};
 use office_harnesses::environment::Environment;
 use office_mcp::browser::bridge::{
@@ -118,7 +118,10 @@ impl Office {
             Ok(list) => {
                 let newest = list.floors().first();
                 match newest.map(|newest| read_settings(&folders, &newest.path)) {
-                    Some(Ok(settings)) => registry.start_settings = settings,
+                    Some(Ok(settings)) => {
+                        registry.start_settings = settings.value;
+                        registry.notices.extend(settings.warning);
+                    }
                     Some(Err(error)) => registry.notices.push(error),
                     None => {}
                 }
@@ -379,12 +382,15 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// The settings of a project that is not open.
-fn read_settings(folders: &Folders, project: &Path) -> Result<FloorSettings, String> {
+fn read_settings(folders: &Folders, project: &Path) -> Result<Loaded<FloorSettings>, String> {
     let folder = StateFolder::open(folders.floor(project)).map_err(|error| error.to_string())?;
-    folder.map_or_else(
-        || Ok(FloorSettings::default()),
+    Ok(folder.map_or_else(
+        || Loaded {
+            value: FloorSettings::default(),
+            warning: None,
+        },
         |folder| FloorSettings::load(&folder),
-    )
+    ))
 }
 
 /// The subfolders that are not hidden.

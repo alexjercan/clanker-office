@@ -279,22 +279,16 @@ pub(crate) fn open(
         live.push(Agent::load(record, transcript, texts));
     }
     prepare(&folder, &mut live, &mut notices);
-    let settings = match FloorSettings::load(&folder) {
-        Ok(settings) => {
-            texts.extend(settings_texts(&settings));
-            settings
-        }
-        Err(error) => {
-            notices.push(error);
-            FloorSettings::default()
-        }
-    };
+    let settings = FloorSettings::load(&folder);
+    // A damaged file stays until the user changes the setting.
+    texts.extend(settings_texts(&settings.value));
     Ok(Found::Ready(Box::new(Opened {
         loaded: Loaded {
             file,
             todos,
             agents: live,
-            settings,
+            settings: settings.value,
+            settings_problem: settings.warning,
         },
         saver: Saver::new(folder, transcripts, saved, texts),
         lock,

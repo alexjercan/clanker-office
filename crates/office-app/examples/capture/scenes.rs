@@ -16,6 +16,7 @@ use office_core::question::{Question, QuestionItem};
 use office_core::todo::TodoStatus;
 
 use serde_json::json;
+use tempfile::TempDir;
 
 use crate::common::{
     FakeFloor, FakeOffice, FakeSettings, TEST_MODEL, agent, agent_id, assistant, machine, todos,
@@ -38,7 +39,8 @@ pub enum Pose {
     /// At the desk after a turn.
     Rest,
     Lounge,
-    Rack,
+    /// At a spot of the server rack.
+    Rack(usize),
     /// The seat of its desk number on the sofa.
     Sofa,
     /// It uses the machine in this bay, at this spot.
@@ -76,7 +78,7 @@ pub const fn rest(id: u32) -> Stand {
 }
 
 pub const fn rack(id: u32) -> Stand {
-    at(id, Pose::Rack)
+    at(id, Pose::Rack(0))
 }
 
 pub const fn seat(id: u32) -> Stand {
@@ -87,6 +89,8 @@ pub const fn seat(id: u32) -> Stand {
 #[derive(Clone, Copy)]
 pub enum Step {
     Click(f32, f32),
+    /// A click on a prop of the room that opens a window.
+    Open(f32, f32),
     /// Move the pointer.
     Point(f32, f32),
     Key(Key),
@@ -100,6 +104,12 @@ pub enum Step {
     Release,
     /// Click the first visible control with a name.
     Press(&'static str),
+    /// The same for one of several controls with this name.
+    Choose(&'static str, &'static str),
+    /// Let this time pass.
+    Wait(f64),
+    /// Move the pointer to such a control.
+    Hover(&'static str, &'static str),
     /// Scroll up from the newest message until a row is visible.
     Reveal(&'static str),
     Type(char),
@@ -116,12 +126,16 @@ pub struct Stage {
     pub floor: Arc<FakeFloor>,
     pub settings: Arc<FakeSettings>,
     pub size: (i32, i32),
+    /// Days since the start of 1970.
+    pub day: i64,
     pub hour: i64,
     pub minute: i64,
     /// In pixels of the reference picture.
     pub pointer: Option<(f32, f32)>,
     pub steps: Vec<Step>,
     pub toasts: Vec<(u32, String)>,
+    /// The rest of the time of the popups. They stay long without it.
+    pub toast_seconds: Vec<(u32, f32)>,
     /// The employees before the last frame, if they moved.
     pub before: Option<&'static [Stand]>,
     pub fired: Vec<(u32, &'static str, u8)>,
@@ -136,6 +150,8 @@ pub struct Stage {
     pub opens: Option<PathBuf>,
     /// The app starts without a project.
     pub is_start: bool,
+    /// The content of the presented files.
+    pub files: Option<TempDir>,
 }
 
 impl Stage {
@@ -148,18 +164,26 @@ impl Stage {
             start_folder: PathBuf::from("/project"),
             opens: None,
             is_start: false,
+            files: None,
             settings: FakeSettings::new(),
             size: (960, 512),
+            day: 0,
             hour: 12,
             minute: 0,
             pointer: None,
             steps: Vec::new(),
             toasts: Vec::new(),
+            toast_seconds: Vec::new(),
             before: None,
             fired: Vec::new(),
             is_window: false,
             stands: None,
         }
+    }
+
+    /// The Unix time that the clock of the scene shows.
+    pub const fn now(&self) -> i64 {
+        ((self.day * 24 + self.hour) * 60 + self.minute) * 60
     }
 
     pub fn hire(&self, id: u32, name: &str, desk: u8) {
@@ -224,6 +248,12 @@ impl Stage {
                 items: vec![item(text), item(text)],
             });
         });
+    }
+
+    /// Open the window of a prop.
+    pub fn open_prop(&mut self, (x, y): (f32, f32)) {
+        self.is_window = true;
+        self.steps.push(Step::Open(x, y));
     }
 
     fn open(&mut self, x: f32, y: f32) {
@@ -401,7 +431,7 @@ pub const SCENES: &[Scene] = &[
         "hover-printer-retro-90s",
         3.7,
         hover_printer,
-        &[at(1, Pose::Rack), lounge(2)],
+        &[rack(1), lounge(2)],
     ),
     scene(
         "hover-printer-warm-amber",
@@ -416,7 +446,7 @@ pub const SCENES: &[Scene] = &[
         "hover-table-phosphor-green",
         3.7,
         hover_table,
-        &[at(1, Pose::Rack), lounge(2)],
+        &[rack(1), lounge(2)],
     ),
     scene(
         "hover-table-retro-90s",
@@ -778,7 +808,7 @@ fn away_new(stage: &mut Stage) {
     cancelled_boss(stage);
 }
 
-fn leads(stage: &mut Stage) {
+pub fn leads(stage: &mut Stage) {
     for (id, name) in (1..).zip(["Lead", "Second lead", "Member", "Other member"]) {
         stage.hire(id, name, id as u8);
     }

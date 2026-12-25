@@ -12,6 +12,7 @@ The prompt selects the behavior:
   gate          work until the file "gate" exists, then answer
   ask           ask for a permission, then answer (AGY and Copilot)
   other text    answer with "Echo: <text>" in two parts
+No answer comes while the file "hold" exists.
 """
 
 import json
@@ -77,7 +78,7 @@ class Session:
     def answer(self, prompt):
         if prompt == "recall":
             return "First: " + self.prompts[0]
-        while prompt == "gate" and not (STATE / "gate").exists():
+        while prompt == "gate" and not (STATE / "gate").exists() or (STATE / "hold").exists():
             time.sleep(0.02)
         return "a" * 20000 if prompt == "long" else UPDATED + prompt
 

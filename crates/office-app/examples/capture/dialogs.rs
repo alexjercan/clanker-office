@@ -45,13 +45,10 @@ fn failed(stage: &mut Stage) {
     opening(stage, OpenState::Failed(error.into()));
 }
 
-fn approval(stage: &mut Stage) {
-    stage.is_window = true;
-    let mut toaster = machine(Bay::all().next().unwrap(), Sprite::Skin(Skin::Terminal));
-    toaster.name = "Toaster".into();
-    toaster.status = MachineStatus::NeedsApproval;
-    toaster.approval = Some(MachineApproval {
-        hash: "1".into(),
+/// The content of an approval window.
+pub fn toaster_approval(hash: &str) -> MachineApproval {
+    MachineApproval {
+        hash: hash.into(),
         project: PROJECT.into(),
         command: "python3".into(),
         args: vec!["tools/toaster.py".into(), "--slots=2".into()],
@@ -63,7 +60,15 @@ fn approval(stage: &mut Stage) {
         }],
         note: Some("The command can use more files than the listed ones."),
         changed: true,
-    });
+    }
+}
+
+pub fn approval(stage: &mut Stage) {
+    stage.is_window = true;
+    let mut toaster = machine(Bay::all().next().unwrap(), Sprite::Skin(Skin::Terminal));
+    toaster.name = "Toaster".into();
+    toaster.status = MachineStatus::NeedsApproval;
+    toaster.approval = Some(toaster_approval("1"));
     toaster.secrets = vec![SecretVariable {
         name: "TOASTER_KEY".into(),
         is_set: false,

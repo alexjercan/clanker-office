@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::fs;
 use std::time::Duration;
 
 use common::{World, resources, until};
@@ -9,7 +10,7 @@ use office_core::account::AccountState;
 use office_core::api::SettingsApi;
 use office_core::harness::Harness;
 use office_core::models::Model;
-use office_core::settings::VoiceSettings;
+use office_core::settings::{SOUNDS_FILE, VoiceSettings};
 use office_engine::{IDLE_SLEEP, IDLE_SLEEP_VARIABLE, Settings, idle_sleep};
 
 fn settings(world: &World) -> Settings {
@@ -97,4 +98,37 @@ fn the_sleep_time_of_the_environment_must_be_a_number() {
             .unwrap_err()
             .contains(IDLE_SLEEP_VARIABLE)
     );
+}
+
+#[test]
+fn a_damaged_setting_of_a_project_has_a_message() {
+    let mut world = World::new();
+    let floor = world.open();
+    assert_eq!(floor.api.settings_problem(), None);
+    let mut settings = floor.api.settings();
+    settings.theme = Some("retro-90s".into());
+    settings.sounds = false;
+    floor.api.save_settings(settings);
+    drop(floor);
+    world.shutdown();
+    let file = world.state(&world.project()).join(SOUNDS_FILE);
+    fs::write(&file, "loud").unwrap();
+
+    world.start();
+    let floor = world.open();
+    let problem = floor.api.settings_problem();
+    assert_eq!(
+        problem.as_deref(),
+        Some("The saved sound setting is not on or off.")
+    );
+    // The other setting is still there. A new value repairs the file.
+    let mut settings = floor.api.settings();
+    assert_eq!(settings.theme.as_deref(), Some("retro-90s"));
+    settings.sounds = false;
+    floor.api.save_settings(settings);
+    drop(floor);
+    world.restart();
+    let floor = world.open();
+    assert_eq!(floor.api.settings_problem(), None);
+    assert!(!floor.api.settings().sounds);
 }

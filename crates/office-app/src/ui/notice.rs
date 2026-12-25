@@ -76,6 +76,10 @@ impl Notices {
         self.area = area;
         if dismissed {
             self.texts.remove(0);
+            if self.texts.is_empty() {
+                // The banner takes this place in the next frame.
+                self.area = Rect::default();
+            }
             self.scroll = Scroll::default();
         }
     }

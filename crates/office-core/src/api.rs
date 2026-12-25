@@ -166,6 +166,8 @@ pub enum MachineChange {
         hash: String,
     },
     Refuse,
+    /// Forget the approval and stop the program. The next start asks again.
+    Revoke,
     /// Start it again and read its tools again.
     Refresh,
     /// The arguments are JSON text.
@@ -212,9 +214,16 @@ pub trait FloorApi: Send + Sync {
 
     fn settings(&self) -> FloorSettings;
     fn save_settings(&self, settings: FloorSettings);
+    /// Why a saved setting was not usable at the start of the floor.
+    fn settings_problem(&self) -> Option<String>;
 
     /// `None` if there is no such job, or if its output did not change since the known revision.
     fn job_output(&self, agent: AgentId, job: JobId, known: Option<u64>) -> Option<JobOutput>;
+
+    /// Where the content of a presented file is. A fixture can keep it in another folder.
+    fn file_location(&self, path: &Path) -> PathBuf {
+        path.to_owned()
+    }
 
     /// The file with the complete output of a job. Read it on another thread, because it can be large.
     fn job_log(&self, agent: AgentId, job: JobId) -> Option<PathBuf>;

@@ -242,6 +242,10 @@ impl Shared {
     async fn run(self: Arc<Self>, mut stop: oneshot::Receiver<()>) {
         let this = Arc::clone(&self);
         let started = tokio::task::spawn_blocking(move || this.check()).await;
+        // The user can stop the machine during the check.
+        if stop.try_recv() != Err(TryRecvError::Empty) {
+            return;
+        }
         let (approval, mut secrets) = match started {
             Ok(Ok((Trust::Approved, approval, secrets))) => (approval, secrets),
             Ok(Ok((_, approval, secrets))) => {
@@ -261,10 +265,6 @@ impl Shared {
             state.secrets = names;
             state.status = MachineStatus::Starting;
         });
-        // The user can stop the machine during the check.
-        if stop.try_recv() != Err(TryRecvError::Empty) {
-            return;
-        }
         let mut process = match self.spawn(&mut secrets) {
             Ok(process) => process,
             Err(error) => return self.end(MachineStatus::Failed(error)),

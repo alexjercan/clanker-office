@@ -7,12 +7,13 @@ use jiff::tz::TimeZone;
 use office_app::app::App;
 use office_app::input::{Event, Key, Modifiers, Poll};
 use office_app::ui::Screen;
-use office_app::ui::canvas::{Draw, Point, Rect};
+use office_app::ui::canvas::{Color, Draw, Point, Rect};
 use office_app::ui::clock::Clock;
 use office_core::api::{Command, FloorApi};
 use office_core::event::Activity;
 use office_core::resources::Resources;
 use office_core::theme::Themes;
+use office_sim::map::{PropKind, TILE};
 use office_sim::sim::Worker;
 
 use crate::common::{FakeFloor, FakeOffice, FakeSettings, agent, agent_id, floor_id};
@@ -40,6 +41,9 @@ pub struct Desktop {
     pub now: i64,
     /// The last text for the clipboard.
     pub copied: Option<String>,
+    /// The last file for another program.
+    pub opened: Option<PathBuf>,
+    pub size: (i32, i32),
 }
 
 impl Desktop {
@@ -55,6 +59,8 @@ impl Desktop {
             elapsed: 0.0,
             now: 43_200,
             copied: None,
+            opened: None,
+            size: (960, 512),
         }
     }
 
@@ -70,8 +76,8 @@ impl Desktop {
     pub fn advance(&mut self, delta: f32) {
         self.elapsed += f64::from(delta);
         let screen = Screen {
-            width: 960,
-            height: 512,
+            width: self.size.0,
+            height: self.size.1,
             scale: 1,
             cell: CELL as i32,
         };
@@ -86,6 +92,9 @@ impl Desktop {
         self.app.frame(&screen, clock);
         if let Some(text) = &self.app.ui.copied {
             self.copied = Some(text.clone());
+        }
+        if let Some(path) = &self.app.ui.opened {
+            self.opened = Some(path.clone());
         }
     }
 
@@ -157,6 +166,72 @@ impl Desktop {
         let modifiers = Modifiers::default();
         self.app.ui.input.push(Event::Click { at, modifiers });
         self.frame();
+    }
+
+    /// Hold the button at a place, for a drag.
+    pub fn hold(&mut self, mouse: Point) {
+        self.drag(mouse, true);
+    }
+
+    pub fn drag_to(&mut self, mouse: Point) {
+        self.drag(mouse, false);
+    }
+
+    fn drag(&mut self, mouse: Point, click: bool) {
+        self.app.ui.input.add(Poll {
+            mouse,
+            click,
+            button_down: true,
+            ..Poll::default()
+        });
+        self.frame();
+    }
+
+    pub fn wheel(&mut self, mouse: Point, wheel: f32) {
+        self.app.ui.input.add(Poll {
+            mouse,
+            wheel,
+            ..Poll::default()
+        });
+        self.frame();
+    }
+
+    /// The middle of a prop in the room.
+    pub fn prop(&self, kind: &PropKind) -> Point {
+        let map = self.app.sim(self.app.active().unwrap()).unwrap().map();
+        let mut props = map.props().iter();
+        let area = props.find(|prop| prop.kind == *kind).unwrap().sprite;
+        let tile = TILE as f32;
+        Point::new(
+            (area.x as f32 + area.width as f32 / 2.0) * tile,
+            (area.y as f32 + area.height as f32 / 2.0) * tile,
+        )
+    }
+
+    /// Open the window of a prop.
+    pub fn open(&mut self, kind: &PropKind) {
+        let at = self.prop(kind);
+        self.click_at(at);
+        let is_open = self.app.prop().is_some() || self.app.clock().is_some();
+        assert!(is_open, "{kind:?}:\n{}", self.text());
+    }
+
+    pub fn has_window(&self) -> bool {
+        self.app.prop().is_some()
+    }
+
+    /// The line at the bottom of the window of a prop.
+    pub fn message(&self) -> &str {
+        self.app.prop().expect("the window is open").message()
+    }
+
+    /// An area of a button has a color.
+    pub fn is_filled(&self, area: Rect, wanted: Color) -> bool {
+        let mut commands = self.app.ui.canvas.commands.iter();
+        commands.any(|command| {
+            matches!(command, Draw::Fill { area: fill, color }
+                if *color == wanted && area.contains(fill.center()) && fill.width > area.width / 2.0)
+        })
     }
 
     pub fn click(&mut self, label: &str) {
