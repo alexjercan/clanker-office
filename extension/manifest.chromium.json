@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "Clanker Review",
+  "name": "Clanker Office Design",
   "version": "0.1.0",
-  "description": "Point at an element or select text on a page and send feedback to a Clanker agent.",
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoXp9z9t7r621ciXhTcL/oJdrJu7oofmQDpUrtqrs2/khZkWf7+WA5yw/Rri+kcK51B/cs5otc6j5vS3YW6USXx7zF3eKV92cOd7e7gBElJ1QzV6zUubOMA1x6x93cN3pP49XVjEjIE+A3XZZ0oomUA4ihOD8WLDjvc1kFDPIafQQZ1jAgle+TGOQQ0PUVv6HVYjXqFxiH2kCLet25FUYRWs4HvLuD0febwYHyCwWsh2jxirvkP99GhinqnfzIPHAUPZZFA77VN9GitP6/rtsKuaIc9FDc19W6Hu8+8cxVXEmNpGYlwmY/ysEEHfQ9arwkRFDDV4WkkcvD3nxY6P2XwIDAQAB",
+  "description": "Point at an element or select text on a page and send feedback to an agent in the Office.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtgl9GwnLPssfxlAFA5ViQZOrGKa72HIDQzXzLGVV5Jr8YKtKN0C/QI2ha3s72gCqvaqXuia60fq2JtupxBG2KhhQeiBVdzI87FK7dwwuR5vmlxI2wrWgNgEayitaQiofh1IdodzpGCsBgn8QpLQ0OXwEOqUwmdv4s7c4bI2DdJmHPXDcacZ1LsV3ROy1G5VqC6wSDMPx9IZsNaSHR+KelpW07oVtEw3DVs0nIKKms8trL/Ivjrs8tsf/V4iy2aBgkqx73m1LKdP4Qh+8P2dPSNXIqn9zgm4IrkXcuqHLCcg1XJ7kgqTf/E8hVEbRhxIH97J+1KljpAgrBagQO7EvxQIDAQAB",
   "permissions": [
     "activeTab",
     "scripting",
@@ -14,7 +14,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "Review with Clanker",
+    "default_title": "Review with Office",
     "default_popup": "popup.html"
   }
 }

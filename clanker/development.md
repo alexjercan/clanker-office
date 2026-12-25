@@ -52,10 +52,12 @@ different pixels side by side.
 The `windows` shell compiles for x86-64 Windows and starts the tests in Wine:
 
 ```fish
-set -x WINEPREFIX $PWD/target/wine
 nix develop .#windows --command cargo clippy --workspace -- -D warnings
-nix develop .#windows --command cargo test -p office-core -p office-harnesses --lib --test windows
+nix develop .#windows --command tools/test_windows.sh
 ```
+
+Wine gets its own prefix in `target/wine-tests`. It never opens your microphone: ALSA gives it a file.
+The registry keys of the tests are not below the keys of the browsers.
 
 ## Packages
 
@@ -68,9 +70,15 @@ nix build .#windows -o target/result-windows
   processor, because it cannot use the graphics driver of the other system. Without FUSE, start it
   with `APPIMAGE_EXTRACT_AND_RUN=1`. It then unpacks about 800 MB to `$TMPDIR` at each start.
 - `windows`: a ZIP for x86-64 Windows. Start `Office\bin\office.exe`. The state goes to
-  `%LOCALAPPDATA%\clanker-office-v2`. Browser review and dictation are not available.
+  `%LOCALAPPDATA%\clanker-office-v2`.
+  - Dictation records the default input of Windows. If Windows does not open the microphone, let
+    desktop apps use it in **Settings > Privacy & security > Microphone**.
+  - Browser review uses `clanker-office-design-host.exe` in the same folder. Office writes its current
+    path for the browsers at each start, so start Office again after you move the folder. See
+    [Browser extension](browser-extension.md).
 
-This starts a package from another folder, hires an agent and gets an answer of a fake Claude Code:
+This starts a package from another folder, hires an agent and gets an answer of a fake Claude Code.
+Then it sends a comment through the browser host. On Windows, it also dictates a message:
 
 ```fish
 nix develop .#ci --command cargo build -p office-harnesses --example fake_claude

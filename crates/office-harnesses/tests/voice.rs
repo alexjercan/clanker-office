@@ -1,5 +1,7 @@
 //! Dictation with a fake recorder and a server on the loopback interface.
 
+#![cfg(not(windows))]
+
 mod common;
 
 use std::fs;

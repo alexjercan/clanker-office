@@ -1,5 +1,5 @@
 // Choose the agent that receives feedback from the current tab.
-const {MESSAGE} = ClankerProtocol;
+const {MESSAGE} = ClankerOfficeDesignProtocol;
 const status = document.getElementById('status');
 const list = document.getElementById('workspaces');
 
@@ -35,7 +35,7 @@ function folderName(path) {
     return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
-// The controls of a pinned tab. They must also work when no app is running.
+// The controls of a pinned tab. They must also work when the Office is not running.
 function renderPin(tabId, pinned) {
     const pinBox = document.getElementById('pin');
     pinBox.hidden = !pinned;
@@ -53,15 +53,14 @@ function samePin(pinned, workspace, agent) {
     return pinned?.workspace.id === workspace.id && pinned.workspace.path === workspace.path && pinned.agent.id === agent.id;
 }
 
-function render(tabId, {app, workspaces}, pinned) {
-    document.getElementById('title').textContent = `Review with ${app}`;
+function render(tabId, workspaces, pinned) {
     list.replaceChildren();
     const agents = workspaces.reduce((count, workspace) => count + workspace.agents.length, 0);
     const found = workspaces.some(workspace => workspace.agents.some(agent => samePin(pinned, workspace, agent)));
     status.hidden = agents > 0 && (!pinned || found);
     status.className = '';
-    status.textContent = agents ? `${pinned?.agent.name} is not in ${app}. Choose an agent for this tab.`
-        : `${app} has no agents. Create one in ${app} first.`;
+    status.textContent = agents ? `${pinned?.agent.name} is not in the Office. Choose an agent for this tab.`
+        : 'The Office has no agents. Hire one first.';
     for (const workspace of workspaces) {
         if (!workspace.agents.length) continue;
         const section = document.createElement('section');
@@ -99,10 +98,7 @@ async function load() {
         const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
         const pinned = await call({type: MESSAGE.pinned, tabId: tab.id});
         renderPin(tab.id, pinned);
-        const reply = await call({type: MESSAGE.agents});
-        // The app updates these files, but the browser keeps the old background script until a reload.
-        if (!reply.app) throw new Error('Clanker Review was updated. Click its reload icon on the extensions page.');
-        render(tab.id, reply, pinned);
+        render(tab.id, await call({type: MESSAGE.agents}), pinned);
     } catch (error) {
         showError(error);
     }

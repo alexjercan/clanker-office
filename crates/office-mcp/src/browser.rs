@@ -1,8 +1,7 @@
 //! Browser review: the browser extension sends a comment about a web page to an agent.
 //!
-//! The browser starts `clanker-browser-host`. This small program reads the address of the running app from the state
-//! folder, and then moves frames between the extension and the app. Clanker and the Office share the files, so only one
-//! app has the connection.
+//! The browser starts `clanker-office-design-host`. This small program reads the address of the running app from the
+//! state folder, and then moves frames between the extension and the app. Only one Office has the connection.
 
 pub mod bridge;
 pub mod install;
@@ -16,10 +15,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// The extension knows this name.
-pub const HOST_NAME: &str = "com.clanker.review";
-pub const CHROMIUM_ORIGIN: &str = "chrome-extension://jmonmdfmfkbjgekejhagfofcmlocpjdg/";
-pub const FIREFOX_ID: &str = "clanker-review@clanker";
+pub const EXTENSION_NAME: &str = "Clanker Office Design";
+/// The extension knows this name. Browsers do not permit a hyphen here.
+pub const HOST_NAME: &str = "com.clanker.office_design";
+/// The file of the native host. It is in the folder of the app.
+pub const HOST_PROGRAM: &str = if cfg!(windows) {
+    "clanker-office-design-host.exe"
+} else {
+    "clanker-office-design-host"
+};
+/// The ID comes from the public key in the manifest of the extension.
+pub const CHROMIUM_ORIGIN: &str = "chrome-extension://mjklbfloboackmijpipchdcokekachbk/";
+pub const FIREFOX_ID: &str = "clanker-office-design@clanker";
 
 const ADDRESS_FILE: &str = "browser.json";
 const LOCK_FILE: &str = "browser.lock";
@@ -43,7 +50,7 @@ struct Address {
 }
 
 fn state_folder(folders: &Folders) -> Result<StateFolder, StateError> {
-    StateFolder::create(folders.clanker())
+    StateFolder::create(folders.app())
 }
 
 /// A frame has its length as a 32-bit little-endian number, and then JSON.

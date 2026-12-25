@@ -193,13 +193,11 @@ async fn next(browser: &mut DuplexStream) -> Value {
 fn a_browser_comment_wakes_the_pinned_agent_of_its_floor() {
     let mut world = World::with_sleep(Duration::from_millis(300));
     fs::create_dir_all(world.path("config/chromium")).unwrap();
-    world.browsers = Some(BrowserFolders {
-        home: world.path("home"),
-        config: world.path("config"),
-        data: world.path("data"),
-        host_program: world.path("clanker-browser-host"),
-        extension: concat!(env!("CARGO_MANIFEST_DIR"), "/../../extension").into(),
-    });
+    world.browsers = Some(BrowserFolders::below(
+        &world.path(""),
+        world.path("clanker-office-design-host"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../extension").into(),
+    ));
     world.restart();
     let first = world.open();
     let second = world.open_at(&world.add_project("other"));

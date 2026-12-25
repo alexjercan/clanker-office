@@ -1,9 +1,8 @@
-// The background script owns the recipient pin and every connection to Clanker.
+// The background script owns the recipient pin and every connection to the Office.
 // Content scripts supply only the user's draft and the target they selected.
 // Chromium runs this as a service worker. Firefox loads protocol.js from the manifest instead.
 if (typeof importScripts === 'function') importScripts('protocol.js');
-const {HOST, NATIVE, STATUS, MESSAGE, SEND_PORT, CONTENT_SCRIPTS, DEFAULT_APP, ERROR} = ClankerProtocol;
-const PIN_PREFIX = 'pin:';
+const {HOST, NATIVE, STATUS, MESSAGE, SEND_PORT, CONTENT_SCRIPTS, PIN_PREFIX, ERROR} = ClankerOfficeDesignProtocol;
 // Toolbar badge of a tab. The browser clears it when the tab opens another page, which also ends the review there.
 const BADGE = Object.freeze({
     off: {text: '', color: '#606060'},
@@ -15,7 +14,7 @@ const CAPTURE_TYPE = 'image/png';
 const CAPTURE_SHORT_EDGE_LIMIT = 2000;
 const CAPTURE_LONG_EDGE_LIMIT = 8000;
 const CAPTURE_PIXEL_LIMIT = 8_000_000;
-// Matches IMAGE_LIMIT in modules/agent/agent_browser.c. Clanker rejects a larger data URL.
+// Matches IMAGE_MAX in crates/office-mcp/src/browser/prompt.rs. The Office rejects a larger data URL.
 const CAPTURE_URL_LIMIT = 8 * 1024 * 1024;
 // Chromium allows a fixed number of visible tab captures per second. The margin absorbs timer jitter.
 const CAPTURE_WINDOW_MS = 1050;
@@ -53,7 +52,7 @@ function exchange(message, finish, update = () => {}) {
         port.onDisconnect.addListener(closed => {
             if (settled) return;
             settled = true;
-            // A missing host and a host that exits before it answers both mean Clanker is unreachable.
+            // A missing host and a host that exits before it answers both mean that the Office is unreachable.
             // Firefox reports the reason on the port. Chromium reports it in lastError.
             const reason = closed.error?.message ?? chrome.runtime.lastError?.message ?? '';
             const missing = /not found|forbidden|no such native application/i.test(reason);
@@ -65,7 +64,7 @@ function exchange(message, finish, update = () => {}) {
 
 function listAgents() {
     return exchange({type: NATIVE.agents}, frame => frame?.type === NATIVE.agents
-        ? {app: String(frame.app ?? DEFAULT_APP), workspaces: frame.workspaces} : undefined);
+        ? frame.workspaces : undefined);
 }
 
 async function setBadge(tabId, {text, color}) {
@@ -219,12 +218,12 @@ chrome.runtime.onConnect.addListener(port => {
     const tabId = port.sender.tab.id;
     const url = port.sender.url;
     port.onMessage.addListener(async draft => {
-        // settled means Clanker decided the outcome. Otherwise it may not have received the message.
+        // settled means that the Office decided the outcome. Otherwise it may not have received the message.
         const report = (status, error, settled = true) => {
             try {
                 port.postMessage({status, error, settled});
             } catch {
-                // The tab closed or navigated. Clanker still delivers an accepted message.
+                // The tab closed or navigated. The Office still delivers an accepted message.
             }
         };
         const recipient = await readPin(tabId);

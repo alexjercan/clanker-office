@@ -1,28 +1,44 @@
 """Start a package in an X server without a screen, hire an agent, and get one answer of a fake Claude Code.
+Then send a comment through the browser host of the package, as a browser does. On Windows, dictate a message too.
 
 The app gets only the variables of a desktop session. It starts in a folder that is not its own."""
 
 import argparse
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
 import os
 from pathlib import Path
 import shutil
 import signal
+import struct
 import subprocess
 import tempfile
+import threading
 import time
 import zipfile
+
+import fake_microphone
 
 LIMIT = 90
 MOMENT = 0.5
 # The second name comes from the wrapper of Nix.
 OFFICE_NAMES = ("office", ".office-wrapped")
 STATE = "clanker-office-v2"
+HOST_NAME = "com.clanker.office_design"
+MANIFEST = Path(__file__).resolve().parent.parent / "extension/manifest.chromium.json"
 TITLE = "^workspace - Office$"
 # Places in the window with its first size.
 DESK_3 = (400, 145)
 FORM_NAME = (300, 118)
 FORM_HIRE = (804, 449)
 COMPOSER = (400, 440)
+MIC = (765, 440)
+CLOCK = (432, 16)
+ACCOUNTS = (420, 150)
+DICTATION = (539, 87)
+SPEECH_URL = (500, 263)
+SAVE_SPEECH = (681, 428)
+SPEECH = "hello world"
 
 
 def until(what, found):
@@ -77,6 +93,11 @@ class Screen:
         self.run("import", "-window", self.window, str(self.pictures / f"{name}.png"))
 
 
+def transcript_has(state, text):
+    files = state.glob(f"{STATE}/*/transcripts/agent-1.jsonl") if state else []
+    return any(text in file.read_text() for file in files)
+
+
 def one_turn(screen, state, name):
     """Hire Ada on a new project and talk to her."""
     screen.click(DESK_3)
@@ -90,14 +111,93 @@ def one_turn(screen, state, name):
     screen.write("Hello")
     screen.key("Return")
 
-    def answer():
-        files = state().glob(f"{STATE}/*/transcripts/agent-1.jsonl") if state() else []
-        return any("Echo: Hello" in file.read_text() for file in files)
-
     try:
-        until("the answer", answer)
+        until("the answer", lambda: transcript_has(state(), "Echo: Hello"))
     finally:
         screen.save(f"{name}-answer")
+
+
+def one_comment(manifest, run, env, state):
+    """Start the host of a manifest as Chromium does, and send a comment to Ada."""
+    manifest = json.loads(manifest)
+    [origin] = manifest["allowed_origins"]
+    assert manifest["name"] == HOST_NAME and manifest["type"] == "stdio", manifest
+    assert len(origin) == len("chrome-extension:///") + 32, origin
+    with subprocess.Popen([*run, manifest["path"], origin, "--parent-window=0"], env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as host:
+
+        def send(message):
+            data = json.dumps(message).encode()
+            # The line ends make the length 0x0D0A1A. A text mode changes each of these bytes.
+            data += b"\r\n" * ((0x0D0A1A - len(data)) // 2)
+            data += b" " * (0x0D0A1A - len(data))
+            host.stdin.write(struct.pack("<I", len(data)) + data)
+            host.stdin.flush()
+
+        def receive():
+            size, = struct.unpack("<I", host.stdout.read(4))
+            message = json.loads(host.stdout.read(size))
+            assert message["type"] != "error", message
+            return message
+
+        send({"type": "agents"})
+        [floor] = receive()["workspaces"]
+        [agent] = floor["agents"]
+        assert agent["name"] == "Ada", agent
+        send({"type": "send", "nonce": "00000000-0000-0000-0000-000000000001", "workspace": floor["id"],
+              "path": floor["path"], "agent": agent["id"], "prompt": "Make it red", "url": "https://example.com/",
+              "target": {"kind": "element", "selector": "button", "label": "Buy"}})
+        while (status := receive())["status"] != "sent":
+            assert status["status"] != "failed", status
+        until("the answer to the comment", lambda: transcript_has(state, "Echo: Browser feedback"))
+        host.stdin.close()
+        assert host.wait(timeout=20) == 0, host.returncode
+
+
+class SpeechService(BaseHTTPRequestHandler):
+    """It hears the same words in each recording."""
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        body = json.dumps({"text": SPEECH}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+def one_dictation(screen, state, name):
+    """Set the service on the page of the clock, then speak a message to Ada. Her window is open."""
+    with HTTPServer(("127.0.0.1", 0), SpeechService) as service:
+        threading.Thread(target=service.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{service.server_port}/"
+        screen.key("Escape")
+        screen.click(CLOCK)
+        screen.click(ACCOUNTS)
+        screen.click(DICTATION)
+        screen.click(SPEECH_URL)
+        screen.key("ctrl+a")
+        screen.write(url)
+        screen.click(SAVE_SPEECH)
+        until("the saved service", lambda: any(url in file.read_text() for file in state.glob(f"{STATE}/voice.json")))
+        time.sleep(3)
+        screen.save(f"{name}-dictation-page")
+        screen.key("Escape")
+        screen.key("3")
+        screen.click(COMPOSER)
+        screen.write("Say ")
+        screen.click(MIC)
+        time.sleep(1)
+        screen.click(MIC)
+        time.sleep(3)
+        screen.save(f"{name}-dictation-text")
+        screen.click(COMPOSER)
+        screen.key("Return")
+        until("the answer to the speech", lambda: transcript_has(state, f"Echo: Say {SPEECH}"))
+        service.shutdown()
 
 
 def children(folder):
@@ -129,6 +229,9 @@ def session(work, display):
 def test_linux(program, screen, work, fake, name, more):
     env = session(work, screen.env["DISPLAY"]) | more
     shutil.copy(fake, work / "bin/claude")
+    # Only a browser with a profile gets the host.
+    profile = work / "home/.config/chromium"
+    profile.mkdir(parents=True)
     with (work / "app.log").open("wb") as log, subprocess.Popen(
         [program, "."], cwd=work / "workspace", env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
     ) as app:
@@ -137,6 +240,8 @@ def test_linux(program, screen, work, fake, name, more):
             time.sleep(2)
             one_turn(screen, lambda: work / "home/.local/state", name)
             assert "/claude" in str(children(work)), children(work)
+            manifest = profile / f"NativeMessagingHosts/{HOST_NAME}.json"
+            one_comment(manifest.read_text(), [], env, work / "home/.local/state")
         finally:
             stop(work, app)
         assert app.wait(timeout=30) == 0, app.returncode
@@ -163,9 +268,22 @@ def test_windows(archive, screen, work, fake):
     env = os.environ | {
         "DISPLAY": screen.env["DISPLAY"], "WINEPREFIX": str(prefix), "WINEDEBUG": "-all", "LIBGL_ALWAYS_SOFTWARE": "1",
         "WINEDLLOVERRIDES": "mscoree,mshtml=", "WINEPATH": f"Z:{work / 'bin'}".replace("/", "\\"),
-    }
+    } | fake_microphone.write(work / "microphone")
     env.pop("WAYLAND_DISPLAY", None)
     subprocess.run(["wineboot", "--init"], env=env, check=True, capture_output=True, timeout=LIMIT)
+
+    # Edge has a profile. The folder of the user has the name of the user.
+    [data] = [path for path in (prefix / "drive_c/users").glob("*/AppData/Local") if path.parts[-3] != "Public"]
+    (data / "Microsoft/Edge/User Data").mkdir(parents=True)
+
+    def registered(browser):
+        key = rf"HKCU\Software\{browser}\NativeMessagingHosts\{HOST_NAME}"
+        done = subprocess.run(["wine", "reg", "query", key, "/ve"], env=env, capture_output=True, text=True, timeout=LIMIT)
+        return done.stdout.split("REG_SZ")[1].strip() if done.returncode == 0 else None
+
+    def unix_path(path):
+        done = subprocess.run(["winepath", "-u", path], env=env, capture_output=True, text=True, timeout=LIMIT)
+        return Path(done.stdout.strip())
 
     def state():
         return next((prefix / "drive_c/users").glob("*/AppData/Local/clanker-office-v2/recent.json"), None)
@@ -180,6 +298,13 @@ def test_windows(archive, screen, work, fake):
             saved = until("the list of projects", state)
             assert "workspace" in saved.read_text()
             one_turn(screen, lambda: saved.parents[1], "windows")
+            assert registered("Mozilla") and not registered("Chromium") and not registered(r"Google\Chrome")
+            manifest = unix_path(registered(r"Microsoft\Edge"))
+            assert manifest.parent == data / "clanker-office-design", manifest
+            extension = json.loads((manifest.parent / "chromium/manifest.json").read_text())
+            assert extension == json.loads(MANIFEST.read_text())
+            one_comment(manifest.read_text(), ["wine"], env, data)
+            one_dictation(screen, data, "windows")
         finally:
             # This is the close button. A failed test ends the complete Wine session.
             closed = screen.window and screen.run("xdotool", "key", "--window", screen.window, "alt+F4")

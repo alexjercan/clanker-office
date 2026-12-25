@@ -1,8 +1,8 @@
 // Point-and-send review UI. It runs in the extension's isolated world, so page scripts cannot call it.
 // The page can still change its own DOM, so every value read from the page is treated as evidence only.
 (() => {
-    if (globalThis.ClankerReview) return;
-    const {MESSAGE, STATUS, SEND_PORT, TARGET} = ClankerProtocol;
+    if (globalThis.ClankerOfficeDesign) return;
+    const {ELEMENT, ERROR, MESSAGE, STATUS, SEND_PORT, TARGET} = ClankerOfficeDesignProtocol;
     const LABEL_LIMIT = 300;
     const TEXT_LIMIT = 4000;
     const CONTEXT_LIMIT = 600;
@@ -16,7 +16,7 @@
     const OVERLAY_POSITIONS = ['fixed', 'sticky'];
     const BLOCKED_EVENTS = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'dblclick', 'auxclick', 'contextmenu'];
 
-    const host = document.createElement('clanker-review');
+    const host = document.createElement(ELEMENT);
     const root = host.attachShadow({mode: 'closed'});
     root.innerHTML = `<style>
         :host { all: initial; }
@@ -43,7 +43,7 @@
     </style>
     <div id="outline"></div>
     <div id="toast" role="status"></div>
-    <div id="composer" role="dialog" aria-label="Send feedback to Clanker">
+    <div id="composer" role="dialog" aria-label="Send feedback to the Office">
         <div id="target"></div>
         <div id="shot"><img id="thumb" alt="Screenshot of the target"><button id="remove" type="button">Remove</button></div>
         <textarea id="prompt" maxlength="${PROMPT_LIMIT}" placeholder="Feedback"></textarea>
@@ -129,7 +129,7 @@
         status.className = error ? 'error' : '';
     }
 
-    // A random ID in UUID form, as Clanker expects. crypto.randomUUID needs a secure context,
+    // A random ID in UUID form, as the Office expects. crypto.randomUUID needs a secure context,
     // and plain http pages are not one.
     function newNonce() {
         const hex = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -142,7 +142,7 @@
 
     async function ask(message) {
         const response = await chrome.runtime.sendMessage(message);
-        if (!response) throw new Error(ClankerProtocol.ERROR.lost);
+        if (!response) throw new Error(ERROR.lost);
         if (!response.ok) throw new Error(response.error);
         return response.value;
     }
@@ -221,7 +221,7 @@
                 const rect = {x: tile.x - scrollX, y: tile.y - scrollY, width: tile.width, height: tile.height};
                 const view = document.documentElement;
                 if (rect.x < -1 || rect.y < -1 || rect.x + rect.width > view.clientWidth + 1 || rect.y + rect.height > view.clientHeight + 1)
-                    throw new Error(ClankerProtocol.ERROR.captureScroll);
+                    throw new Error(ERROR.captureScroll);
                 await ask({type: MESSAGE.captureTile, rect, at: {x: tile.x - tiles[0].x, y: tile.y - tiles[0].y}});
             }
             const shot = await ask({type: MESSAGE.captureFinish});
@@ -282,7 +282,7 @@
         const fail = (error, settled) => {
             finished = true;
             own.sending = false;
-            // Clanker rejected this nonce. A retry is a new message.
+            // The Office rejected this nonce. A retry is a new message.
             if (settled) own.nonce = newNonce();
             if (draft !== own) return notice(`Not sent to ${agentName}: ${error}`);
             prompt.disabled = false;
@@ -290,7 +290,7 @@
             setStatus(error, true);
         };
         port.onMessage.addListener(({status: state, error, settled}) => {
-            // Clanker queued the message. Esc can now close the composer without losing it.
+            // The Office queued the message. Esc can now close the composer without losing it.
             own.queued = state !== STATUS.failed;
             if (state === STATUS.sent) {
                 finished = true;
@@ -311,7 +311,7 @@
             }
         });
         port.onDisconnect.addListener(() => {
-            if (!finished) fail(ClankerProtocol.ERROR.lost, false);
+            if (!finished) fail(ERROR.lost, false);
         });
         port.postMessage({
             nonce: own.nonce,
@@ -437,5 +437,5 @@
         else if (message?.type === MESSAGE.pause) pause();
         else if (message?.type === MESSAGE.deactivate) deactivate();
     });
-    globalThis.ClankerReview = {activate, pause, deactivate};
+    globalThis.ClankerOfficeDesign = {activate, pause, deactivate};
 })();

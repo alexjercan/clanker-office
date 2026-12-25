@@ -13,22 +13,23 @@ use super::{
     ADDRESS_FILE, Address, CHROMIUM_ORIGIN, FIREFOX_ID, TOKEN_LENGTH, hello, key, write_frame,
 };
 
-const NOT_RUNNING: &str =
-    "Clanker and the Office are not running. Start one of them and try again.";
-const WRONG_CALLER: &str = "This host accepts only the Clanker Review extension.";
+const NOT_RUNNING: &str = "The Office is not running. Start it and try again.";
+const WRONG_CALLER: &str = "This host accepts only the Clanker Office Design extension.";
 const CHUNK: usize = 64 << 10;
 
-/// Chromium gives the origin first. Firefox gives the path of the manifest, and then the ID of the extension.
+/// Chromium gives the origin first. On Windows, `--parent-window=...` comes after it. Firefox gives the path of the
+/// manifest, and then the ID of the extension.
 fn is_extension(arguments: &[OsString]) -> bool {
-    arguments
-        .first()
-        .is_some_and(|text| text == CHROMIUM_ORIGIN)
-        || arguments.get(1).is_some_and(|text| text == FIREFOX_ID)
+    match arguments {
+        [origin, ..] if origin == CHROMIUM_ORIGIN => true,
+        [_, id, ..] => id == FIREFOX_ID,
+        _ => false,
+    }
 }
 
 /// A missing or a damaged file means that no app runs.
 fn read_address(folders: &Folders) -> Option<Address> {
-    let data = StateFolder::open(folders.clanker())
+    let data = StateFolder::open(folders.app())
         .ok()??
         .read(ADDRESS_FILE)
         .ok()??;
@@ -84,6 +85,39 @@ pub async fn run(
             // Without an open output there is nobody to tell.
             let _ = write_frame(&mut output, &message).await;
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_our_extension_can_call() {
+        const PARENT: &str = "--parent-window=0";
+        let is_ours = |arguments: &[&str]| {
+            let arguments: Vec<_> = arguments.iter().map(OsString::from).collect();
+            is_extension(&arguments)
+        };
+        assert!(is_ours(&[CHROMIUM_ORIGIN]));
+        assert!(is_ours(&[CHROMIUM_ORIGIN, PARENT]));
+        assert!(is_ours(&[r"C:\data\host.json", FIREFOX_ID]));
+        // The first two are the extension of Clanker.
+        for wrong in [
+            &[
+                "chrome-extension://jmonmdfmfkbjgekejhagfofcmlocpjdg/",
+                PARENT,
+            ][..],
+            &["/host.json", "clanker-review@clanker"],
+            &["chrome-extension://other/", PARENT],
+            &[PARENT, CHROMIUM_ORIGIN],
+            &[CHROMIUM_ORIGIN.trim_end_matches('/'), PARENT],
+            &[FIREFOX_ID],
+            &[PARENT],
+            &[],
+        ] {
+            assert!(!is_ours(wrong), "{wrong:?}");
         }
     }
 }

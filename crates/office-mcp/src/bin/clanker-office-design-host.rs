@@ -1,4 +1,7 @@
-//! The native messaging host of the Clanker Review extension.
+//! The native messaging host of the Clanker Office Design extension.
+
+// Without this, Windows can open a terminal when a browser starts the host. The browser gives the input and the output.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::process::ExitCode;
 

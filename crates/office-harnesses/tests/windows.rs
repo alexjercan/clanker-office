@@ -1,18 +1,24 @@
-//! Processes on Windows. `clanker/development.md` tells how to run these tests with Wine.
+//! Processes and the microphone on Windows. `tools/test_windows.sh` runs these tests in Wine.
 
 #![cfg(windows)]
 
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write, stdin};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use office_core::api::DictationEvent;
+use office_core::settings::VoiceSettings;
 use office_harnesses::environment::Environment;
 use office_harnesses::launch::Launch;
 use office_harnesses::process::{ErrorOutput, Process};
+use office_harnesses::voice::{
+    CHUNK_BYTES, Dictation, MicrophoneError, check_microphone, recorder_unavailable,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const FOLDER: &str = "TEST_FOLDER";
@@ -51,7 +57,7 @@ fn family() {
             .spawn()
             .unwrap()
     });
-    for beat in 0.. {
+    for beat in 0..u64::MAX {
         fs::write(folder.join(name), format!("{beat}")).unwrap();
         sleep(BEAT);
     }
@@ -149,4 +155,92 @@ fn the_names_of_variables_have_no_case() {
     assert_eq!(environment.get("PATH"), Some(folder.path().as_os_str()));
     environment.remove("path");
     assert_eq!(environment.get("Path"), None);
+}
+
+/// `tools/test_windows.sh` gives Wine an input that is not real, and tells which one.
+/// In the file, each sample is one higher than the last one.
+const MICROPHONE: &str = "TEST_MICROPHONE";
+const MICROPHONE_NONE: &str = "none";
+const MICROPHONE_FILE: &str = "file";
+/// Read one request with the audio, answer with a text, and return the samples.
+fn serve(listener: &TcpListener) -> Vec<u8> {
+    let (mut stream, _) = listener.accept().unwrap();
+    let mut data = Vec::new();
+    let mut part = [0; 4096];
+    // The last boundary of the form ends with this.
+    while !data.ends_with(b"--\r\n") {
+        let count = stream.read(&mut part).unwrap();
+        assert!(count > 0, "the request is not complete");
+        data.extend_from_slice(&part[..count]);
+    }
+    let body = r#"{"text":"hello"}"#;
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}", body.len());
+    write!(stream, "{head}\r\nConnection: close\r\n\r\n{body}").unwrap();
+    let mark = b"\x10\0data";
+    let at = data.windows(mark.len()).position(|part| part == mark);
+    let at = at.unwrap() + mark.len();
+    let size = u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+    data[at + 4..at + 4 + size].to_vec()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_microphone_gives_text() {
+    let input = std::env::var(MICROPHONE).expect("start this test with tools/test_windows.sh");
+    let environment = Environment::default();
+    let folder = Path::new(".");
+    assert_eq!(recorder_unavailable(&environment), None);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let settings = VoiceSettings {
+        url: format!("http://{}/", listener.local_addr().unwrap()),
+        ..VoiceSettings::default()
+    };
+    let microphone = check_microphone(folder, &environment).await;
+    let (dictation, mut events) = Dictation::start(settings, folder, &environment).unwrap();
+    let mut event = async || tokio::time::timeout(LIMIT, events.recv()).await.unwrap();
+    match input.as_str() {
+        MICROPHONE_NONE => {
+            assert_eq!(microphone, Err(MicrophoneError::NotDetected));
+            let message = "Could not start Windows audio recording: \
+                           There is no microphone. Connect one, and check the default input.";
+            let error = Some(DictationEvent::Error(message.to_owned()));
+            assert_eq!(event().await, error);
+            assert_eq!(event().await, None);
+        }
+        MICROPHONE_FILE => {
+            assert_eq!(microphone, Ok(()));
+            let (sender, requests) = std::sync::mpsc::channel();
+            std::thread::spawn(move || while sender.send(serve(&listener)).is_ok() {});
+            // The first text comes while the microphone still records.
+            let text = Some(DictationEvent::Text("hello".to_owned()));
+            assert_eq!(event().await, text);
+            assert!(dictation.state().recording);
+            dictation.stop();
+            // The file is faster than speech. So the number of the other texts is open.
+            let mut texts = 1;
+            while let Some(next) = event().await {
+                assert_eq!(Some(next), text);
+                texts += 1;
+            }
+            let parts: Vec<_> = requests.try_iter().collect();
+            assert!(texts > 1 && parts.len() == texts, "{texts}");
+            let (last, full) = parts.split_last().unwrap();
+            assert!(full.iter().all(|part| part.len() == CHUNK_BYTES));
+            assert!(last.len() <= CHUNK_BYTES);
+            let audio = parts.concat();
+            let samples: Vec<_> = audio
+                .chunks(2)
+                .map(|sample| u16::from_le_bytes(sample.try_into().unwrap()))
+                .collect();
+            // Wine reads the file faster than a device, and it skips parts. But nothing is silent,
+            // comes two times, or comes in the wrong order.
+            let step = |pair: &[u16]| pair[1].wrapping_sub(pair[0]);
+            assert!(
+                samples
+                    .windows(2)
+                    .all(|pair| (1..0x4000).contains(&step(pair)))
+            );
+        }
+        other => panic!("{MICROPHONE} is {other}"),
+    }
+    assert!(!dictation.state().recording);
 }

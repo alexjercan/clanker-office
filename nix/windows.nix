@@ -34,7 +34,8 @@
         inherit (config.rust-project) src;
         pname = "office-windows";
         version = config.rust-project.cargoToml.workspace.package.version;
-        cargoExtraArgs = "-p office-app";
+        # The second one has the program that the browsers start.
+        cargoExtraArgs = "-p office-app -p office-mcp";
         strictDeps = true;
         # The dev shell has the tests: they need Wine.
         doCheck = false;
@@ -45,7 +46,7 @@
       // {
         cargoArtifacts = craneLib.buildDepsOnly arguments;
         stripAllList = [];
-        postInstall = "${compiler.targetPrefix}strip $out/bin/office.exe";
+        postInstall = "${compiler.targetPrefix}strip $out/bin/*.exe";
       });
     # Each DLL must be a part of Windows. The archive has no others.
     systemLibraries = [
@@ -56,10 +57,12 @@
       "dbghelp"
       "gdi32"
       "kernel32"
+      "ktmw32"
       "msvcrt"
       "ncrypt"
       "ntdll"
       "ole32"
+      "oleaut32"
       "secur32"
       "shell32"
       "user32"
@@ -71,10 +74,15 @@
     lib.mkIf (system == "x86_64-linux") {
       packages.windows = pkgs.runCommand "Office-Windows-x86_64.zip" {nativeBuildInputs = [compiler.bintools pkgs.zip];} ''
         mkdir -p Office/bin Office/share/office Office/licenses
-        cp ${program}/bin/office.exe Office/bin/
+        cp ${program}/bin/{office,clanker-office-design-host}.exe Office/bin/
         cp -r --no-preserve=mode ${../assets} Office/share/office/assets
+        cp -r --no-preserve=mode ${../extension} Office/share/office/extension
 
-        for library in $(${compiler.targetPrefix}objdump -p Office/bin/office.exe | sed -n 's/.*DLL Name: //p' | tr A-Z a-z); do
+        for program in Office/bin/*.exe; do
+          # Windows opens a terminal for other programs.
+          ${compiler.targetPrefix}objdump -p "$program" | grep -q 'Subsystem.*(Windows GUI)'
+        done
+        for library in $(${compiler.targetPrefix}objdump -p Office/bin/*.exe | sed -n 's/.*DLL Name: //p' | tr A-Z a-z | sort -u); do
           case " ${lib.concatStringsSep " " systemLibraries} " in
             *" ''${library%.dll} "*) ;;
             *) case $library in

@@ -20,7 +20,6 @@ use tokio::runtime::Runtime;
 
 const USAGE: &str = "Usage: office [folder]";
 const EXTENSION: &str = "extension";
-const BROWSER_HOST: &str = "clanker-browser-host";
 
 type Error = Box<dyn std::error::Error>;
 
@@ -112,7 +111,7 @@ fn run() -> Result<(), Error> {
     let stops = stop_on_signals(&runtime)?;
     let stops = || stops.load(Ordering::Relaxed);
     let idle_sleep = idle_sleep(&environment)?;
-    let host = std::env::current_exe()?.with_file_name(BROWSER_HOST);
+    let program = std::env::current_exe()?;
 
     let (mut raylib, thread) = window::open();
     let themes = match Themes::load(&resources) {
@@ -134,7 +133,7 @@ fn run() -> Result<(), Error> {
         environment,
         runtime: runtime.handle().clone(),
         idle_sleep,
-        browsers: BrowserFolders::from_env(host, resources.path(EXTENSION)),
+        browsers: BrowserFolders::from_env(&program, resources.path(EXTENSION)),
     }));
     let mut app = App::new(office.clone(), Arc::new(settings), themes, folder.clone());
     if opens {

@@ -26,16 +26,9 @@ const CLAIM_INTERVAL: Duration = Duration::from_secs(2);
 const DELIVERY_INTERVAL: Duration = Duration::from_millis(100);
 const HELLO_TIME: Duration = Duration::from_secs(5);
 const NONCE_LENGTH: usize = 36;
-const APP: &str = "Office";
-/// Clanker and the Office can have the same folder and the same agent ID. With this bit in the ID of a folder, each app
-/// refuses the pins of the other app.
-const OFFICE_WORKSPACE: u32 = 0x4000_0000;
 
 const ISSUE_OTHER_APP: &str = "Another app has browser review.";
-#[cfg(not(windows))]
 const ISSUE_UNAVAILABLE: &str = "Browser review is not available.";
-#[cfg(windows)]
-const ISSUE_UNAVAILABLE: &str = "Browser review is not available on Windows.";
 const ERROR_INVALID: &str = "The app rejected the request.";
 const ERROR_AGENT: &str =
     "The pinned agent is not in the connected app. Choose an agent for this tab again.";
@@ -90,7 +83,7 @@ pub trait ReviewHost: Send + Sync {
 
 pub struct BridgeOptions {
     pub folders: Folders,
-    /// `None`: this system has no browser review.
+    /// `None`: browser review is off, or the user has no folder for the files.
     pub browsers: Option<BrowserFolders>,
     pub host: Arc<dyn ReviewHost>,
     /// It gets problems with the files for the browsers.
@@ -126,7 +119,7 @@ impl Drop for Bridge {
 struct Claim {
     listener: TcpListener,
     token: String,
-    /// Other apps see from it that this app has the connection.
+    /// Another Office sees from it that this app has the connection.
     _lock: StateLock,
 }
 
@@ -136,7 +129,7 @@ fn new_token() -> Result<String, String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// `None` if another app has the connection.
+/// `None` if another Office has the connection.
 async fn claim(
     options: &BridgeOptions,
     browsers: &BrowserFolders,
@@ -146,8 +139,10 @@ async fn claim(
     let Some(lock) = folder.try_lock(LOCK_FILE).map_err(|error| text(&error))? else {
         return Ok(None);
     };
-    // The app with the connection registers its files. The other app can be gone later.
-    for problem in browsers.install() {
+    // The app with the connection registers its files. The other Office can be gone later.
+    let browsers = browsers.clone();
+    let install = tokio::task::spawn_blocking(move || browsers.install());
+    for problem in install.await.map_err(|error| text(&error))? {
         (options.notify)(problem);
     }
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
@@ -353,13 +348,13 @@ impl Office {
             .into_iter()
             .map(|floor| {
                 json!({
-                    "id": floor.id.get() | OFFICE_WORKSPACE,
+                    "id": floor.id,
                     "path": floor.path.to_string_lossy(),
                     "agents": floor.agents,
                 })
             })
             .collect();
-        json!({key::TYPE: "agents", "app": APP, "workspaces": workspaces})
+        json!({key::TYPE: "agents", "workspaces": workspaces})
     }
 
     /// Take a new comment. The result is its status.
@@ -377,7 +372,7 @@ impl Office {
         ) else {
             return refuse(ERROR_INVALID);
         };
-        let floor = FloorId::new(workspace ^ OFFICE_WORKSPACE).filter(|id| {
+        let floor = FloorId::new(workspace).filter(|id| {
             self.host.floors().iter().any(|floor| {
                 floor.id == *id
                     && message["path"].as_str() == Some(floor.path.to_string_lossy().as_ref())

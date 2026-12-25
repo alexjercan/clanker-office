@@ -56,9 +56,10 @@ capabilities natively from day one:
 - **Dedicated v2 state directory:** Rust v2 uses its own state directory
   (`$XDG_STATE_HOME/clanker-office-v2` on Linux, `%LOCALAPPDATA%\clanker-office-v2`
   on Windows) so it never collides with C v1's `agents.lock` or `agents.json`
-  version 1 format. For browser review, v2 continues using the shared
-  `clanker/browser.json` and `browser.lock` so the existing browser extension
-  and native host keep working without changes.
+  version 1 format. For browser review, v2 has its own extension, "Clanker
+  Office Design", with its own native host. Its `browser.json` and
+  `browser.lock` are in the v2 state directory, so the Clanker extension and the
+  C apps can be installed and run at the same time (decision of the user).
 - **On-disk layout:** Split mutable metadata (`floor.json`: agents, desks,
   to-dos, settings) from per-agent append-only JSONL transcript files
   (`transcripts/agent-<id>.jsonl`), so background turns never rewrite entire

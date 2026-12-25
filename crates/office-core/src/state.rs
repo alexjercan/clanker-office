@@ -111,7 +111,7 @@ impl Folders {
         self.old_app().join(project_key(project))
     }
 
-    /// The state of the Clanker app. Browser review uses it too.
+    /// The state of the Clanker app. Both apps use its settings.
     pub fn clanker(&self) -> PathBuf {
         self.state.join(CLANKER_FOLDER)
     }

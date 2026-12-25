@@ -10,26 +10,28 @@ use office_core::settings::{VoiceError, VoiceSettings};
 use reqwest::{Client, StatusCode, multipart, redirect};
 use serde_json::Value;
 use thiserror::Error;
-use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, watch};
 
 use crate::environment::Environment;
-use crate::launch::Launch;
-use crate::process::{ErrorOutput, Process, STOP_GRACE};
+use crate::process::ErrorOutput;
 
-/// The name of the recorder in messages.
-pub const RECORDER: &str = "PipeWire";
-const RECORDER_PROGRAM: &str = "pw-record";
-const RECORDER_ARGUMENTS: [&str; 8] = [
-    "--raw",
-    "--format",
-    "s16",
-    "--rate",
-    "16000",
-    "--channels",
-    "1",
-    "-",
-];
+#[cfg(any(windows, test))]
+mod device;
+#[cfg(not(windows))]
+mod program;
+#[cfg(test)]
+mod tests;
+#[cfg(windows)]
+mod wave_in;
+
+#[cfg(not(windows))]
+use program as platform;
+#[cfg(windows)]
+use wave_in as platform;
+
+#[cfg(windows)]
+pub use device::DeviceError;
+pub use platform::{RECORDER, recorder_unavailable};
 
 const SAMPLE_RATE: u32 = 16_000;
 const CHANNELS: u16 = 1;
@@ -49,16 +51,25 @@ const BODY_LIMIT: usize = TEXT_LIMIT * 6 + 256;
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum DictationError {
-    #[cfg_attr(
-        not(windows),
-        error("Install PipeWire tools and put {RECORDER_PROGRAM} on PATH.")
+    #[cfg(not(windows))]
+    #[error(
+        "Install PipeWire tools and put {} on PATH.",
+        platform::RECORDER_PROGRAM
     )]
-    #[cfg_attr(windows, error("Dictation is not available on Windows."))]
     NoRecorder,
     #[error("{0} Open the clock settings and select Dictation.")]
     Settings(VoiceError),
     #[error("Could not start {RECORDER} recording: {0}")]
     Start(String),
+    #[cfg(any(windows, test))]
+    #[error("Could not start {RECORDER} recording: {0}")]
+    Device(device::DeviceError),
+    #[cfg(any(windows, test))]
+    #[error("{RECORDER} does not answer. Check the default input.")]
+    NoAnswer,
+    #[cfg(any(windows, test))]
+    #[error("{RECORDER} did not close the microphone.")]
+    Close,
     #[error("Microphone capture ended. Check {RECORDER} and the default input.")]
     CaptureEnded,
     #[error("Microphone capture returned an incomplete sample.")]
@@ -87,33 +98,44 @@ pub enum ServiceError {
     Response,
 }
 
-/// Why the microphone cannot start.
-pub fn recorder_unavailable(environment: &Environment) -> Option<DictationError> {
-    recorder(environment)
-        .is_none()
-        .then_some(DictationError::NoRecorder)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum MicrophoneError {
-    #[cfg_attr(not(windows), error("Install the recorder to check the microphone."))]
-    #[cfg_attr(windows, error("Dictation is not available on Windows."))]
+    #[cfg(not(windows))]
+    #[error("Install the recorder to check the microphone.")]
     NoRecorder,
     #[error("Could not start the audio recorder.")]
     Start,
     #[error("Microphone not detected. Check the default audio input.")]
     NotDetected,
+    #[cfg(windows)]
+    #[error(transparent)]
+    Device(DeviceError),
 }
 
-fn recorder(environment: &Environment) -> Option<Launch> {
-    if cfg!(windows) {
-        return None;
+impl From<DictationError> for MicrophoneError {
+    fn from(error: DictationError) -> Self {
+        match error {
+            #[cfg(not(windows))]
+            DictationError::NoRecorder => Self::NoRecorder,
+            DictationError::Start(_) => Self::Start,
+            #[cfg(windows)]
+            DictationError::Device(error) if error != DeviceError::Missing => Self::Device(error),
+            _ => Self::NotDetected,
+        }
     }
-    Some(Launch {
-        program: environment.find_program(RECORDER_PROGRAM)?,
-        arguments: RECORDER_ARGUMENTS.iter().map(Into::into).collect(),
-        environment: environment.clone(),
-    })
+}
+
+/// Where the samples come from. The futures can be dropped without a loss of samples.
+trait Source: Send {
+    /// Add the next samples to `audio`. Zero bytes are the end.
+    fn read(
+        &mut self,
+        audio: &mut Vec<u8>,
+    ) -> impl Future<Output = Result<usize, DictationError>> + Send;
+    /// Ask for the end. The last samples still come.
+    fn stop(&mut self);
+    /// Wait for a source that is at its end.
+    fn close(&mut self) -> impl Future<Output = Result<(), DictationError>> + Send;
 }
 
 /// Read one sample and drop it. Also a quiet microphone gives samples.
@@ -121,15 +143,19 @@ pub async fn check_microphone(
     folder: &Path,
     environment: &Environment,
 ) -> Result<(), MicrophoneError> {
-    let launch = recorder(environment).ok_or(MicrophoneError::NoRecorder)?;
-    let mut process = Process::start(&launch, folder, ErrorOutput::Discard)
-        .map_err(|_| MicrophoneError::Start)?;
-    let mut output = process.take_output().ok_or(MicrophoneError::Start)?;
-    let mut sample = [0; SAMPLE_BYTES as usize];
-    match tokio::time::timeout(MICROPHONE_TIME, output.read_exact(&mut sample)).await {
-        Ok(Ok(_)) => Ok(()),
-        _ => Err(MicrophoneError::NotDetected),
-    }
+    let mut source = platform::open(folder, environment, ErrorOutput::Discard)?;
+    let mut sample = Vec::new();
+    let read = async {
+        while sample.len() < SAMPLE_BYTES.into() {
+            if source.read(&mut sample).await? == 0 {
+                return Err(MicrophoneError::NotDetected);
+            }
+        }
+        Ok(())
+    };
+    tokio::time::timeout(MICROPHONE_TIME, read)
+        .await
+        .unwrap_or(Err(MicrophoneError::NotDetected))
 }
 
 fn api_key(
@@ -249,10 +275,10 @@ pub struct Dictation {
 
 type Request = Pin<Box<dyn Future<Output = Result<String, ServiceError>> + Send>>;
 
-struct Recording {
+struct Recording<S> {
     settings: VoiceSettings,
     key: Option<String>,
-    process: Process,
+    source: S,
     state: watch::Sender<DictationState>,
     events: mpsc::UnboundedSender<DictationEvent>,
 }
@@ -264,11 +290,19 @@ impl Dictation {
         folder: &Path,
         environment: &Environment,
     ) -> Result<(Self, mpsc::UnboundedReceiver<DictationEvent>), DictationError> {
-        let launch = recorder(environment).ok_or(DictationError::NoRecorder)?;
+        if let Some(error) = recorder_unavailable(environment) {
+            return Err(error);
+        }
         let key = api_key(&settings, environment).map_err(DictationError::Settings)?;
-        let mut process = Process::start(&launch, folder, ErrorOutput::Inherit)
-            .map_err(|error| DictationError::Start(error.to_string()))?;
-        drop(process.take_input());
+        let source = platform::open(folder, environment, ErrorOutput::Inherit)?;
+        Ok(Self::record(source, settings, key))
+    }
+
+    fn record(
+        source: impl Source + 'static,
+        settings: VoiceSettings,
+        key: Option<String>,
+    ) -> (Self, mpsc::UnboundedReceiver<DictationEvent>) {
         let (control, commands) = watch::channel(Control::Record);
         let (state_sender, state) = watch::channel(DictationState {
             recording: true,
@@ -278,19 +312,17 @@ impl Dictation {
         let recording = Recording {
             settings,
             key,
-            process,
+            source,
             state: state_sender,
             events,
         };
         let task = tokio::spawn(recording.run(commands));
-        Ok((
-            Self {
-                control,
-                state,
-                task,
-            },
-            receiver,
-        ))
+        let dictation = Self {
+            control,
+            state,
+            task,
+        };
+        (dictation, receiver)
     }
 
     /// End the recording, and send the rest of the audio.
@@ -315,7 +347,7 @@ impl Drop for Dictation {
     }
 }
 
-impl Recording {
+impl<S: Source> Recording<S> {
     async fn run(mut self, commands: watch::Receiver<Control>) {
         let result = self.work(commands).await;
         self.state.send_modify(|state| {
@@ -337,14 +369,10 @@ impl Recording {
     }
 
     async fn work(&mut self, mut commands: watch::Receiver<Control>) -> Result<(), DictationError> {
-        let mut output = self.process.take_output().ok_or(DictationError::Read)?;
         let mut audio = Vec::with_capacity(BUFFER_BYTES);
-        let mut part = vec![0; CHUNK_BYTES];
         let mut request: Option<Request> = None;
         let mut recording = true;
         let mut capturing = true;
-        let kill = tokio::time::sleep(Duration::MAX);
-        tokio::pin!(kill);
         loop {
             if request.is_none()
                 && (audio.len() >= CHUNK_BYTES || (!capturing && !audio.is_empty()))
@@ -358,20 +386,19 @@ impl Recording {
                 )));
             }
             if !capturing && request.is_none() {
-                return Ok(());
+                return self.source.close().await;
             }
             if audio.len() >= BUFFER_BYTES {
                 return Err(DictationError::TooSlow);
             }
             tokio::select! {
-                count = output.read(&mut part), if capturing => match count {
-                    Ok(0) if recording => return Err(DictationError::CaptureEnded),
-                    Ok(0) if !audio.len().is_multiple_of(SAMPLE_BYTES.into()) => {
+                count = self.source.read(&mut audio), if capturing => match count? {
+                    0 if recording => return Err(DictationError::CaptureEnded),
+                    0 if !audio.len().is_multiple_of(SAMPLE_BYTES.into()) => {
                         return Err(DictationError::IncompleteSample);
                     }
-                    Ok(0) => capturing = false,
-                    Ok(count) => audio.extend_from_slice(&part[..count]),
-                    Err(_) => return Err(DictationError::Read),
+                    0 => capturing = false,
+                    _ => {}
                 },
                 reply = async { request.as_mut().expect("a request is open").await }, if request.is_some() => {
                     request = None;
@@ -383,13 +410,7 @@ impl Recording {
                         state.recording = false;
                         state.transcribing = true;
                     });
-                    // The recorder writes its last samples and ends.
-                    self.process.request_stop();
-                    kill.as_mut().reset(tokio::time::Instant::now() + STOP_GRACE);
-                }
-                () = &mut kill, if capturing && !recording => {
-                    self.process.request_kill();
-                    kill.as_mut().reset(tokio::time::Instant::now() + STOP_GRACE);
+                    self.source.stop();
                 }
             }
         }

@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "Clanker Review",
+  "name": "Clanker Office Design",
   "version": "0.1.0",
-  "description": "Point at an element or select text on a page and send feedback to a Clanker agent.",
+  "description": "Point at an element or select text on a page and send feedback to an agent in the Office.",
   "browser_specific_settings": {
     "gecko": {
-      "id": "clanker-review@clanker",
+      "id": "clanker-office-design@clanker",
       "strict_min_version": "128.0",
       "data_collection_permissions": {
         "required": ["none"]
@@ -22,7 +22,7 @@
     "scripts": ["protocol.js", "background.js"]
   },
   "action": {
-    "default_title": "Review with Clanker",
+    "default_title": "Review with Office",
     "default_popup": "popup.html"
   }
 }
