@@ -1,0 +1,576 @@
+//! The state of one floor. The floor holds it behind a mutex, so no function here waits or does I/O.
+//! Work that needs I/O is an `Effect`: the floor runs it after it released the lock.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use office_core::agent::{Desk, ProcessState};
+use office_core::api::{AgentView, FloorView, FloorWork};
+use office_core::content::Prompt;
+use office_core::credential::Credential;
+use office_core::event::{Activity, EventQueue};
+use office_core::floor::{AgentRecord, FloorFile, VERSION, draft_file, job_log_file, unsent_file};
+use office_core::harness::{AgentConfig, Harness};
+use office_core::ids::{AgentId, FloorId, MessageId, QuestionId, TodoId};
+use office_core::machine::MachinesView;
+use office_core::settings::FloorSettings;
+use office_core::todo::{TodoChange, TodoError, TodoFile, TodoTree};
+use office_core::transcript::{RecordBody, RecordId, ToolState, UnsavedRecords};
+use office_harnesses::protocol::OpenSession;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+use crate::agent::Agent;
+use crate::store::settings_texts;
+use crate::text;
+
+/// A running turn changes its last record all the time, so it is not saved with each change.
+const TRANSCRIPT_INTERVAL: Duration = Duration::from_secs(2);
+/// The user interface can be hidden for a long time.
+const NOTICE_LIMIT: usize = 64;
+
+/// Agents with the same key share one account check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProbeKey {
+    pub harness: Harness,
+    /// Only for Pi, because each of its models can have its own provider.
+    pub model: Option<String>,
+}
+
+impl ProbeKey {
+    pub fn new(config: &AgentConfig) -> Self {
+        let model = (config.harness() == Harness::Pi).then(|| config.model().to_owned());
+        Self {
+            harness: config.harness(),
+            model,
+        }
+    }
+}
+
+pub(crate) struct StartRequest {
+    pub agent: AgentId,
+    pub run: u64,
+    pub config: AgentConfig,
+    pub open: OpenSession,
+    pub credential: Credential,
+    /// The end of the old process.
+    pub after: Option<JoinHandle<()>>,
+}
+
+pub(crate) struct SideRequest {
+    pub agent: AgentId,
+    pub record: RecordId,
+    pub config: AgentConfig,
+    pub open: OpenSession,
+    pub text: String,
+    pub cancelled: oneshot::Receiver<()>,
+}
+
+pub(crate) enum Effect {
+    Start(StartRequest),
+    Probe(ProbeKey),
+    Side(SideRequest),
+}
+
+/// A change that must be on the disk before the next step.
+#[derive(Debug)]
+struct Ticket {
+    change: u64,
+    saved: Option<bool>,
+}
+
+/// All that the saver writes for one change.
+pub(crate) struct Snapshot {
+    pub change: u64,
+    pub floor: FloorFile,
+    pub todos: Arc<TodoTree>,
+    /// Their to-dos lose the assignment.
+    pub leaving: Vec<AgentId>,
+    pub transcripts: Vec<(AgentId, UnsavedRecords)>,
+    /// The small files by name. An empty text removes the file.
+    pub texts: BTreeMap<String, String>,
+    pub old_files: Vec<String>,
+    pub old_transcripts: Vec<AgentId>,
+}
+
+impl Snapshot {
+    /// The to-dos as they go to the disk.
+    pub fn saved_todos(&self) -> TodoFile {
+        if self.leaving.is_empty() {
+            return self.todos.save();
+        }
+        let mut todos = TodoTree::clone(&self.todos);
+        self.leaving.iter().for_each(|agent| todos.unassign(*agent));
+        todos.save()
+    }
+}
+
+pub(crate) struct State {
+    pub id: FloorId,
+    path: PathBuf,
+    /// In the order of the IDs. Agents that leave are also here until the save.
+    agents: Vec<Agent>,
+    pub selected: Option<AgentId>,
+    pub last_agent: Option<AgentId>,
+    pub last_message: Option<MessageId>,
+    pub last_question: Option<QuestionId>,
+    pub todos: Arc<TodoTree>,
+    /// The to-dos on the disk.
+    saved_todos: Arc<TodoTree>,
+    presets: Vec<Prompt>,
+    pub settings: FloorSettings,
+    pub events: EventQueue,
+    notices: Vec<String>,
+    pub effects: Vec<Effect>,
+    pub probes: Vec<ProbeKey>,
+    /// Files without an owner.
+    pub old_files: Vec<String>,
+    old_transcripts: Vec<AgentId>,
+
+    /// It grows with each change that the view or the disk can show.
+    change: u64,
+    saved_change: u64,
+    save_error: Option<String>,
+    /// A tool or the user waits for the save.
+    pub urgent: bool,
+    tickets: BTreeMap<u64, Ticket>,
+    last_ticket: u64,
+
+    view: Arc<FloorView>,
+    view_change: u64,
+    /// The version of the tools of the external machines.
+    pub tools_version: u64,
+    pub dismissed_tools: u64,
+    pub idle_sleep: Duration,
+    /// The floor closes. No process starts now.
+    pub closing: bool,
+    pub next_second: Instant,
+}
+
+/// The state that comes from the disk.
+pub(crate) struct Loaded {
+    pub file: FloorFile,
+    pub todos: TodoTree,
+    pub agents: Vec<Agent>,
+    pub settings: FloorSettings,
+}
+
+impl State {
+    pub fn new(id: FloorId, path: PathBuf, loaded: Loaded, idle_sleep: Duration) -> Self {
+        let Loaded {
+            file,
+            todos,
+            mut agents,
+            settings,
+        } = loaded;
+        agents.sort_by_key(|agent| agent.id);
+        let todos = Arc::new(todos);
+        let questions = agents.iter().filter_map(|agent| agent.question.as_ref());
+        let last_question = questions.map(|question| question.id).max();
+        let mut state = Self {
+            id,
+            path: path.clone(),
+            agents,
+            selected: file.selected,
+            last_agent: file.last_agent,
+            last_message: file.last_message,
+            last_question,
+            todos: Arc::clone(&todos),
+            saved_todos: Arc::clone(&todos),
+            presets: file.prompt_presets,
+            settings,
+            events: EventQueue::default(),
+            notices: Vec::new(),
+            effects: Vec::new(),
+            probes: Vec::new(),
+            old_files: Vec::new(),
+            old_transcripts: Vec::new(),
+            change: 1,
+            saved_change: 0,
+            save_error: None,
+            urgent: false,
+            tickets: BTreeMap::new(),
+            last_ticket: 0,
+            view: Arc::new(FloorView {
+                floor: id,
+                path,
+                revision: 0,
+                selected: None,
+                agents: Vec::new(),
+                todos,
+                presets: Vec::new(),
+                browser_issue: None,
+                availability_checks: false,
+                machines: Arc::new(MachinesView::default()),
+                restart_offer: Vec::new(),
+            }),
+            view_change: 0,
+            tools_version: 0,
+            dismissed_tools: 0,
+            idle_sleep,
+            closing: false,
+            next_second: Instant::now(),
+        };
+        state.update_reporting();
+        state
+    }
+
+    pub fn agents(&self) -> impl Iterator<Item = &Agent> {
+        self.agents.iter().filter(|agent| !agent.leaving)
+    }
+
+    pub fn ids(&self) -> Vec<AgentId> {
+        self.agents().map(|agent| agent.id).collect()
+    }
+
+    pub fn agent(&self, id: AgentId) -> Option<&Agent> {
+        self.agents().find(|agent| agent.id == id)
+    }
+
+    /// An agent for a change that the view or the disk can show.
+    pub fn agent_mut(&mut self, id: AgentId) -> Option<&mut Agent> {
+        self.touch();
+        self.quiet_mut(id).filter(|agent| !agent.leaving)
+    }
+
+    /// An agent for a change of internal values only. It also finds an agent that leaves.
+    pub fn quiet_mut(&mut self, id: AgentId) -> Option<&mut Agent> {
+        self.agents.iter_mut().find(|agent| agent.id == id)
+    }
+
+    pub fn touch(&mut self) {
+        self.change += 1;
+    }
+
+    /// A text for the user that does not belong to an agent.
+    pub fn notice(&mut self, text: String) {
+        if !self.notices.contains(&text) {
+            if self.notices.len() == NOTICE_LIMIT {
+                self.notices.remove(0);
+            }
+            self.notices.push(text);
+        }
+    }
+
+    pub fn take_notices(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notices)
+    }
+
+    pub fn emit(&mut self, agent: AgentId, activity: Activity) {
+        self.events.push(agent, activity);
+    }
+
+    pub fn name_of(&self, id: AgentId) -> Option<String> {
+        self.agent(id).map(|agent| agent.name.clone())
+    }
+
+    pub fn set_peer_state(&mut self, agent: AgentId, record: Option<RecordId>, new: ToolState) {
+        if let (Some(agent), Some(record)) = (self.agent_mut(agent), record) {
+            agent.transcript.update(record, |body| {
+                if let RecordBody::PeerOut(peer) | RecordBody::PeerIn(peer) = body {
+                    peer.state = new;
+                }
+            });
+        }
+    }
+
+    pub fn change_todos(&mut self, change: TodoChange) -> Result<Option<TodoId>, TodoError> {
+        let assignee = match &change {
+            TodoChange::Create { fields, .. } | TodoChange::Update { fields, .. } => {
+                fields.assigned_to.flatten()
+            }
+            TodoChange::Claim { agent, .. } => Some(*agent),
+            _ => None,
+        };
+        if assignee.is_some_and(|agent| self.agent(agent).is_none()) {
+            return Err(TodoError::AssigneeNotFound);
+        }
+        let result = Arc::make_mut(&mut self.todos).apply(change)?;
+        self.touch();
+        Ok(result)
+    }
+
+    /// The ticket tells if the changes until now are on the disk.
+    pub fn new_ticket(&mut self) -> u64 {
+        self.last_ticket += 1;
+        self.tickets.insert(
+            self.last_ticket,
+            Ticket {
+                change: self.change,
+                saved: None,
+            },
+        );
+        self.urgent = true;
+        self.last_ticket
+    }
+
+    /// `None`: the save did not run yet. After a result the ticket is gone.
+    pub fn take_ticket(&mut self, ticket: u64) -> Option<bool> {
+        let saved = self
+            .tickets
+            .get(&ticket)
+            .map_or(Some(false), |ticket| ticket.saved)?;
+        self.tickets.remove(&ticket);
+        Some(saved)
+    }
+
+    pub fn needs_save(&self) -> bool {
+        self.change != self.saved_change
+    }
+
+    pub fn snapshot(&mut self) -> Snapshot {
+        self.urgent = false;
+        let mut transcripts = Vec::new();
+        let mut texts = BTreeMap::from(settings_texts(&self.settings));
+        let closing = self.closing;
+        for agent in &mut self.agents {
+            if agent.leaving {
+                continue;
+            }
+            texts.insert(draft_file(agent.id), agent.draft.clone());
+            texts.insert(unsent_file(agent.id), agent.unsent());
+            let waits = agent.turn.is_busy()
+                && !closing
+                && agent.transcript_saved.elapsed() < TRANSCRIPT_INTERVAL;
+            if agent.transcript.has_unsaved() && !waits {
+                agent.transcript_saved = Instant::now();
+                transcripts.push((agent.id, agent.transcript.take_unsaved()));
+            }
+        }
+        let leaving: Vec<AgentId> = self
+            .agents
+            .iter()
+            .filter(|agent| agent.leaving)
+            .map(|agent| agent.id)
+            .collect();
+        let agents: Vec<AgentRecord> = self.agents().map(Agent::save).collect();
+        Snapshot {
+            change: self.change,
+            floor: FloorFile {
+                version: VERSION,
+                selected: self.selected,
+                last_agent: self.last_agent,
+                last_message: self.last_message,
+                agents,
+                todos: TodoFile::default(),
+                prompt_presets: self.presets.clone(),
+            },
+            todos: Arc::clone(&self.todos),
+            leaving,
+            transcripts,
+            texts,
+            old_files: std::mem::take(&mut self.old_files),
+            old_transcripts: std::mem::take(&mut self.old_transcripts),
+        }
+    }
+
+    /// A transcript that was not saved because its turn ran.
+    pub fn flush_transcripts(&mut self) {
+        let due = |agent: &Agent| {
+            let old = agent.transcript_saved.elapsed() >= TRANSCRIPT_INTERVAL;
+            agent.transcript.has_unsaved() && (old || !agent.turn.is_busy())
+        };
+        if !self.needs_save() && self.agents.iter().any(due) {
+            self.touch();
+        }
+    }
+
+    pub fn saved(&mut self, change: u64, todos: Arc<TodoTree>, leaving: &[AgentId]) {
+        self.saved_change = change;
+        self.save_error = None;
+        self.saved_todos = todos;
+        for ticket in self.tickets.values_mut() {
+            if ticket.change <= change {
+                ticket.saved.get_or_insert(true);
+            }
+        }
+        for agent in leaving {
+            Arc::make_mut(&mut self.saved_todos).unassign(*agent);
+            self.remove_agent(*agent);
+        }
+    }
+
+    /// The disk has the old state, so the to-dos go back to it.
+    pub fn not_saved(&mut self, error: &str) {
+        for ticket in self.tickets.values_mut() {
+            ticket.saved.get_or_insert(false);
+        }
+        if self.save_error.as_deref() != Some(error) {
+            // The saver tries again each second. One notice is enough.
+            self.save_error = Some(error.to_owned());
+            self.notice(format!("Could not save the floor: {error}"));
+        }
+        if self.todos != self.saved_todos {
+            self.todos = Arc::clone(&self.saved_todos);
+            self.notice(text::NOT_SAVED.to_owned());
+        }
+        let mut stays = false;
+        for agent in &mut self.agents {
+            stays |= std::mem::take(&mut agent.leaving);
+        }
+        if stays {
+            self.notice(text::DELETE_NOT_SAVED.to_owned());
+        }
+        self.touch();
+    }
+
+    pub fn add_agent(&mut self, agent: Agent) {
+        self.touch();
+        self.agents.push(agent);
+        self.agents.sort_by_key(|agent| agent.id);
+    }
+
+    /// The disk does not have the agent any more.
+    fn remove_agent(&mut self, id: AgentId) {
+        let Some(index) = self.agents.iter().position(|agent| agent.id == id) else {
+            return;
+        };
+        self.abandon_jobs(id);
+        let agent = self.agents.remove(index);
+        Arc::make_mut(&mut self.todos).unassign(id);
+        self.old_files
+            .extend(agent.jobs.iter().map(|job| job_log_file(id, job.id)));
+        self.old_files.extend([draft_file(id), unsent_file(id)]);
+        self.old_transcripts.push(id);
+        self.touch();
+    }
+
+    pub fn free_desk(&self) -> Option<Desk> {
+        // An agent that leaves has its desk until the save.
+        Desk::all().find(|desk| self.agents.iter().all(|agent| agent.desk != *desk))
+    }
+
+    pub fn desk_is_free(&self, desk: Desk) -> bool {
+        self.agents.iter().all(|agent| agent.desk != desk)
+    }
+
+    pub fn is_in_tree(&self, agent: AgentId, root: AgentId) -> bool {
+        let mut next = Some(agent);
+        for _ in 0..=self.agents.len() {
+            match next {
+                Some(id) if id == root => return true,
+                Some(id) => next = self.agent(id).and_then(|agent| agent.parent),
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// Stop all work. The queues, the questions and the running jobs stay in the saved state.
+    pub fn close(&mut self) -> Vec<JoinHandle<()>> {
+        self.closing = true;
+        for id in self.ids() {
+            self.release_claim(id);
+            self.abandon_jobs(id);
+            let away = self.agent(id).is_some_and(|agent| agent.away.is_some());
+            let process = if away {
+                ProcessState::Failed
+            } else {
+                ProcessState::Sleeping
+            };
+            self.stop(id, process, None);
+            if let Some(agent) = self.agent_mut(id) {
+                for side in std::mem::take(&mut agent.side_questions) {
+                    agent.transcript.end(side.record);
+                }
+            }
+        }
+        self.take_endings()
+    }
+
+    /// The processes that still end.
+    pub fn take_endings(&mut self) -> Vec<JoinHandle<()>> {
+        let endings = self.agents.iter_mut().map(|agent| agent.ending.take());
+        endings.flatten().collect()
+    }
+
+    /// Give the new tools to the agents. An agent with work restarts after it.
+    pub fn restart_agents(&mut self) {
+        for id in self.restart_offer() {
+            if let Some(agent) = self.agent_mut(id) {
+                agent.restart = true;
+            }
+        }
+    }
+
+    pub fn work(&self) -> FloorWork {
+        let count = |test: fn(&Agent) -> bool| self.agents().filter(|agent| test(agent)).count();
+        let jobs: usize = self
+            .agents()
+            .map(|agent| {
+                agent
+                    .jobs
+                    .iter()
+                    .filter(|job| job.state.is_active())
+                    .count()
+            })
+            .sum();
+        FloorWork {
+            working_agents: count(|agent| agent.is_working()) as u32, // At most one for each desk.
+            background_jobs: jobs as u32, // At most four for each agent.
+            questions: count(|agent| agent.question.is_some()) as u32,
+        }
+    }
+
+    /// No process and no work: the floor can go without a loss.
+    pub fn is_asleep(&self) -> bool {
+        self.effects.is_empty()
+            && self.agents.iter().all(|agent| {
+                !agent.leaving
+                    && agent.session_live.is_none()
+                    && !agent.is_working()
+                    && agent.check.is_none()
+                    && !agent.has_active_jobs()
+                    && agent.side_questions.is_empty()
+            })
+    }
+
+    /// Agents that do not know the newest tools.
+    pub fn restart_offer(&self) -> Vec<AgentId> {
+        self.agents()
+            .filter(|agent| {
+                agent
+                    .listed_tools
+                    .is_some_and(|version| version < self.tools_version)
+                    && self.tools_version > self.dismissed_tools
+                    && !agent.restart
+            })
+            .map(|agent| agent.id)
+            .collect()
+    }
+
+    pub fn view(
+        &mut self,
+        machines: &Arc<MachinesView>,
+        browser_issue: Option<&str>,
+    ) -> Arc<FloorView> {
+        let same = self.view_change == self.change
+            && Arc::ptr_eq(&self.view.machines, machines)
+            && self.view.browser_issue.as_deref() == browser_issue;
+        if same {
+            return Arc::clone(&self.view);
+        }
+        self.view_change = self.change;
+        let agents: Vec<AgentView> = self.agents().map(Agent::view).collect();
+        let mut view = FloorView {
+            floor: self.id,
+            path: self.path.clone(),
+            revision: self.view.revision,
+            selected: self.selected,
+            availability_checks: agents.iter().any(|agent| agent.summary.checking),
+            agents,
+            todos: Arc::clone(&self.todos),
+            presets: self.presets.clone(),
+            browser_issue: browser_issue.map(str::to_owned),
+            machines: Arc::clone(machines),
+            restart_offer: self.restart_offer(),
+        };
+        if view != *self.view || view.revision == 0 {
+            view.revision += 1;
+        }
+        self.view = Arc::new(view);
+        Arc::clone(&self.view)
+    }
+}

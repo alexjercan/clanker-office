@@ -1,6 +1,6 @@
 //! What the user interface needs from the engine. A fixture can implement these traits for screenshots.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::account::AccountView;
@@ -9,8 +9,9 @@ use crate::content::{Prompt, Skill, SkillId};
 use crate::event::EventBatch;
 use crate::floor::PresentedFile;
 use crate::harness::{AgentConfig, Harness};
-use crate::ids::{AgentId, FloorId, JobId, QuestionId, TodoId};
+use crate::ids::{AgentId, FloorId, JobId, MachineId, QuestionId, TodoId};
 use crate::job::{JobOutput, JobView};
+use crate::machine::{MachinesView, SecretValue};
 use crate::models::{Model, ModelCatalog};
 use crate::question::{Answer, Question};
 use crate::settings::{FloorSettings, VoiceSettings};
@@ -18,7 +19,7 @@ use crate::todo::{TodoChange, TodoTree};
 use crate::transcript::TranscriptView;
 
 /// One agent with all that its windows show, without the transcript.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AgentView {
     pub summary: AgentSummary,
     pub question: Option<Question>,
@@ -34,7 +35,7 @@ pub struct AgentView {
 }
 
 /// All agents and to-dos of a floor at one time.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FloorView {
     pub floor: FloorId,
     pub path: PathBuf,
@@ -47,6 +48,11 @@ pub struct FloorView {
     pub presets: Vec<Prompt>,
     /// Why this app has no browser review.
     pub browser_issue: Option<String>,
+    /// An account check runs after a failure of an agent.
+    pub availability_checks: bool,
+    pub machines: Arc<MachinesView>,
+    /// These agents still have an old list of tools. If there are some, offer `Command::RestartAgents`.
+    pub restart_offer: Vec<AgentId>,
 }
 
 impl FloorView {
@@ -139,6 +145,37 @@ pub enum Command {
         agent: AgentId,
         path: PathBuf,
     },
+    Machine {
+        machine: MachineId,
+        change: MachineChange,
+    },
+    /// Restart the agents of `FloorView::restart_offer` that do not work, so that they see the new tools.
+    /// The working agents restart after their turn.
+    RestartAgents,
+    /// Hide the offer until the tools change again.
+    DismissRestart,
+}
+
+/// What the user does with an external machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MachineChange {
+    /// The hash is the one of the shown approval.
+    Approve {
+        hash: String,
+    },
+    Refuse,
+    /// Start it again and read its tools again.
+    Refresh,
+    /// The arguments are JSON text.
+    Test {
+        tool: String,
+        arguments: String,
+    },
+    /// `None` removes the variable.
+    SetSecret {
+        name: String,
+        value: Option<SecretValue>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,6 +213,92 @@ pub trait FloorApi: Send + Sync {
 
     /// `None` if there is no such job, or if its output did not change since the known revision.
     fn job_output(&self, agent: AgentId, job: JobId, known: Option<u64>) -> Option<JobOutput>;
+
+    /// The file with the complete output of a job. Read it on another thread, because it can be large.
+    fn job_log(&self, agent: AgentId, job: JobId) -> Option<PathBuf>;
+}
+
+/// A project that the app opens. The user interface keeps it and asks for the state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OpenId(pub u64);
+
+/// How the opening of a project goes on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenState {
+    Opening,
+    Ready(FloorId),
+    /// The C version of Clanker Office has state of this project. Answer with `Import` or `StartEmpty`.
+    OffersImport,
+    /// The saved state is not usable. `Repair` keeps a copy of the damaged files first.
+    Damaged {
+        /// It names the file and the field.
+        error: String,
+        /// What the repair changes or removes.
+        repair: Vec<String>,
+    },
+    /// All floors have work, so none can go away by itself. Close a floor, then answer with `Retry`.
+    TooManyFloors,
+    Failed(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenAnswer {
+    Import,
+    StartEmpty,
+    Repair,
+    Retry,
+}
+
+/// The work that a live floor has now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FloorWork {
+    pub working_agents: u32,
+    pub background_jobs: u32,
+    pub questions: u32,
+}
+
+impl FloorWork {
+    /// Closing the floor interrupts something.
+    pub const fn is_working(&self) -> bool {
+        self.working_agents > 0 || self.background_jobs > 0
+    }
+}
+
+/// A known project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FloorEntry {
+    pub floor: FloorId,
+    pub path: PathBuf,
+    /// `None` if the floor is not live.
+    pub live: Option<FloorWork>,
+}
+
+/// The result of a request to close a floor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseResult {
+    /// The floor saves its state and ends in the background.
+    Closing,
+    /// Ask the user, then close with `force`.
+    Working(FloorWork),
+    NotOpen,
+}
+
+/// All floors of the app. No function waits for a disk or a process.
+pub trait OfficeApi: Send + Sync {
+    /// The projects of the elevator, newest first.
+    fn floors(&self) -> Vec<FloorEntry>;
+    fn floor(&self, floor: FloorId) -> Option<Arc<dyn FloorApi>>;
+
+    fn open(&self, project: &Path) -> OpenId;
+    fn opening(&self, id: OpenId) -> OpenState;
+    /// An answer that does not fit the state does nothing.
+    fn answer(&self, id: OpenId, answer: OpenAnswer);
+    fn close(&self, floor: FloorId, force: bool) -> CloseResult;
+    /// Remove a project from the list. Its saved state stays. A live floor also stays.
+    fn forget(&self, floor: FloorId);
+
+    /// Errors and warnings that are not of one floor.
+    fn drain_notices(&self) -> Vec<String>;
 }
 
 /// The result of a check of the speech-to-text service or of the microphone.

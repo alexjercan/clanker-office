@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use office_core::harness::{AgentConfig, ContextUsage};
 use office_core::resources::Resources;
+use serde_json::Value;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStdin, ChildStdout};
@@ -65,7 +66,8 @@ pub enum StreamEnd {
 /// News from the process. Give it to `Session::receive`.
 #[derive(Debug)]
 pub enum ProcessEvent {
-    Line(Vec<u8>),
+    /// A line as JSON, or `None` if it is not valid JSON.
+    Frame(Option<Value>),
     End(StreamEnd),
 }
 
@@ -90,10 +92,11 @@ async fn read_lines(
             line.extend_from_slice(&rest[..end]);
             rest = &rest[end + 1..];
             if !line.is_empty() {
+                // A line can be large, so the caller must not parse it while it holds a lock.
+                let frame = serde_json::from_slice(&line).ok();
+                line.clear();
                 // Without a receiver, the session stops soon.
-                let _ = events
-                    .send(ProcessEvent::Line(std::mem::take(&mut line)))
-                    .await;
+                let _ = events.send(ProcessEvent::Frame(frame)).await;
             }
         }
         if line.len() + rest.len() > LINE_LIMIT {
@@ -231,8 +234,8 @@ impl Session {
         }
         self.last_output = Instant::now();
         match event {
-            ProcessEvent::Line(line) => {
-                let actions = self.protocol.line(&line);
+            ProcessEvent::Frame(frame) => {
+                let actions = self.protocol.frame(frame.as_ref());
                 self.deliver(actions)
             }
             ProcessEvent::End(end) => {

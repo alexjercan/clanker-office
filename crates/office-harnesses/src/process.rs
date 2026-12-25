@@ -35,19 +35,40 @@ pub struct Process {
 impl Process {
     /// It must run in a tokio runtime.
     pub fn start(launch: &Launch, folder: &Path, error: ErrorOutput) -> io::Result<Self> {
+        let error = match error {
+            ErrorOutput::Inherit => Stdio::inherit(),
+            ErrorOutput::Capture => Stdio::piped(),
+            ErrorOutput::Discard => Stdio::null(),
+        };
+        Self::spawn(launch, folder, Stdio::piped(), Stdio::piped(), error)
+    }
+
+    /// Start a process without input. Its output and its errors go to one pipe, in their order.
+    pub fn start_merged(
+        launch: &Launch,
+        folder: &Path,
+        output: io::PipeWriter,
+    ) -> io::Result<Self> {
+        let errors = output.try_clone()?;
+        Self::spawn(launch, folder, Stdio::null(), output.into(), errors.into())
+    }
+
+    fn spawn(
+        launch: &Launch,
+        folder: &Path,
+        input: Stdio,
+        output: Stdio,
+        error: Stdio,
+    ) -> io::Result<Self> {
         let mut command = Command::new(&launch.program);
         command
             .args(&launch.arguments)
             .env_clear()
             .envs(launch.environment.iter())
             .current_dir(folder)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(match error {
-                ErrorOutput::Inherit => Stdio::inherit(),
-                ErrorOutput::Capture => Stdio::piped(),
-                ErrorOutput::Discard => Stdio::null(),
-            })
+            .stdin(input)
+            .stdout(output)
+            .stderr(error)
             .kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);

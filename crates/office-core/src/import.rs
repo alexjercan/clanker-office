@@ -114,6 +114,9 @@ struct OldTodo {
     collapsed: bool,
 }
 
+/// This file exists while an import writes its files.
+pub const IMPORT_MARK: &str = "import-unfinished";
+
 /// The converted state of one project.
 #[derive(Debug)]
 pub struct Imported {
@@ -169,7 +172,11 @@ pub fn read(folders: &Folders, project: &Path, now: i64) -> Result<Option<Import
 
 impl Imported {
     /// Write the new state. `floor.json` comes last: without it, the import did not happen.
+    /// The mark tells the next open that the other files are of an import that did not end.
     pub fn write(&self, folder: &StateFolder) -> Result<(), String> {
+        folder
+            .replace(IMPORT_MARK, b"")
+            .map_err(|error| error.to_string())?;
         let transcripts = StateFolder::create(folder.path().join(TRANSCRIPT_FOLDER))
             .map_err(|error| error.to_string())?;
         for (agent, transcript) in &self.transcripts {
@@ -184,6 +191,7 @@ impl Imported {
         }
         folder
             .replace(FLOOR_FILE, &self.floor.to_json())
+            .and_then(|()| folder.remove(IMPORT_MARK))
             .map_err(|error| error.to_string())
     }
 }

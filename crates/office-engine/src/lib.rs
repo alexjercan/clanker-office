@@ -1,1 +1,20 @@
-//! See `clanker/spec/`.
+//! The live state of the floors: agents, turns, messages, jobs and their processes. It has no user interface.
+
+mod agent;
+mod away;
+mod command;
+mod floor;
+mod jobs;
+mod office;
+mod saver;
+mod settings;
+mod side;
+mod state;
+mod store;
+mod text;
+mod tool_names;
+mod turn;
+mod work;
+
+pub use office::{FLOOR_LIMIT, IDLE_SLEEP, IDLE_SLEEP_VARIABLE, Office, OfficeOptions, idle_sleep};
+pub use settings::Settings;

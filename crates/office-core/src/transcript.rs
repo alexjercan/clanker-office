@@ -215,6 +215,27 @@ pub struct LoadedTranscript {
     pub rewrite: bool,
 }
 
+/// Changes that are not in the file yet.
+#[derive(Clone, Debug, Default)]
+pub struct UnsavedRecords {
+    clear: bool,
+    records: Vec<Arc<Record>>,
+}
+
+impl UnsavedRecords {
+    /// Append these lines to the file.
+    pub fn to_jsonl(&self) -> Vec<u8> {
+        let mut data = Vec::new();
+        if self.clear {
+            write_line(&mut data, &Line::<Record>::Clear(ClearLine { clear: true }));
+        }
+        for record in &self.records {
+            write_record(&mut data, record);
+        }
+        data
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Transcript {
     records: Vec<Arc<Record>>,
@@ -264,6 +285,29 @@ impl Transcript {
         })
     }
 
+    /// Read all valid lines of a damaged file. The second value has one line for each problem.
+    pub fn repair(data: &[u8]) -> (Self, Vec<String>) {
+        let mut valid = Vec::with_capacity(data.len());
+        let mut problems = Vec::new();
+        for (index, line) in data.split(|byte| *byte == b'\n').enumerate() {
+            match serde_json::from_slice::<Line<Record>>(line) {
+                Ok(_) => {
+                    valid.extend_from_slice(line);
+                    valid.push(b'\n');
+                }
+                Err(_) if line.is_empty() => {}
+                Err(error) => {
+                    problems.push(format!(
+                        "Line {} is not valid: {error}. Removed.",
+                        index + 1
+                    ));
+                }
+            }
+        }
+        let loaded = Self::load(&valid).expect("each line is valid");
+        (loaded.transcript, problems)
+    }
+
     fn load_record(&mut self, record: Record) {
         self.last_id = self.last_id.max(record.id.0);
         match self.records.binary_search_by_key(&record.id, |old| old.id) {
@@ -281,18 +325,16 @@ impl Transcript {
         data
     }
 
-    /// The lines for all changes since the last call. Append them to the file.
-    pub fn take_unsaved(&mut self) -> Vec<u8> {
-        let mut data = Vec::new();
-        if std::mem::take(&mut self.unsaved_clear) {
-            write_line(&mut data, &Line::<Record>::Clear(ClearLine { clear: true }));
+    /// The changes since the last call. It is cheap: the records are not copied.
+    pub fn take_unsaved(&mut self) -> UnsavedRecords {
+        let ids = std::mem::take(&mut self.unsaved);
+        UnsavedRecords {
+            clear: std::mem::take(&mut self.unsaved_clear),
+            records: ids
+                .into_iter()
+                .filter_map(|id| Some(self.records[self.index(id)?].clone()))
+                .collect(),
         }
-        for id in std::mem::take(&mut self.unsaved) {
-            if let Some(record) = self.get(id) {
-                write_record(&mut data, record);
-            }
-        }
-        data
     }
 
     pub fn has_unsaved(&self) -> bool {
@@ -385,21 +427,13 @@ impl Transcript {
         self.revision += 1;
     }
 
-    /// The turn or the process ended: no tool call can complete now.
-    pub fn end_running(&mut self) {
-        let running = |record: &Arc<Record>| matches!(&record.body, RecordBody::Tool(call) if call.state == ToolState::Running);
-        let ids: Vec<_> = self
-            .records
-            .iter()
-            .filter(|r| running(r))
-            .map(|r| r.id)
-            .collect();
-        for id in ids {
-            self.update(id, |body| {
-                if let RecordBody::Tool(call) = body {
-                    call.state.end();
-                }
-            });
+    /// The turn or the process ended: this call cannot complete now. A call with a result does not change.
+    pub fn end(&mut self, id: RecordId) {
+        let Some(index) = self.index(id) else {
+            return;
+        };
+        if end_record(Arc::make_mut(&mut self.records[index])) {
+            self.changed(id);
         }
     }
 
@@ -465,6 +499,23 @@ mod tests {
     }
 
     #[test]
+    fn a_repair_keeps_the_valid_lines() {
+        let mut transcript = Transcript::default();
+        for text in ["one", "two"] {
+            transcript.push(None, RecordBody::User { text: text.into() });
+        }
+        let data = transcript.to_jsonl();
+        let text = String::from_utf8(data)
+            .unwrap()
+            .replacen('\n', "\n{bad\n", 1);
+        assert!(Transcript::load(text.as_bytes()).is_err());
+        let (repaired, problems) = Transcript::repair(text.as_bytes());
+        assert_eq!(repaired.records(), transcript.records());
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].starts_with("Line 2 is not valid: "));
+    }
+
+    #[test]
     fn a_later_line_replaces_the_record() {
         let mut transcript = Transcript::default();
         transcript.push(Some(5), user("Hello"));
@@ -472,7 +523,7 @@ mod tests {
             None,
             RecordBody::Tool(ToolCall::new("bash", ToolState::Running)),
         );
-        let mut file = transcript.take_unsaved();
+        let mut file = transcript.take_unsaved().to_jsonl();
         assert!(!transcript.has_unsaved());
         transcript.append_reply(None, "a");
         transcript.append_reply(None, "b");
@@ -485,7 +536,7 @@ mod tests {
                 }));
             }
         });
-        file.extend(transcript.take_unsaved());
+        file.extend(transcript.take_unsaved().to_jsonl());
         assert_eq!(file.iter().filter(|byte| **byte == b'\n').count(), 4);
         let loaded = load(&file);
         assert_eq!(loaded.transcript.records(), transcript.records());
@@ -502,10 +553,10 @@ mod tests {
     fn a_clear_line_removes_the_records_before_it() {
         let mut transcript = Transcript::default();
         transcript.push(None, user("old"));
-        let mut file = transcript.take_unsaved();
+        let mut file = transcript.take_unsaved().to_jsonl();
         transcript.clear();
         let id = transcript.push(None, user("new"));
-        file.extend(transcript.take_unsaved());
+        file.extend(transcript.take_unsaved().to_jsonl());
         let mut loaded = load(&file).transcript;
         assert_eq!(loaded.records().len(), 1);
         assert_eq!(loaded.get(id).unwrap().body, user("new"));
@@ -516,7 +567,7 @@ mod tests {
     fn a_cut_last_line_gives_a_warning() {
         let mut transcript = Transcript::default();
         transcript.push(None, user("one"));
-        let mut file = transcript.take_unsaved();
+        let mut file = transcript.take_unsaved().to_jsonl();
         let whole = file.clone();
         file.extend_from_slice(b"{\"id\":2,\"type\":\"us");
         let loaded = load(&file);
@@ -559,7 +610,7 @@ mod tests {
                 }
             ));
         }
-        transcript.end_running();
+        transcript.end(transcript.records()[0].id);
         assert!(
             matches!(&transcript.records()[0].body, RecordBody::Tool(call) if call.state == ToolState::Unfinished)
         );
@@ -574,7 +625,7 @@ mod tests {
                 text: "later".into(),
             },
         );
-        assert!(transcript.take_unsaved().is_empty());
+        assert!(transcript.take_unsaved().to_jsonl().is_empty());
         assert!(transcript.to_jsonl().is_empty());
         assert!(transcript.remove(id).is_some());
         assert!(transcript.records().is_empty());
@@ -606,7 +657,7 @@ mod tests {
         let mut file = Vec::new();
         for _ in 0..5 {
             transcript.append_reply(None, "x");
-            file.extend(transcript.take_unsaved());
+            file.extend(transcript.take_unsaved().to_jsonl());
         }
         assert!(load(&file).rewrite);
         assert!(!load(&transcript.to_jsonl()).rewrite);

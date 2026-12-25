@@ -204,6 +204,16 @@ pub struct MachineApproval {
     pub changed: bool,
 }
 
+/// The value of a secret variable. Its debug text does not show it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretValue(pub String);
+
+impl fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretValue")
+    }
+}
+
 /// A secret variable of an external machine. The value never leaves the state folder and the process of the machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SecretVariable {

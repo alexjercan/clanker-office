@@ -8,7 +8,7 @@ use common::{Fakes, LIMIT, assert_ended, until};
 use office_core::api::DictationEvent;
 use office_core::settings::VoiceSettings;
 use office_harnesses::voice::{
-    CHUNK_BYTES, Dictation, DictationError, MicrophoneError, check, check_microphone,
+    CHUNK_BYTES, Dictation, DictationError, MicrophoneError, TEXT_LIMIT, check, check_microphone,
     recorder_unavailable,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -335,6 +335,25 @@ async fn the_service_check_sends_silence() {
     assert_eq!(
         message,
         "Transcription request failed: Connection refused (os error 111)"
+    );
+}
+
+#[tokio::test]
+async fn a_reply_text_has_at_most_4096_bytes() {
+    assert_eq!(TEXT_LIMIT, 4096);
+    let reply = |length| {
+        let body = format!(r#"{{"text":"{}"}}"#, "x".repeat(length));
+        Reply::Send(200, body.leak())
+    };
+    let server = Server::start(vec![reply(4096), reply(4097)]).await;
+    let environment = fakes(&[]).environment;
+    assert_eq!(check(server.settings(), &environment).await, Ok(()));
+    assert_eq!(
+        check(server.settings(), &environment)
+            .await
+            .unwrap_err()
+            .to_string(),
+        "Invalid transcription response."
     );
 }
 

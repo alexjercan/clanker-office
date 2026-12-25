@@ -635,13 +635,13 @@ impl Protocol {
         Ok(self.take())
     }
 
-    /// Read one line without its newline.
-    pub fn line(&mut self, line: &[u8]) -> Vec<Action> {
+    /// Read one line of the tool. `None` is a line that is not valid JSON.
+    pub fn frame(&mut self, frame: Option<&Value>) -> Vec<Action> {
         if self.core.phase == Phase::Failed {
             return Vec::new();
         }
-        match serde_json::from_slice::<Value>(line) {
-            Ok(frame) if frame.is_object() => self.backend.frame(&mut self.core, &frame),
+        match frame {
+            Some(frame) if frame.is_object() => self.backend.frame(&mut self.core, frame),
             _ => self.core.fail("Backend returned invalid JSON object"),
         }
         self.take()

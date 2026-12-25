@@ -43,7 +43,7 @@ const WAV_HEADER_BYTES: u32 = 44;
 const MICROPHONE_TIME: Duration = Duration::from_secs(3);
 const REQUEST_TIME: Duration = Duration::from_secs(15);
 /// More text for three seconds of speech is not a valid answer.
-const TEXT_LIMIT: usize = 4096;
+pub const TEXT_LIMIT: usize = 4096;
 /// JSON can need six bytes for one byte of text.
 const BODY_LIMIT: usize = TEXT_LIMIT * 6 + 256;
 
@@ -212,7 +212,7 @@ async fn transcribe(
         .get("text")
         .and_then(Value::as_str)
         .ok_or(ServiceError::Response)?;
-    if text.len() >= TEXT_LIMIT || text.contains('\0') {
+    if text.len() > TEXT_LIMIT || text.contains('\0') {
         return Err(ServiceError::Response);
     }
     Ok(text.to_owned())

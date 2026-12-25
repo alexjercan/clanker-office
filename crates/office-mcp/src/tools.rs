@@ -18,9 +18,14 @@ pub const SEND_MESSAGE: &str = "send_message";
 pub const EDIT_AGENT: &str = "edit_agent";
 pub const ASK_USER: &str = "ask_user";
 
-const AGENT: &str = "agent_id";
-const MESSAGE: &str = "message";
-const REPLY_TO: &str = "reply_to";
+/// The arguments of `SEND_MESSAGE`. The harnesses also report them.
+pub mod key {
+    pub const AGENT: &str = "agent_id";
+    pub const MESSAGE: &str = "message";
+    pub const REPLY_TO: &str = "reply_to";
+}
+use key::{AGENT, MESSAGE, REPLY_TO};
+
 const NAME: &str = "name";
 const HARNESS: &str = "harness";
 const PROVIDER: &str = "provider";

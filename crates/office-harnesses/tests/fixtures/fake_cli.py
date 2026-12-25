@@ -24,6 +24,8 @@ NAME = Path(sys.argv[0]).name
 STATE = Path(os.environ["FAKE_STATE"])
 ARGS = sys.argv[1:]
 MODE = os.environ.get("FAKE_MODE", "")
+if (STATE / f"{NAME}.mode").exists():
+    MODE = (STATE / f"{NAME}.mode").read_text()  # A test can change it between two starts.
 UPDATED = "Echo: "
 
 
@@ -83,6 +85,12 @@ def secret():
 
 
 TOKEN = ""
+CODEX_ACCOUNT = globals().get("CODEX_ACCOUNT", {})  # The tests of the engine put it in front.
+
+
+def connected(url):
+    """The test calls the MCP server in the place of the tool."""
+    record("mcp", {"url": url, "token": secret()})
 
 
 def halves(text):
@@ -110,6 +118,7 @@ def claude():
     else:
         config = json.loads(option("--mcp-config"))
         TOKEN = config["mcpServers"]["clanker"]["headers"]["Authorization"]
+        connected(config["mcpServers"]["clanker"]["url"])
         session = Session(option("--session-id") or option("--resume"))
         if option("--resume"):
             if not session.exists():
@@ -198,6 +207,7 @@ def pi():
             session.load()
         elif option("--session"):
             session_id = str(uuid.uuid4())  # Pi opens a new session in this case.
+        connected(os.environ["CLANKER_MCP_URL"])
     used = 1000
     waiting = False
     queue = []
@@ -342,6 +352,8 @@ def codex():
         if method in ("thread/start", "thread/resume", "thread/fork"):
             server = params["config"].get("mcp_servers.clanker")
             TOKEN = server["http_headers"]["Authorization"] if server else ""
+            if server:
+                connected(server["url"])
             session = Session(str(uuid.uuid4()), keep=not params.get("ephemeral"))
             if method == "thread/resume":
                 session = Session(params["threadId"])
@@ -365,6 +377,8 @@ def codex():
             turn += 1
             if method == "turn/start":
                 reply = {"turn": {"id": str(turn)}}
+        elif method in CODEX_ACCOUNT:
+            reply = CODEX_ACCOUNT[method]()
         send({"id": frame["id"], "result": reply})
         if method == "thread/compact/start":
             notify("turn/started", turn={"id": str(turn)})
@@ -446,6 +460,7 @@ def acp():
                 continue
             for server in params["mcpServers"]:
                 TOKEN = server["headers"][0]["value"]
+                connected(server["url"])
             result = config()
             if method in ("session/new", "session/fork"):
                 session = Session(str(uuid.uuid4()), keep=method == "session/new")

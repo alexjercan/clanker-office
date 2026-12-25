@@ -307,6 +307,12 @@ impl StateFolder {
             .map_err(StateError::io(&path))
     }
 
+    /// Create an empty private file for output that comes in parts. An older file goes away.
+    pub fn create_file(&self, name: &str) -> Result<File> {
+        self.remove(name)?;
+        self.open_file(name, OpenOptions::new().append(true).create(true))
+    }
+
     /// Remove a file. A missing file is not an error.
     pub fn remove(&self, name: &str) -> Result<()> {
         let path = self.file(name);

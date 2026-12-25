@@ -59,7 +59,7 @@ impl Replay {
     fn lines(&mut self, frames: impl IntoIterator<Item = Value>) -> Vec<Action> {
         let mut joined: Vec<Action> = Vec::new();
         for frame in frames {
-            for action in self.protocol.line(frame.to_string().as_bytes()) {
+            for action in self.protocol.frame(Some(&frame)) {
                 match (joined.last_mut(), action) {
                     (
                         Some(Action::Text { text, .. }),
@@ -133,12 +133,16 @@ fn only_json_objects_are_frames() {
         for harness in Harness::ALL {
             let mut replay = Replay::start(harness);
             assert_eq!(
-                replay.protocol.line(line.as_bytes()),
+                replay
+                    .protocol
+                    .frame(serde_json::from_str(line).ok().as_ref()),
                 failed("Backend returned invalid JSON object"),
                 "{line}"
             );
             assert_eq!(
-                replay.protocol.line(line.as_bytes()),
+                replay
+                    .protocol
+                    .frame(serde_json::from_str(line).ok().as_ref()),
                 [],
                 "a failed session is quiet"
             );

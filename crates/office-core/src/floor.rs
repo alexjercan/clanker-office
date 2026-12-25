@@ -39,6 +39,11 @@ pub fn unsent_file(agent: AgentId) -> String {
     format!("agent-{agent}.unsent")
 }
 
+/// The complete output of a background job.
+pub fn job_log_file(agent: AgentId, job: JobId) -> String {
+    format!("job-{agent}-{job}.log")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InitialPrompt {
@@ -95,6 +100,8 @@ pub struct PresentedFile {
 pub struct QueuedMessage {
     pub id: MessageId,
     pub sender: AgentId,
+    /// The sender can leave before the delivery.
+    pub sender_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<MessageId>,
     pub text: String,
@@ -263,9 +270,6 @@ impl FloorFile {
                 return Err(error("parent", "there is no agent with this ID"));
             }
             for message in &agent.messages {
-                if find(message.sender).is_none() {
-                    return Err(error("messages", "the sender of a message does not exist"));
-                }
                 if Some(message.id) > self.last_message {
                     return Err(error(
                         "messages",
@@ -303,10 +307,10 @@ impl FloorFile {
             }
         }
         let todos = TodoTree::load(self.todos.clone())?;
-        for task in &self.todos.tasks {
+        for (index, task) in self.todos.tasks.iter().enumerate() {
             if task.assigned_to.is_some_and(|agent| find(agent).is_none()) {
                 return Err(format!(
-                    "todos.tasks (to-do #{}): assigned_to is not an agent",
+                    "todos.tasks[{index}] (to-do #{}): assigned_to is not an agent",
                     task.id
                 ));
             }
@@ -399,6 +403,7 @@ pub(crate) mod tests {
         second.messages.push(QueuedMessage {
             id: MessageId::FIRST,
             sender: AgentId::FIRST,
+            sender_name: "Ada".into(),
             reply_to: None,
             text: "Hi".into(),
             record: None,
@@ -485,7 +490,7 @@ pub(crate) mod tests {
         });
         assert_eq!(
             file.check().unwrap_err(),
-            "todos.tasks (to-do #1): assigned_to is not an agent"
+            "todos.tasks[0] (to-do #1): assigned_to is not an agent"
         );
     }
 

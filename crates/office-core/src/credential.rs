@@ -43,11 +43,26 @@ impl Credential {
     }
 
     /// The length of the end of the text that can be the start of the token. Streamed text can split a token.
-    pub fn open_end(&self, text: &str) -> usize {
+    pub fn open_end(&self, text: impl AsRef<[u8]>) -> usize {
+        let text = text.as_ref();
         (1..self.0.len().min(text.len() + 1))
             .rev()
-            .find(|length| text.as_bytes().ends_with(&self.0.as_bytes()[..*length]))
+            .find(|length| text.ends_with(&self.0.as_bytes()[..*length]))
             .unwrap_or(0)
+    }
+
+    /// Replace each byte of the token with `*`. The data can have invalid UTF-8.
+    pub fn redact_bytes(&self, data: &mut [u8]) {
+        let secret = self.0.as_bytes();
+        let mut start = 0;
+        while let Some(found) = data[start..]
+            .windows(secret.len())
+            .position(|part| part == secret)
+        {
+            let end = start + found + secret.len();
+            data[start + found..end].fill(HIDDEN as u8);
+            start = end;
+        }
     }
 
     /// Replace each character of the token with `*`.
@@ -103,6 +118,15 @@ mod tests {
         assert!(!one.accepts(&one.0));
         assert!(!one.accepts(&one.authorization()[..70]));
         assert!(!one.accepts(BEARER));
+    }
+
+    #[test]
+    fn a_token_between_other_bytes_is_hidden() {
+        let secret = Credential("abc".to_owned());
+        let mut data = b"\xffabcabc ab".to_vec();
+        secret.redact_bytes(&mut data);
+        assert_eq!(data, b"\xff****** ab");
+        assert_eq!(secret.open_end(&data), 2);
     }
 
     #[test]

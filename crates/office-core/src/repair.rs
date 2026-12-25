@@ -1,0 +1,311 @@
+//! The repair of a damaged `floor.json`. It keeps all that is valid, and it reports each change.
+
+use serde_json::{Map, Value, json};
+
+use crate::agent::Desk;
+use crate::floor::{FloorFile, VERSION};
+use crate::ids::AgentId;
+use crate::json;
+use crate::todo::{TodoFile, TodoTree};
+
+const AGENTS: &str = "agents";
+const TODOS: &str = "todos";
+const VERSION_FIELD: &str = "version";
+const ID: &str = "id";
+const PARENT: &str = "parent";
+const LAST_AGENT: &str = "last_agent";
+const LAST_MESSAGE: &str = "last_message";
+const LAST_ID: &str = "last_id";
+/// The fields of a to-do that can go away without the to-do.
+const TODO_LINKS: [&str; 2] = ["parent_id", "assigned_to"];
+
+#[derive(Debug)]
+pub struct Repaired {
+    pub file: FloorFile,
+    pub todos: TodoTree,
+    /// One line for each change, for the user.
+    pub changes: Vec<String>,
+}
+
+/// One part of a path such as `agents[2].desk`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Step {
+    Field(String),
+    Index(usize),
+}
+
+/// Split an error into the steps of its path and its problem.
+fn split(error: &str) -> (Vec<Step>, &str) {
+    let part_of_path = |c: char| c.is_ascii_alphanumeric() || "_.[]".contains(c);
+    let end = error.find(|c| !part_of_path(c)).unwrap_or(error.len());
+    let mut steps = Vec::new();
+    for part in error[..end].split('.') {
+        let mut names = part.split('[');
+        if let Some(name) = names.next().filter(|name| !name.is_empty()) {
+            steps.push(Step::Field(name.to_owned()));
+        }
+        let numbers = names.filter_map(|number| number.trim_end_matches(']').parse().ok());
+        steps.extend(numbers.map(Step::Index));
+    }
+    let problem = error.split_once(": ").map_or(error, |(_, problem)| problem);
+    (steps, problem)
+}
+
+fn find<'a>(value: &'a mut Value, steps: &[Step]) -> Option<&'a mut Value> {
+    steps.iter().try_fold(value, |value, step| match step {
+        Step::Field(name) => value.get_mut(name),
+        Step::Index(index) => value.get_mut(index),
+    })
+}
+
+/// A value that is always valid for this field of an agent.
+fn default_field(state: &Value, agent: usize, field: &str) -> Option<Value> {
+    let agents = state.get(AGENTS)?.as_array()?;
+    match field {
+        "name" => {
+            let id = agents.get(agent)?.get(ID)?.as_u64()?;
+            Some(json!(format!("Agent {id}")))
+        }
+        "desk" => {
+            let taken: Vec<_> = agents
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != agent)
+                .filter_map(|(_, agent)| agent.get("desk")?.as_u64())
+                .collect();
+            Desk::all()
+                .map(|desk| u64::from(desk.get()))
+                .find(|desk| !taken.contains(desk))
+                .map(Value::from)
+        }
+        "avatar" => Some(json!(1)),
+        "compact_threshold" => Some(json!(0)),
+        "collapsed" | "auto_claim_todos" => Some(json!(false)),
+        _ => None,
+    }
+}
+
+/// Raise a counter of IDs to the greatest ID that is in use.
+fn raise(object: &mut Map<String, Value>, field: &str, ids: impl Iterator<Item = u64>) {
+    let greatest = ids.filter(|id| *id <= u32::MAX.into()).max();
+    let known = object.get(field).and_then(Value::as_u64);
+    if greatest > known {
+        object.insert(field.to_owned(), json!(greatest));
+    }
+}
+
+fn raise_counters(state: &mut Map<String, Value>) {
+    let ids = |list: Option<&Value>| -> Vec<u64> {
+        let items = list.and_then(Value::as_array).into_iter().flatten();
+        items.filter_map(|item| item.get(ID)?.as_u64()).collect()
+    };
+    let agents = ids(state.get(AGENTS));
+    raise(state, LAST_AGENT, agents.into_iter());
+    let all = state.get(AGENTS).and_then(Value::as_array);
+    let messages: Vec<u64> = all
+        .into_iter()
+        .flatten()
+        .flat_map(|agent| ids(agent.get("messages")))
+        .collect();
+    raise(state, LAST_MESSAGE, messages.into_iter());
+    if let Some(todos) = state.get_mut(TODOS).and_then(Value::as_object_mut) {
+        let tasks = ids(todos.get("tasks"));
+        raise(todos, LAST_ID, tasks.into_iter());
+    }
+}
+
+/// Change the value at the path so that the error goes away. The result tells what happened.
+fn mend(state: &mut Value, error: &str) -> String {
+    let (mut steps, problem) = split(error);
+    if steps == [Step::Field(AGENTS.to_owned())]
+        && let Some(agents) = state.get_mut(AGENTS).and_then(Value::as_array_mut)
+    {
+        // The only problem of the complete list is a circle.
+        for agent in agents.iter_mut().filter_map(Value::as_object_mut) {
+            agent.remove(PARENT);
+        }
+        return "Nobody has a lead now.".to_owned();
+    }
+    if let [Step::Field(list), .., Step::Index(_)] = steps.as_slice()
+        && list == TODOS
+        && let Some(link) = TODO_LINKS.iter().find(|link| problem.starts_with(**link))
+    {
+        steps.push(Step::Field((*link).to_owned()));
+    }
+    if let [Step::Field(list), Step::Index(agent), Step::Field(field)] = steps.as_slice()
+        && list == AGENTS
+        && let Some(value) = default_field(state, *agent, field)
+        && let Some(old) = find(state, &steps)
+        && *old != value
+    {
+        *old = value.clone();
+        return format!("The new value is {value}.");
+    }
+    while let Some(last) = steps.pop() {
+        match (find(state, &steps), last) {
+            (Some(Value::Object(fields)), Step::Field(name)) => {
+                if fields.remove(&name).is_some() {
+                    return format!("Removed \"{name}\".");
+                }
+            }
+            (Some(Value::Array(items)), Step::Index(index)) if index < items.len() => {
+                let item = items.remove(index);
+                return match item.get("name").or(item.get("title")) {
+                    Some(Value::String(name)) => format!("Removed \"{name}\"."),
+                    _ => "Removed this entry.".to_owned(),
+                };
+            }
+            _ => {}
+        }
+    }
+    *state = json!({});
+    "Nothing in the file is usable, so the floor is empty.".to_owned()
+}
+
+/// Repair the file in memory. `last_agent` is the greatest agent ID with a transcript on the disk:
+/// a new agent must not get such an ID.
+pub fn repair(data: &[u8], last_agent: Option<AgentId>) -> Repaired {
+    let mut changes = Vec::new();
+    let mut state = json::parse::<Value>(data).unwrap_or_else(|error| {
+        changes.push(format!(
+            "The file is not valid JSON, so the floor is empty: {error}"
+        ));
+        json!({})
+    });
+    if !state.is_object() {
+        changes.push("The file has no JSON object, so the floor is empty.".to_owned());
+        state = json!({});
+    }
+    loop {
+        if let Some(fields) = state.as_object_mut() {
+            let mut default = |name: &str, value| {
+                fields.entry(name).or_insert(value);
+            };
+            default(VERSION_FIELD, json!(VERSION));
+            default(AGENTS, json!([]));
+            default(TODOS, json!(TodoFile::default()));
+            raise(
+                fields,
+                LAST_AGENT,
+                last_agent.map(|id| id.get().into()).into_iter(),
+            );
+            raise_counters(fields);
+        }
+        match FloorFile::parse(state.to_string().as_bytes()) {
+            Ok((file, todos)) => {
+                return Repaired {
+                    file,
+                    todos,
+                    changes,
+                };
+            }
+            // Each step removes or replaces something, so this loop ends.
+            Err(error) => {
+                let change = mend(&mut state, &error);
+                // The position is not one of the original file.
+                let error = error.split(" at line ").next().unwrap_or_default();
+                changes.push(format!("{error}. {change}"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::floor::tests::agent;
+    use crate::ids::TodoId;
+    use crate::todo::{TodoRecord, TodoStatus};
+
+    fn file() -> FloorFile {
+        let mut second = agent(2);
+        second.parent = AgentId::new(1);
+        let task = |id| TodoRecord {
+            id: TodoId::new(id).unwrap(),
+            title: format!("Task {id}"),
+            status: TodoStatus::Pending,
+            parent_id: (id > 1).then_some(TodoId::FIRST),
+            assigned_to: AgentId::new(id),
+            description: String::new(),
+            created_by: None,
+            collapsed: false,
+        };
+        FloorFile {
+            selected: AgentId::new(2),
+            last_agent: AgentId::new(2),
+            agents: vec![agent(1), second],
+            todos: TodoFile {
+                last_id: TodoId::new(2),
+                collapsed: false,
+                tasks: vec![task(1), task(2)],
+            },
+            ..FloorFile::default()
+        }
+    }
+
+    fn repaired(change: impl FnOnce(&mut Value)) -> Repaired {
+        let mut state = serde_json::to_value(file()).unwrap();
+        change(&mut state);
+        repair(state.to_string().as_bytes(), None)
+    }
+
+    #[test]
+    fn a_valid_file_stays_the_same() {
+        let same = repaired(|_| {});
+        assert_eq!((same.file, same.changes), (file(), vec![]));
+    }
+
+    #[test]
+    fn small_damage_keeps_the_agents() {
+        let cases: [(&str, Value, &str); 7] = [
+            (
+                "/agents/1/desk",
+                json!(9),
+                "agents[1].desk: 9 is not from 1 to 8. The new value is 2.",
+            ),
+            ("/agents/1/desk", json!(1), "The new value is 2."),
+            ("/agents/1/name", json!(""), "The new value is \"Agent 2\"."),
+            ("/agents/1/parent", json!(7), "Removed \"parent\"."),
+            ("/agents/0/parent", json!(2), "Nobody has a lead now."),
+            ("/selected", json!(5), "Removed \"selected\"."),
+            (
+                "/todos/tasks/1/assigned_to",
+                json!(8),
+                "Removed \"assigned_to\".",
+            ),
+        ];
+        for (path, value, change) in cases {
+            let result = repaired(|state| {
+                state["agents"][0]["parent"] = json!(null);
+                *state.pointer_mut(path).unwrap() = value;
+            });
+            assert_eq!(result.file.agents.len(), 2, "{path}");
+            assert_eq!(result.todos.len(), 2, "{path}");
+            assert_eq!(result.changes.len(), 1, "{path}: {:?}", result.changes);
+            assert!(result.changes[0].ends_with(change), "{:?}", result.changes);
+        }
+    }
+
+    #[test]
+    fn each_lost_part_is_reported() {
+        let result = repaired(|state| state["agents"][0]["config"] = json!("x"));
+        assert_eq!(result.file.agents.len(), 1);
+        assert_eq!(result.file.agents[0].parent, None);
+        assert_eq!(result.file.last_agent, AgentId::new(2));
+        assert_eq!(result.changes.len(), 4, "{:?}", result.changes);
+        assert!(result.changes[1].ends_with("Removed \"Agent 1\"."));
+        let result = repaired(|state| state["todos"]["tasks"][0]["title"] = json!(""));
+        assert_eq!(result.todos.len(), 1);
+        assert_eq!(result.changes.len(), 2, "{:?}", result.changes);
+    }
+
+    #[test]
+    fn a_file_without_json_gives_an_empty_floor() {
+        for data in ["", "{\"version\":1,", "[]", "{}"] {
+            let result = repair(data.as_bytes(), AgentId::new(3));
+            assert!(result.file.agents.is_empty());
+            assert_eq!(result.file.last_agent, AgentId::new(3));
+            assert_eq!(result.changes.is_empty(), data == "{}", "{data}");
+        }
+    }
+}
