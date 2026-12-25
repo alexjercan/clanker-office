@@ -1,0 +1,696 @@
+//! The MCP server over real connections, with a fake floor and an external machine.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use office_core::agent::AgentState;
+use office_core::content::Skill;
+use office_core::event::Activity;
+use office_core::harness::{Harness, Thinking};
+use office_core::host::{AgentEdit, AgentEntry, FloorHost, PresentKind};
+use office_core::ids::{AgentId, FloorId, JobId, MachineId, MessageId, QuestionId, TodoId};
+use office_core::job::{JobOutput, JobState, JobView};
+use office_core::machine::MachineStatus;
+use office_core::question::QuestionItem;
+use office_core::state::Folders;
+use office_core::todo::{TodoChange, TodoTree};
+use office_harnesses::environment::Environment;
+use office_machines::{MachineOptions, Machines};
+use office_mcp::Server;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::runtime::Handle;
+use tokio::task::JoinHandle;
+
+const LIMIT: Duration = Duration::from_secs(10);
+const TOKEN: &str = "Bearer agent-one";
+
+/// A floor that remembers its calls.
+#[derive(Default)]
+struct FakeFloor {
+    waiting: Mutex<bool>,
+    revoked: Mutex<bool>,
+    todos: Mutex<TodoTree>,
+    calls: Mutex<Vec<String>>,
+    activities: Mutex<Vec<Activity>>,
+    output: Mutex<String>,
+}
+
+fn agent(id: u32) -> AgentId {
+    AgentId::new(id).unwrap()
+}
+
+impl FakeFloor {
+    fn record(&self, call: String) {
+        self.calls.lock().unwrap().push(call);
+    }
+
+    fn job(id: JobId) -> JobView {
+        JobView {
+            id,
+            state: JobState::Running,
+            argv: vec!["make".into(), "all tests".into()],
+            error: None,
+            exit_code: None,
+            started_at: Some(1),
+            ended_at: None,
+            duration_ms: Some(5),
+            output_revision: 1,
+        }
+    }
+}
+
+impl FloorHost for FakeFloor {
+    fn floor(&self) -> FloorId {
+        FloorId::FIRST
+    }
+    fn authenticate(&self, authorization: &str) -> Option<AgentId> {
+        (authorization == TOKEN && !*self.revoked.lock().unwrap()).then(|| agent(1))
+    }
+    fn tools_listed(&self, agent: AgentId, version: u64) {
+        self.record(format!("listed {agent} {version}"));
+    }
+    fn agents(&self) -> Vec<AgentEntry> {
+        vec![AgentEntry {
+            agent_id: agent(1),
+            parent_id: None,
+            name: "Ada".into(),
+            harness: Harness::Pi,
+            provider: Some("openai".into()),
+            model_id: "gpt".into(),
+            thinking: Thinking::High,
+            state: AgentState::Active,
+            away_reason: None,
+            away_until: None,
+        }]
+    }
+    fn is_waiting(&self, _: AgentId) -> bool {
+        *self.waiting.lock().unwrap()
+    }
+    fn skills(&self, _: AgentId) -> Result<Vec<Skill>, String> {
+        Ok(vec![Skill {
+            id: "review".parse().unwrap(),
+            description: "Review code".into(),
+            text: "Read it.".into(),
+        }])
+    }
+    fn send_message(
+        &self,
+        _: AgentId,
+        recipient: AgentId,
+        text: String,
+        reply_to: Option<MessageId>,
+    ) -> Result<MessageId, String> {
+        if recipient != agent(2) {
+            return Err("Unknown agent".into());
+        }
+        self.record(format!("send {text} {reply_to:?}"));
+        Ok(MessageId::new(7).unwrap())
+    }
+    fn edit_agent(&self, _: AgentId, target: AgentId, edit: AgentEdit) -> Result<(), String> {
+        self.record(format!("edit {target} {:?} {:?}", edit.name, edit.harness));
+        Ok(())
+    }
+    fn present_files(
+        &self,
+        _: AgentId,
+        kind: PresentKind,
+        paths: Vec<PathBuf>,
+    ) -> Result<(), String> {
+        self.record(format!("present {kind:?} {paths:?}"));
+        Ok(())
+    }
+    fn ask_user(&self, _: AgentId, items: Vec<QuestionItem>) -> Result<QuestionId, String> {
+        self.record(format!("ask {}", items.len()));
+        Ok(QuestionId::FIRST)
+    }
+    fn todos(&self) -> Arc<TodoTree> {
+        Arc::new(self.todos.lock().unwrap().clone())
+    }
+    fn change_todos(
+        &self,
+        _: AgentId,
+        change: TodoChange,
+    ) -> Result<(Arc<TodoTree>, Option<TodoId>), String> {
+        let mut todos = self.todos.lock().unwrap();
+        let id = todos.apply(change).map_err(|error| error.to_string())?;
+        Ok((Arc::new(todos.clone()), id))
+    }
+    fn start_job(&self, _: AgentId, argv: Vec<String>, timeout: u32) -> Result<JobView, String> {
+        self.record(format!("job {argv:?} {timeout}"));
+        Ok(Self::job(JobId::FIRST))
+    }
+    fn jobs(&self, _: AgentId) -> Vec<JobView> {
+        vec![Self::job(JobId::FIRST)]
+    }
+    fn job_output(&self, _: AgentId, job: JobId) -> Result<(JobView, JobOutput), String> {
+        let output = JobOutput {
+            text: self.output.lock().unwrap().clone(),
+            truncated: false,
+            revision: 1,
+        };
+        Ok((Self::job(job), output))
+    }
+    fn stop_job(&self, _: AgentId, job: JobId) -> Result<JobView, String> {
+        Ok(Self::job(job))
+    }
+    fn remove_job(&self, _: AgentId, _: JobId) -> Result<(), String> {
+        Err("Stop the background job first.".into())
+    }
+    fn activity(&self, _: AgentId, activity: Activity) {
+        self.activities.lock().unwrap().push(activity);
+    }
+}
+
+struct Office {
+    folder: TempDir,
+    floor: Arc<FakeFloor>,
+    machines: Arc<Machines>,
+    url: String,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Office {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn within<T>(future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(LIMIT, future).await.expect("too slow")
+}
+
+impl Office {
+    async fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        for name in ["project/.office", "fake"] {
+            fs::create_dir_all(folder.path().join(name)).unwrap();
+        }
+        let mut environment = Environment::default();
+        environment.set("PATH", std::env::var_os("PATH").unwrap());
+        environment.set("FAKE_STATE", folder.path().join("fake"));
+        let machines = Arc::new(Machines::new(MachineOptions {
+            project: folder.path().join("project"),
+            folders: Folders::new(folder.path().join("state"), folder.path().join("config")),
+            environment,
+            runtime: Handle::current(),
+            notify: Arc::new(|_| {}),
+        }));
+        let floor = Arc::new(FakeFloor::default());
+        let server = Server::bind().await.unwrap();
+        let url = server.url();
+        let host: Arc<dyn FloorHost> = Arc::<FakeFloor>::clone(&floor);
+        let task = tokio::spawn(server.serve(host, Arc::clone(&machines)));
+        Self {
+            folder,
+            floor,
+            machines,
+            url,
+            task,
+        }
+    }
+
+    fn address(&self) -> &str {
+        self.url
+            .strip_prefix("http://")
+            .unwrap()
+            .strip_suffix("/mcp")
+            .unwrap()
+    }
+
+    async fn connect(&self, text: &[u8]) -> TcpStream {
+        let mut stream = TcpStream::connect(self.address()).await.unwrap();
+        stream.write_all(text).await.unwrap();
+        stream
+    }
+
+    /// The complete answer to one request.
+    async fn raw(&self, text: &[u8]) -> String {
+        let mut stream = self.connect(text).await;
+        let mut answer = Vec::new();
+        within(stream.read_to_end(&mut answer)).await.unwrap();
+        String::from_utf8(answer).unwrap()
+    }
+
+    async fn post(&self, body: &str) -> String {
+        let head = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {}\r\nAuthorization: {TOKEN}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            self.address(),
+            body.len()
+        );
+        self.raw(format!("{head}{body}").as_bytes()).await
+    }
+
+    async fn json(&self, body: &str) -> Value {
+        let answer = self.post(body).await;
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{answer}");
+        serde_json::from_str(body).unwrap()
+    }
+
+    async fn rpc(&self, method: &str, params: Value) -> Value {
+        let message = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        self.json(&message.to_string()).await
+    }
+
+    async fn call(&self, tool: &str, arguments: Value) -> Value {
+        let params = json!({"name": tool, "arguments": arguments});
+        let answer = self.rpc("tools/call", params).await;
+        assert!(answer["error"].is_null(), "{answer}");
+        answer["result"].clone()
+    }
+
+    async fn data(&self, tool: &str, arguments: Value) -> Value {
+        let result = self.call(tool, arguments).await;
+        assert!(result["isError"].is_null(), "{result}");
+        let data = result["structuredContent"].clone();
+        assert_eq!(result["content"][0]["text"], data.to_string());
+        data
+    }
+
+    async fn error(&self, tool: &str, arguments: Value) -> String {
+        let result = self.call(tool, arguments).await;
+        assert_eq!(result["isError"], true, "{result}");
+        result["content"][0]["text"].as_str().unwrap().to_owned()
+    }
+
+    async fn open_machine(&self) {
+        let project = self.folder.path().join("project");
+        fs::write(
+            project.join("machine.py"),
+            include_str!("../../office-machines/tests/fixtures/machine.py"),
+        )
+        .unwrap();
+        let machine = json!({"id": "tests", "command": "python3", "args": ["machine.py"]});
+        fs::write(
+            project.join(".office/machines.json"),
+            json!({"version": 1, "machines": [machine]}).to_string(),
+        )
+        .unwrap();
+        self.machines.open();
+        let id: MachineId = "tests".parse().unwrap();
+        let hash = within(async {
+            loop {
+                let view = self.machines.view().machines.into_iter().nth(4);
+                if let Some(approval) = view.and_then(|view| view.approval) {
+                    return approval.hash;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        self.machines.approve(&id, &hash).unwrap();
+        within(async {
+            while self.machines.view().machines[4].status != MachineStatus::Ready {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn http_errors_have_their_status() {
+    let office = Office::new().await;
+    let host = office.address().to_owned();
+    let head = |more: &str| {
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n{more}\r\n"
+        )
+    };
+    let good = format!("Authorization: {TOKEN}\r\nContent-Length: 2\r\n");
+    for (request, status) in [
+        (head("Content-Length: 2\r\n") + "{}", "401 Unauthorized"),
+        (
+            head("Authorization: Bearer other\r\nContent-Length: 2\r\n") + "{}",
+            "401 Unauthorized",
+        ),
+        (head(&good) + "{} ", "400 Bad Request"),
+        (
+            head(&format!("{good}Origin: null\r\n")) + "{}",
+            "400 Bad Request",
+        ),
+        (
+            head("Content-Length: 16777217\r\n"),
+            "413 Content Too Large",
+        ),
+        (head(""), "411 Length Required"),
+        (
+            format!("GET /mcp HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+            "405 Method Not Allowed",
+        ),
+        (
+            format!("GET /x HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+            "404 Not Found",
+        ),
+        (
+            head(&format!("X: {}\r\n", "x".repeat(9000))),
+            "431 Request Header Fields Too Large",
+        ),
+    ] {
+        let answer = office.raw(request.as_bytes()).await;
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status}\r\n")),
+            "{status}: {answer}"
+        );
+        assert!(answer.contains("\r\nConnection: close\r\n"));
+        assert_eq!(
+            answer.contains("WWW-Authenticate: Bearer"),
+            status.starts_with("401")
+        );
+        assert_eq!(answer.contains("Allow: POST"), status.starts_with("405"));
+        if status.starts_with("413") {
+            assert!(answer.ends_with("The request body is larger than the limit of 16 MiB."));
+        }
+    }
+    assert!(office.floor.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_request_can_come_in_parts() {
+    let office = Office::new().await;
+    let body = r#"{"jsonrpc":"2.0","id":"a","method":"ping"}"#;
+    let request = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {}\r\nAuthorization: {TOKEN}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        office.address(),
+        body.len()
+    );
+    let mut stream = office.connect(b"").await;
+    for part in request.as_bytes().chunks(7) {
+        stream.write_all(part).await.unwrap();
+        stream.flush().await.unwrap();
+        tokio::task::yield_now().await;
+    }
+    let mut answer = String::new();
+    within(stream.read_to_string(&mut answer)).await.unwrap();
+    assert!(answer.ends_with(r#"{"jsonrpc":"2.0","id":"a","result":{}}"#));
+}
+
+#[tokio::test]
+async fn json_rpc_errors_have_their_code() {
+    let office = Office::new().await;
+    let deep = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"ping","params":{{"a":{}{}}}}}"#,
+        "[".repeat(16),
+        "]".repeat(16)
+    );
+    for (body, id, code, message) in [
+        ("{", Value::Null, -32700, "Parse error"),
+        (deep.as_str(), Value::Null, -32700, "Parse error"),
+        ("[]", Value::Null, -32600, "Invalid request"),
+        (
+            r#"{"id":1,"method":"ping"}"#,
+            Value::Null,
+            -32600,
+            "Invalid request",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":1.5,"method":"ping"}"#,
+            Value::Null,
+            -32600,
+            "Invalid request",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":"","method":"ping"}"#,
+            Value::Null,
+            -32600,
+            "Invalid request",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":1,"method":""}"#,
+            Value::Null,
+            -32600,
+            "Invalid request",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":1,"method":"ping","params":[]}"#,
+            json!(1),
+            -32602,
+            "Invalid params",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":"x","method":"nope"}"#,
+            json!("x"),
+            -32601,
+            "Method not found",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":2,"method":"initialize"}"#,
+            json!(2),
+            -32602,
+            "Invalid protocol version",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"create_agent"}}"#,
+            json!(2),
+            -32602,
+            "Invalid tool name or arguments",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call"}"#,
+            json!(2),
+            -32602,
+            "Invalid tool name or arguments",
+        ),
+    ] {
+        let answer = office.json(body).await;
+        let expected =
+            json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}});
+        assert_eq!(answer, expected, "{body}");
+    }
+    let notice = |method: &str| format!(r#"{{"jsonrpc":"2.0","method":"{method}"}}"#);
+    let answer = office.post(&notice("notifications/initialized")).await;
+    assert!(answer.starts_with("HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n"));
+    let answer = office.post(&notice("tools/call")).await;
+    assert!(answer.starts_with("HTTP/1.1 400 "));
+}
+
+#[tokio::test]
+async fn the_c_office_has_the_same_texts() {
+    let office = Office::new().await;
+    let expected: Value = serde_json::from_str(include_str!("office_tools.json")).unwrap();
+    let tools = office.rpc("tools/list", json!({})).await["result"]["tools"].clone();
+    let text = |value: &Value| serde_json::to_string_pretty(value).unwrap();
+    assert_eq!(text(&tools), text(&expected["tools"]));
+    for (asked, version) in [("2025-03-26", "2025-03-26"), ("2030-01-01", "2025-11-25")] {
+        let params = json!({"protocolVersion": asked, "capabilities": {}});
+        assert_eq!(
+            office.rpc("initialize", params).await["result"],
+            json!({
+                "protocolVersion": version,
+                "instructions": expected["instructions"],
+                "capabilities": {"tools": {"listChanged": true}},
+                "serverInfo": {"name": "clanker", "version": "1.0.0"},
+            })
+        );
+    }
+    assert_eq!(*office.floor.calls.lock().unwrap(), ["listed 1 0"]);
+}
+
+#[tokio::test]
+async fn the_core_tools_work() {
+    let office = Office::new().await;
+    assert_eq!(
+        office.data("list_agents", json!({})).await,
+        json!({"self_id": 1, "agents": [{
+            "agent_id": 1, "name": "Ada", "harness": "pi", "provider": "openai", "model_id": "gpt",
+            "thinking": "high", "state": "active",
+        }]})
+    );
+    assert_eq!(
+        office.data("list_skills", json!({})).await,
+        json!({"skills": [
+            {"id": "review", "name": "review", "description": "Review code", "playbook": "Read it."}
+        ]})
+    );
+    let message = json!({"agent_id": 2, "message": "Hi", "reply_to": 3});
+    assert_eq!(
+        office.data("send_message", message).await,
+        json!({"message_id": 7, "state": "queued"})
+    );
+    let edit = json!({"agent_id": 2, "name": "Bob", "harness": "claude"});
+    assert_eq!(
+        office.data("edit_agent", edit).await,
+        json!({"agent_id": 2, "state": "edited"})
+    );
+    let questions = json!({"questions": [{"question": "Which?", "options": ["a", "b"]}]});
+    assert_eq!(
+        office.data("ask_user", questions).await,
+        json!({"question_id": 1, "state": "waiting_for_user"})
+    );
+    let calls = office.floor.calls.lock().unwrap().clone();
+    assert!(calls[0].starts_with("send Hi Some("));
+    assert_eq!(calls[2], "ask 1");
+    let activities = office.floor.activities.lock().unwrap().clone();
+    assert_eq!(activities.len(), 2);
+    assert!(matches!(activities[1], Activity::AskUser));
+}
+
+#[tokio::test]
+async fn wrong_arguments_name_the_field() {
+    let office = Office::new().await;
+    for (tool, arguments, expected) in [
+        ("send_message", json!({"agent_id": 2}), "Missing message."),
+        ("send_message", json!({"message": "x"}), "Missing agent_id."),
+        (
+            "send_message",
+            json!({"agent_id": 0, "message": "x"}),
+            "agent_id",
+        ),
+        (
+            "send_message",
+            json!({"agent_id": 9, "message": "x"}),
+            "Unknown agent",
+        ),
+        (
+            "send_message",
+            json!({"agent_id": 2, "message": "x", "to": 1}),
+            "\"to\"",
+        ),
+        ("list_agents", json!({"all": true}), "\"all\""),
+        (
+            "edit_agent",
+            json!({"agent_id": 2, "harness": "gemini"}),
+            "Invalid harness: use one of claude, pi, agy, codex, copilot.",
+        ),
+        ("ask_user", json!({"questions": []}), "questions"),
+        ("attach_files", json!({"paths": vec!["a"; 17]}), "16"),
+        (
+            "background_start",
+            json!({"argv": ["make"], "timeout_seconds": 0}),
+            "timeout_seconds",
+        ),
+        (
+            "background_delete",
+            json!({"job_id": 1}),
+            "Stop the background job first.",
+        ),
+        ("todo_create", json!({"title": "x".repeat(257)}), "256"),
+        (
+            "todo_get",
+            json!({"id": 5}),
+            "To-do not found in this project.",
+        ),
+    ] {
+        let error = office.error(tool, arguments.clone()).await;
+        assert!(error.contains(expected), "{tool} {arguments}: {error}");
+    }
+    let params = json!({"name": "list_agents", "arguments": []});
+    let answer = office.rpc("tools/call", params).await;
+    assert_eq!(answer["result"]["isError"], true);
+    assert!(office.floor.calls.lock().unwrap().is_empty());
+    assert!(office.floor.activities.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_with_a_question_can_only_read() {
+    let office = Office::new().await;
+    office.open_machine().await;
+    *office.floor.waiting.lock().unwrap() = true;
+    for tool in ["list_agents", "todo_list", "background_list", "tests__echo"] {
+        let result = office.call(tool, json!({})).await;
+        assert!(result["isError"].is_null(), "{tool}: {result}");
+    }
+    let message = json!({"agent_id": 2, "message": "Hi"});
+    assert_eq!(office.error("send_message", message).await, "Waiting");
+    assert_eq!(
+        office.error("todo_create", json!({"title": "x"})).await,
+        "Waiting"
+    );
+    assert_eq!(office.error("tests__secret", json!({})).await, "Waiting");
+}
+
+#[tokio::test]
+async fn a_large_result_is_a_tool_error() {
+    let office = Office::new().await;
+    // The text is in the result two times.
+    *office.floor.output.lock().unwrap() = "x".repeat(7 << 20);
+    office.data("background_output", json!({"job_id": 1})).await;
+    *office.floor.output.lock().unwrap() = "x".repeat(9 << 20);
+    let error = office
+        .error("background_output", json!({"job_id": 1}))
+        .await;
+    assert!(error.starts_with("The result of background_output has 188"));
+    assert!(error.ends_with(" bytes. The limit is 16 MiB. Ask for less data."));
+    let jobs = office.data("background_list", json!({})).await;
+    assert_eq!(jobs["jobs"][0]["command"], "make 'all tests'");
+}
+
+#[tokio::test]
+async fn a_long_message_arrives_complete() {
+    let office = Office::new().await;
+    let text = "long ".repeat(400_000);
+    office
+        .data("send_message", json!({"agent_id": 2, "message": text}))
+        .await;
+    assert!(office.floor.calls.lock().unwrap()[0].len() > text.len());
+}
+
+#[tokio::test]
+async fn external_machines_are_in_the_list_and_a_client_hears_of_changes() {
+    let office = Office::new().await;
+    let request = format!(
+        "GET /mcp HTTP/1.1\r\nHost: {}\r\nAuthorization: {TOKEN}\r\nAccept: text/event-stream\r\n\r\n",
+        office.address()
+    );
+    let mut events = office.connect(request.as_bytes()).await;
+    let mut seen = String::new();
+    let mut until = async |text: &str| {
+        let mut part = [0; 1024];
+        while !seen.contains(text) {
+            let count = within(events.read(&mut part)).await.unwrap();
+            assert!(count > 0, "closed: {seen}");
+            seen.push_str(std::str::from_utf8(&part[..count]).unwrap());
+        }
+    };
+    until("Content-Type: text/event-stream").await;
+    office.open_machine().await;
+    until("notifications/tools/list_changed").await;
+
+    let answer = office.rpc("tools/list", json!({})).await;
+    let names: Vec<&str> = answer["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names[17..19], ["ask_user", "tests__echo"]);
+    assert_eq!(names.iter().collect::<HashSet<_>>().len(), names.len());
+    let result = office.call("tests__echo", json!({"a": 1})).await;
+    assert_eq!(result["structuredContent"], json!({"a": 1}));
+    assert_eq!(office.error("tests__fail", json!({})).await, "It failed.");
+    assert!(
+        office
+            .floor
+            .activities
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|activity| matches!(activity, Activity::Machine { .. }))
+    );
+
+    // The end of the session closes the stream.
+    *office.floor.revoked.lock().unwrap() = true;
+    let mut rest = Vec::new();
+    within(events.read_to_end(&mut rest)).await.unwrap();
+    office.machines.close().await;
+}
+
+#[tokio::test]
+async fn slow_calls_run_side_by_side() {
+    let office = Office::new().await;
+    office.open_machine().await;
+    let calls = (0..12).map(|_| office.call("tests__wait", json!({})));
+    let mut waiting = Vec::from_iter(calls.map(Box::pin));
+    let ping = office.rpc("ping", json!({}));
+    assert_eq!(within(ping).await["result"], json!({}));
+    for call in &mut waiting {
+        assert_eq!(within(call).await["content"][0]["text"], "done");
+    }
+    office.machines.close().await;
+}

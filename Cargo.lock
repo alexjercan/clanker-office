@@ -789,13 +789,27 @@ name = "office-machines"
 version = "2.0.0"
 dependencies = [
  "office-core",
+ "office-harnesses",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
 name = "office-mcp"
 version = "2.0.0"
 dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.4.4",
  "office-core",
+ "office-harnesses",
+ "office-machines",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

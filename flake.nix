@@ -52,6 +52,8 @@
                 dontUseCmakeConfigure = true;
               };
               extraBuildArgs = {
+                # The package also has the program that the browsers start.
+                cargoExtraArgs = "-p office-app -p office-mcp";
                 # The tests start real processes and an X server. Run them with the ci shell.
                 doCheck = false;
                 postInstall = ''

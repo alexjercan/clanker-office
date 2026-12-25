@@ -26,12 +26,13 @@ office-sim = { path = "crates/office-sim" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "process", "sync", "time", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-std", "io-util", "process", "sync", "time", "signal"] }
 rustix = { version = "1", features = ["fs", "process"] }
 getrandom = "0.4"
 jiff = "0.2"
 serde_path_to_error = "0.1"
 url = "2"
+base64 = "0.22"
 sha2 = "0.10"
 tempfile = "3"
 raylib = "6"

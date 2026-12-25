@@ -1,0 +1,602 @@
+//! The four fixed machines: whiteboard, printer, server rack and coffee table.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use office_core::event::Activity;
+use office_core::host::{FloorHost, PresentKind};
+use office_core::ids::{AgentId, JobId, MachineId, TodoId};
+use office_core::job::{ARGUMENT_LIMIT, DEFAULT_TIMEOUT_SECONDS, JobView, MAX_TIMEOUT_SECONDS};
+use office_core::machine::{
+    Facing, Footprint, Inspector, MachineStatus, MachineTool, MachineView, Spot, Sprite,
+};
+use office_core::todo::{
+    TodoChange, TodoError, TodoFields, TodoFilter, TodoStatus, TodoTree, key as todo,
+};
+use serde_json::{Value, json};
+
+use crate::arguments::{Arguments, need};
+use crate::tool::{
+    ARGUMENT_MAX, Hint, Kind, PATH_LIMIT, Reply, Tool, ToolSpec, optional, required,
+};
+use crate::{Call, CallFuture, OfficeMachine};
+
+pub const ATTACH_FILES: &str = "attach_files";
+pub const PREVIEW_FILE: &str = "preview_file";
+pub const BACKGROUND_START: &str = "background_start";
+pub const BACKGROUND_LIST: &str = "background_list";
+pub const BACKGROUND_OUTPUT: &str = "background_output";
+pub const BACKGROUND_STOP: &str = "background_stop";
+pub const BACKGROUND_DELETE: &str = "background_delete";
+pub const TODO_CREATE: &str = "todo_create";
+pub const TODO_LIST: &str = "todo_list";
+pub const TODO_GET: &str = "todo_get";
+pub const TODO_CLAIM: &str = "todo_claim";
+pub const TODO_UPDATE: &str = "todo_update";
+pub const TODO_DELETE: &str = "todo_delete";
+
+const PATHS: &str = "paths";
+const PATH: &str = "path";
+const ARGV: &str = "argv";
+const TIMEOUT: &str = "timeout_seconds";
+const JOB: &str = "job_id";
+const STATE: &str = "state";
+const PRESENTED: &str = "presented";
+const DELETED: &str = "deleted";
+
+const TODO_RULE: &str = "use the ID of a to-do";
+const TODO_OR_NULL_RULE: &str = "use the ID of a to-do, or null";
+const AGENT_OR_NULL_RULE: &str = "use the ID of an agent, or null";
+const JOB_RULE: &str = "use the ID of a background job";
+const INTERNAL: &str = "The tool stopped because of an internal error.";
+
+const PRINTER_TOOLS: &[ToolSpec] = &[
+    ToolSpec {
+        name: ATTACH_FILES,
+        description: "Present one or more files as compact, expandable attachments. Prefer this for supporting files and deliverables.",
+        fields: &[required(PATHS, Kind::Paths)],
+        hint: Hint::None,
+    },
+    ToolSpec {
+        name: PREVIEW_FILE,
+        description: "Present a single file as a large inline preview. Prefer this when the visual content is an important part of the response.",
+        fields: &[required(PATH, Kind::Text)],
+        hint: Hint::None,
+    },
+];
+
+const SERVER_TOOLS: &[ToolSpec] = &[
+    ToolSpec {
+        name: BACKGROUND_START,
+        description: "Start an executable in your workspace and return a job ID immediately. \
+            Use for long builds, test suites, and CI watches. Keep working or end the turn instead of polling. \
+            The job wakes only your agent after completion; check it with background_output. \
+            A finished job and its output are removed after one hour. \
+            Pass the executable and arguments as argv; no shell is added. \
+            The default timeout is one hour.",
+        fields: &[required(ARGV, Kind::Argv), optional(TIMEOUT, Kind::Timeout)],
+        hint: Hint::None,
+    },
+    ToolSpec {
+        name: BACKGROUND_LIST,
+        description: "List only your agent's background jobs and their status. \
+            A finished job is removed after one hour.",
+        fields: &[],
+        hint: Hint::ReadOnly,
+    },
+    ToolSpec {
+        name: BACKGROUND_OUTPUT,
+        description: "Read the retained combined output and status of one of your jobs. \
+            A finished job and its output are removed after one hour.",
+        fields: &[required(JOB, Kind::Id)],
+        hint: Hint::ReadOnly,
+    },
+    ToolSpec {
+        name: BACKGROUND_STOP,
+        description: "Cancel one of your background jobs.",
+        fields: &[required(JOB, Kind::Id)],
+        hint: Hint::Destructive,
+    },
+    ToolSpec {
+        name: BACKGROUND_DELETE,
+        description: "Remove one of your finished background jobs from your job list after you read its output. \
+            A running job must be stopped and finished first.",
+        fields: &[required(JOB, Kind::Id)],
+        hint: Hint::Destructive,
+    },
+];
+
+const WHITEBOARD_TOOLS: &[ToolSpec] = &[
+    ToolSpec {
+        name: TODO_CREATE,
+        description: "Create a shared to-do for multi-step project work. \
+            The title is one line of at most 256 UTF-8 bytes. Put details in the description. \
+            Use todo_list first to avoid duplicates. Create independent subtasks for parallel work and send their IDs to the assigned agents. \
+            A subtask cannot go under a completed or cancelled to-do.",
+        fields: &[
+            required(todo::TITLE, Kind::Title),
+            optional(todo::DESCRIPTION, Kind::String),
+            optional(todo::ASSIGNED, Kind::IdOrNull),
+            optional(todo::STATUS, Kind::Status),
+            optional(todo::PARENT, Kind::Id),
+        ],
+        hint: Hint::None,
+    },
+    ToolSpec {
+        name: TODO_LIST,
+        description: "Before starting multi-step work, check the shared project tree for an existing task. \
+            Filter by agent, status, direct parent or root. Null means unassigned or no parent.",
+        fields: &[
+            optional(todo::ASSIGNED, Kind::IdOrNull),
+            optional(todo::STATUS, Kind::Status),
+            optional(todo::PARENT, Kind::IdOrNull),
+            optional(todo::ROOT, Kind::Id),
+        ],
+        hint: Hint::ReadOnly,
+    },
+    ToolSpec {
+        name: TODO_GET,
+        description: "Read a shared to-do by ID, including its description, ancestors, direct subtasks and leaf progress.",
+        fields: &[required(todo::ID, Kind::Id)],
+        hint: Hint::ReadOnly,
+    },
+    ToolSpec {
+        name: TODO_CLAIM,
+        description: "Atomically assign a pending leaf to-do to yourself and set it in progress. It must be unassigned or already assigned to you. \
+            Use this to pick up work. Proceed only if the claim succeeds.",
+        fields: &[required(todo::ID, Kind::Id)],
+        hint: Hint::None,
+    },
+    ToolSpec {
+        name: TODO_UPDATE,
+        description: "Update supplied fields on a shared project to-do. \
+            The title is one line of at most 256 UTF-8 bytes. Put details in the description. \
+            Record blockers and mark work completed only after verification. Set assigned_to to null to unassign it.",
+        fields: &[
+            required(todo::ID, Kind::Id),
+            optional(todo::TITLE, Kind::Title),
+            optional(todo::DESCRIPTION, Kind::String),
+            optional(todo::ASSIGNED, Kind::IdOrNull),
+            optional(todo::STATUS, Kind::Status),
+        ],
+        hint: Hint::None,
+    },
+    ToolSpec {
+        name: TODO_DELETE,
+        description: "Delete a shared to-do. If it has subtasks, explicitly set recursive to true.",
+        fields: &[
+            required(todo::ID, Kind::Id),
+            optional(todo::RECURSIVE, Kind::Bool),
+        ],
+        hint: Hint::Destructive,
+    },
+];
+
+type Run = fn(&dyn FloorHost, AgentId, &str, Arguments) -> Result<Value, String>;
+
+/// A fixed machine. Its tools work on the floor.
+pub struct Builtin {
+    id: MachineId,
+    name: &'static str,
+    sprite: Sprite,
+    inspector: Inspector,
+    footprint: Footprint,
+    spots: &'static [Spot],
+    tools: Arc<Vec<Tool>>,
+    activity: fn(String) -> Activity,
+    run: Run,
+}
+
+/// The IDs of the fixed machines. An external machine cannot use them.
+pub mod id {
+    pub const WHITEBOARD: &str = "whiteboard";
+    pub const PRINTER: &str = "printer";
+    pub const SERVER_RACK: &str = "server_rack";
+    pub const COFFEE_TABLE: &str = "coffee_table";
+    pub const ALL: [&str; 4] = [PRINTER, SERVER_RACK, WHITEBOARD, COFFEE_TABLE];
+}
+
+fn builtin_id(id: &str) -> MachineId {
+    id.parse().expect("the IDs of the fixed machines are valid")
+}
+
+fn tools(specs: &[ToolSpec]) -> Arc<Vec<Tool>> {
+    Arc::new(specs.iter().map(Tool::from).collect())
+}
+
+/// All fixed machines, in the order of their tools in `tools/list`.
+pub fn machines() -> [Builtin; 4] {
+    use Facing::{Down, Left, Right, Up};
+    [
+        Builtin {
+            id: builtin_id(id::PRINTER),
+            name: "Printer",
+            sprite: Sprite::Printer,
+            inspector: Inspector::Printer,
+            footprint: Footprint {
+                x: 21,
+                y: 2,
+                width: 2,
+                height: 1,
+            },
+            spots: const { &[Spot::new(21, 3, Up), Spot::new(22, 3, Up)] },
+            tools: tools(PRINTER_TOOLS),
+            activity: |tool| Activity::PresentFiles { tool },
+            run: run_printer,
+        },
+        Builtin {
+            id: builtin_id(id::SERVER_RACK),
+            name: "Server rack",
+            sprite: Sprite::ServerRack,
+            inspector: Inspector::ServerRack,
+            footprint: Footprint {
+                x: 27,
+                y: 2,
+                width: 2,
+                height: 1,
+            },
+            spots: const { &[Spot::new(27, 3, Up), Spot::new(28, 3, Up)] },
+            tools: tools(SERVER_TOOLS),
+            activity: |tool| Activity::Background { tool },
+            run: run_server,
+        },
+        Builtin {
+            id: builtin_id(id::WHITEBOARD),
+            name: "Whiteboard",
+            sprite: Sprite::Whiteboard,
+            inspector: Inspector::Whiteboard,
+            footprint: Footprint {
+                x: 8,
+                y: 0,
+                width: 4,
+                height: 2,
+            },
+            spots: const {
+                &[
+                    Spot::new(9, 2, Up),
+                    Spot::new(10, 2, Up),
+                    Spot::new(8, 2, Up),
+                    Spot::new(11, 2, Up),
+                ]
+            },
+            tools: tools(WHITEBOARD_TOOLS),
+            activity: |tool| Activity::Todo { tool },
+            run: run_whiteboard,
+        },
+        Builtin {
+            id: builtin_id(id::COFFEE_TABLE),
+            name: "Coffee table",
+            sprite: Sprite::CoffeeTable,
+            inspector: Inspector::CoffeeTable,
+            footprint: Footprint {
+                x: 25,
+                y: 8,
+                width: 2,
+                height: 1,
+            },
+            spots: const {
+                &[
+                    Spot::new(25, 7, Down),
+                    Spot::new(26, 9, Up),
+                    Spot::new(24, 8, Right),
+                    Spot::new(27, 8, Left),
+                    Spot::new(26, 7, Down),
+                    Spot::new(25, 9, Up),
+                    Spot::new(24, 9, Right),
+                    Spot::new(27, 9, Left),
+                ]
+            },
+            tools: tools(&[]),
+            // The user starts a round at the coffee table. It has no tools, so there are no calls.
+            activity: |name| Activity::WorkTool { name },
+            run: |_, _, name, _| Err(unknown_tool(name)),
+        },
+    ]
+}
+
+fn unknown_tool(name: &str) -> String {
+    format!("The machine has no tool \"{name}\".")
+}
+
+impl OfficeMachine for Builtin {
+    fn id(&self) -> &MachineId {
+        &self.id
+    }
+
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn sprite(&self) -> Sprite {
+        self.sprite.clone()
+    }
+
+    fn footprint(&self) -> Footprint {
+        self.footprint
+    }
+
+    fn spots(&self) -> Vec<Spot> {
+        self.spots.to_vec()
+    }
+
+    fn inspector(&self) -> Inspector {
+        self.inspector
+    }
+
+    fn tools(&self) -> Arc<Vec<Tool>> {
+        Arc::clone(&self.tools)
+    }
+
+    /// The activity comes after the call, and only if the call was accepted.
+    fn call(&self, call: Call) -> CallFuture {
+        let run = self.run;
+        let activity = self.activity(&call.tool);
+        run_blocking(call, move |call| {
+            let result = run(
+                call.host.as_ref(),
+                call.agent,
+                &call.tool,
+                Arguments::new(call.arguments),
+            );
+            if result.is_ok() {
+                call.host.activity(call.agent, activity);
+            }
+            result.into()
+        })
+    }
+
+    fn activity(&self, tool: &str) -> Activity {
+        (self.activity)(tool.to_owned())
+    }
+
+    fn view(&self) -> MachineView {
+        MachineView {
+            id: self.id.clone(),
+            name: self.name.to_owned(),
+            sprite: self.sprite(),
+            footprint: self.footprint,
+            spots: self.spots(),
+            inspector: self.inspector,
+            status: MachineStatus::Ready,
+            tools: self
+                .tools
+                .iter()
+                .map(|tool| MachineTool {
+                    name: tool.name.clone(),
+                    description: tool.description().to_owned(),
+                })
+                .collect(),
+            calls: Vec::new(),
+            approval: None,
+            secrets: Vec::new(),
+        }
+    }
+}
+
+/// Run a tool on a thread that can wait for the disk.
+pub fn run_blocking(call: Call, run: impl FnOnce(Call) -> Reply + Send + 'static) -> CallFuture {
+    Box::pin(async move {
+        tokio::task::spawn_blocking(move || run(call))
+            .await
+            .unwrap_or_else(|_| Reply::error(INTERNAL))
+    })
+}
+
+fn run_printer(
+    host: &dyn FloorHost,
+    agent: AgentId,
+    tool: &str,
+    mut arguments: Arguments,
+) -> Result<Value, String> {
+    let (kind, paths) = match tool {
+        ATTACH_FILES => {
+            let paths = need(arguments.strings(PATHS, PATH_LIMIT, None)?, PATHS)?;
+            if let Some(i) = paths.iter().position(String::is_empty) {
+                return Err(format!(
+                    "Invalid {PATHS}, item {}: the text is empty.",
+                    i + 1
+                ));
+            }
+            arguments.finish(&[PATHS])?;
+            (PresentKind::Attach, paths)
+        }
+        PREVIEW_FILE => {
+            let path = need(arguments.string(PATH)?, PATH)?;
+            if path.is_empty() {
+                return Err(format!("Invalid {PATH}: the text is empty."));
+            }
+            arguments.finish(&[PATH])?;
+            (PresentKind::Preview, vec![path])
+        }
+        tool => return Err(unknown_tool(tool)),
+    };
+    host.present_files(agent, kind, paths.into_iter().map(PathBuf::from).collect())?;
+    Ok(json!({STATE: PRESENTED}))
+}
+
+/// The form of a job in tool results. Only the agent that started the job sees it.
+fn job_json(job: &JobView) -> Value {
+    let mut value = json!({
+        JOB: job.id,
+        "command": job.command_line(),
+        STATE: job.state,
+    });
+    if let Some(code) = job.exit_code {
+        value["exit_code"] = json!(code);
+    }
+    if let Some(error) = &job.error {
+        value["error"] = json!(error);
+    }
+    value
+}
+
+fn run_server(
+    host: &dyn FloorHost,
+    agent: AgentId,
+    tool: &str,
+    mut arguments: Arguments,
+) -> Result<Value, String> {
+    match tool {
+        BACKGROUND_START => {
+            let argv = need(
+                arguments.strings(ARGV, ARGUMENT_LIMIT, Some(ARGUMENT_MAX))?,
+                ARGV,
+            )?;
+            if argv[0].trim().is_empty() {
+                return Err(format!("Invalid {ARGV}, item 1: the text is empty."));
+            }
+            let timeout = arguments.integer(TIMEOUT, MAX_TIMEOUT_SECONDS)?;
+            arguments.finish(&[ARGV, TIMEOUT])?;
+            let job = host.start_job(agent, argv, timeout.unwrap_or(DEFAULT_TIMEOUT_SECONDS))?;
+            Ok(job_json(&job))
+        }
+        BACKGROUND_LIST => {
+            arguments.finish(&[])?;
+            let jobs: Vec<Value> = host.jobs(agent).iter().map(job_json).collect();
+            Ok(json!({"jobs": jobs}))
+        }
+        BACKGROUND_OUTPUT | BACKGROUND_STOP | BACKGROUND_DELETE => {
+            let id = need(arguments.id(JOB, JOB_RULE, JobId::new)?, JOB)?;
+            arguments.finish(&[JOB])?;
+            match tool {
+                BACKGROUND_OUTPUT => {
+                    let (job, output) = host.job_output(agent, id)?;
+                    let mut value = job_json(&job);
+                    value["output"] = json!(output.text);
+                    value["truncated"] = json!(output.truncated);
+                    Ok(value)
+                }
+                BACKGROUND_STOP => host.stop_job(agent, id).map(|job| job_json(&job)),
+                _ => {
+                    host.remove_job(agent, id)?;
+                    Ok(json!({JOB: id, DELETED: true}))
+                }
+            }
+        }
+        tool => Err(unknown_tool(tool)),
+    }
+}
+
+fn status(arguments: &mut Arguments) -> Result<Option<TodoStatus>, String> {
+    // Each wrong value, also one that is not a string, has the same text.
+    match arguments.string(todo::STATUS) {
+        Ok(None) => Ok(None),
+        Ok(Some(text)) => text
+            .parse()
+            .map(Some)
+            .map_err(|error: TodoError| error.to_string()),
+        Err(_) => Err(TodoError::Status.to_string()),
+    }
+}
+
+fn assignment(arguments: &mut Arguments) -> Result<Option<Option<AgentId>>, String> {
+    arguments.id_or_null(todo::ASSIGNED, AGENT_OR_NULL_RULE, AgentId::new)
+}
+
+fn todo_fields(arguments: &mut Arguments) -> Result<TodoFields, String> {
+    Ok(TodoFields {
+        title: arguments.string(todo::TITLE)?,
+        description: arguments.string(todo::DESCRIPTION)?,
+        status: status(arguments)?,
+        assigned_to: assignment(arguments)?,
+    })
+}
+
+/// One to-do after a change. Another agent can remove it at the same time.
+fn todo_entry(todos: &TodoTree, id: Option<TodoId>, detail: bool) -> Result<Value, String> {
+    let task = id
+        .and_then(|id| todos.get(id))
+        .ok_or_else(|| TodoError::NotFound.to_string())?;
+    let mut value = todos.json(task, detail);
+    if !detail {
+        value[todo::DESCRIPTION] = json!(task.record.description);
+    }
+    Ok(value)
+}
+
+fn run_whiteboard(
+    host: &dyn FloorHost,
+    agent: AgentId,
+    tool: &str,
+    mut arguments: Arguments,
+) -> Result<Value, String> {
+    let todo_id =
+        |arguments: &mut Arguments| need(arguments.id(todo::ID, TODO_RULE, TodoId::new)?, todo::ID);
+    match tool {
+        TODO_CREATE => {
+            let parent = arguments.id(todo::PARENT, TODO_RULE, TodoId::new)?;
+            let fields = todo_fields(&mut arguments)?;
+            arguments.finish_todo(&[
+                todo::TITLE,
+                todo::DESCRIPTION,
+                todo::PARENT,
+                todo::ASSIGNED,
+                todo::STATUS,
+            ])?;
+            let change = TodoChange::Create {
+                fields,
+                parent,
+                created_by: Some(agent),
+            };
+            let (todos, id) = host.change_todos(agent, change)?;
+            todo_entry(&todos, id, false)
+        }
+        TODO_LIST => {
+            let filter = TodoFilter {
+                assigned_to: assignment(&mut arguments)?,
+                status: status(&mut arguments)?,
+                parent_id: arguments.id_or_null(todo::PARENT, TODO_OR_NULL_RULE, TodoId::new)?,
+                root_id: arguments.id(todo::ROOT, TODO_RULE, TodoId::new)?,
+            };
+            arguments.finish(&[todo::ASSIGNED, todo::STATUS, todo::PARENT, todo::ROOT])?;
+            let todos = host.todos();
+            let is_root = |id| {
+                todos
+                    .get(id)
+                    .is_some_and(|task| task.record.parent_id.is_none())
+            };
+            let is_known = |id| todos.get(id).is_some();
+            if !filter.root_id.is_none_or(is_root)
+                || !filter.parent_id.flatten().is_none_or(is_known)
+            {
+                return Err(TodoError::NotFound.to_string());
+            }
+            Ok(todos.list_json(filter))
+        }
+        TODO_GET => {
+            let id = todo_id(&mut arguments)?;
+            arguments.finish(&[todo::ID])?;
+            todo_entry(&host.todos(), Some(id), true)
+        }
+        TODO_CLAIM => {
+            let id = todo_id(&mut arguments)?;
+            arguments.finish(&[todo::ID])?;
+            let (todos, id) = host.change_todos(agent, TodoChange::Claim { id, agent })?;
+            todo_entry(&todos, id, true)
+        }
+        TODO_UPDATE => {
+            let id = todo_id(&mut arguments)?;
+            let fields = todo_fields(&mut arguments)?;
+            arguments.finish_todo(&[
+                todo::ID,
+                todo::TITLE,
+                todo::DESCRIPTION,
+                todo::ASSIGNED,
+                todo::STATUS,
+            ])?;
+            if fields == TodoFields::default() {
+                return Err("Supply at least one field to update.".to_owned());
+            }
+            let (todos, id) = host.change_todos(agent, TodoChange::Update { id, fields })?;
+            todo_entry(&todos, id, false)
+        }
+        TODO_DELETE => {
+            let id = todo_id(&mut arguments)?;
+            let recursive = arguments.boolean(todo::RECURSIVE)?.unwrap_or_default();
+            arguments.finish(&[todo::ID, todo::RECURSIVE])?;
+            host.change_todos(agent, TodoChange::Delete { id, recursive })?;
+            Ok(json!({todo::ID: id, STATE: DELETED}))
+        }
+        tool => Err(unknown_tool(tool)),
+    }
+}

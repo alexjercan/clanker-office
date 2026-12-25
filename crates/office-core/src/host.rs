@@ -1,6 +1,7 @@
 //! What the MCP tools need from a floor. The engine implements it. The MCP server checks the arguments.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::Serialize;
 
@@ -81,8 +82,12 @@ pub trait FloorHost: Send + Sync {
 
     /// The agent with this `Authorization` header.
     fn authenticate(&self, authorization: &str) -> Option<AgentId>;
+    /// The agent read the list of tools. The version is the one of the machines at that time.
+    fn tools_listed(&self, agent: AgentId, version: u64);
 
     fn agents(&self) -> Vec<AgentEntry>;
+    /// True while the agent waits for an answer of the user. Then only tools without a change work.
+    fn is_waiting(&self, agent: AgentId) -> bool;
     /// The skills of the agent. A skill without a readable file is an error.
     fn skills(&self, agent: AgentId) -> Result<Vec<Skill>, String>;
     fn send_message(
@@ -104,9 +109,13 @@ pub trait FloorHost: Send + Sync {
     fn ask_user(&self, agent: AgentId, items: Vec<QuestionItem>) -> Result<QuestionId, String>;
 
     /// A copy of the to-dos at this time.
-    fn todos(&self) -> TodoTree;
-    /// Save the change before it is visible.
-    fn change_todos(&self, agent: AgentId, change: TodoChange) -> Result<Option<TodoId>, String>;
+    fn todos(&self) -> Arc<TodoTree>;
+    /// Change the to-dos, and wait until the change is on the disk. The result has the to-dos after the change.
+    fn change_todos(
+        &self,
+        agent: AgentId,
+        change: TodoChange,
+    ) -> Result<(Arc<TodoTree>, Option<TodoId>), String>;
 
     fn start_job(
         &self,
