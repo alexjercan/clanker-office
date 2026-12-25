@@ -10,7 +10,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-getrandom.workspace = true
 office-core.workspace = true
 office-harnesses.workspace = true
 office-machines.workspace = true

@@ -49,7 +49,11 @@ const BODY_LIMIT: usize = TEXT_LIMIT * 6 + 256;
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum DictationError {
-    #[error("Install PipeWire tools and put {RECORDER_PROGRAM} on PATH.")]
+    #[cfg_attr(
+        not(windows),
+        error("Install PipeWire tools and put {RECORDER_PROGRAM} on PATH.")
+    )]
+    #[cfg_attr(windows, error("Dictation is not available on Windows."))]
     NoRecorder,
     #[error("{0} Open the clock settings and select Dictation.")]
     Settings(VoiceError),
@@ -85,15 +89,15 @@ pub enum ServiceError {
 
 /// Why the microphone cannot start.
 pub fn recorder_unavailable(environment: &Environment) -> Option<DictationError> {
-    environment
-        .find_program(RECORDER_PROGRAM)
+    recorder(environment)
         .is_none()
         .then_some(DictationError::NoRecorder)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum MicrophoneError {
-    #[error("Install the recorder to check the microphone.")]
+    #[cfg_attr(not(windows), error("Install the recorder to check the microphone."))]
+    #[cfg_attr(windows, error("Dictation is not available on Windows."))]
     NoRecorder,
     #[error("Could not start the audio recorder.")]
     Start,
@@ -102,6 +106,9 @@ pub enum MicrophoneError {
 }
 
 fn recorder(environment: &Environment) -> Option<Launch> {
+    if cfg!(windows) {
+        return None;
+    }
     Some(Launch {
         program: environment.find_program(RECORDER_PROGRAM)?,
         arguments: RECORDER_ARGUMENTS.iter().map(Into::into).collect(),

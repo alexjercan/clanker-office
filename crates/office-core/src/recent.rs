@@ -249,6 +249,7 @@ mod tests {
         assert!(list.find(Path::new("/3")).is_none());
     }
 
+    #[cfg(unix)] // The paths are absolute only there.
     #[test]
     fn the_file_has_the_specified_form() {
         let mut list = RecentFloors::default();
@@ -278,6 +279,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)] // The paths are absolute only there.
     #[test]
     fn an_invalid_file_stays() {
         let root = tempfile::tempdir().unwrap();
@@ -301,6 +303,7 @@ mod tests {
         assert_eq!(folder.read(FILE).unwrap().unwrap(), b"{}");
     }
 
+    #[cfg(unix)] // The paths are absolute only there.
     #[test]
     fn the_list_of_the_c_version_is_imported_once() {
         let root = tempfile::tempdir().unwrap();

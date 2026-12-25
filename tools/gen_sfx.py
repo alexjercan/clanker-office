@@ -2,7 +2,6 @@
 """Generate the Office sounds. The output has no random or time-dependent input.
 
 Usage: gen_sfx.py [--check] [DIRECTORY]
-The sounds are the picks from clanker/office-sfx-audition.html, which has the same synth.
 """
 
 import argparse

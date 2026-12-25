@@ -24,6 +24,7 @@ pub mod trust;
 
 pub use registry::{MachineOptions, Machines};
 pub use tool::{Reply, Tool};
+pub use trust::TrustStore;
 
 /// One tool call of an agent.
 pub struct Call {

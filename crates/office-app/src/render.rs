@@ -23,6 +23,7 @@ const FONT_RANGES: [std::ops::RangeInclusive<char>; 4] = [
 /// All characters have the width of this one.
 const CELL: &str = "M";
 const PICTURE_TYPE: &str = ".png";
+const FONT_TYPE: &str = ".ttf";
 /// The place of a project picture that is not loaded.
 const MISSING: Tint = Tint {
     r: 0xb9,
@@ -129,9 +130,12 @@ impl Renderer {
         for sheet in Sheet::all() {
             let info = sheet.info();
             let path = resources.path(FOLDER).join(info.file);
-            let texture = window
-                .load_texture(thread, &path.to_string_lossy())
+            // Raylib gets the bytes, because it cannot open each path on Windows.
+            let image = fs::read(&path)
                 .ok()
+                .and_then(|bytes| Image::load_image_from_mem(PICTURE_TYPE, &bytes).ok());
+            let texture = image
+                .and_then(|image| window.load_texture_from_image(thread, &image).ok())
                 .filter(|texture| {
                     texture.width() == info.width * info.frames && texture.height() == info.height
                 })
@@ -168,10 +172,14 @@ impl Renderer {
         if !self.fonts.contains_key(&size) {
             let characters: String = FONT_RANGES.into_iter().flatten().collect();
             let path = &self.font_path;
-            let font = window
-                .load_font_ex(thread, &path.to_string_lossy(), size, Some(&characters))
+            let font = fs::read(path)
                 .ok()
-                // Raylib gives its default font for a file that it cannot read.
+                .and_then(|bytes| {
+                    window
+                        .load_font_from_memory(thread, FONT_TYPE, &bytes, size, Some(&characters))
+                        .ok()
+                })
+                // Raylib gives its default font for data that it cannot read.
                 .filter(|font| font.is_font_valid() && font.base_size() == size)
                 .ok_or_else(|| RenderError::Font(path.clone()))?;
             font.texture()

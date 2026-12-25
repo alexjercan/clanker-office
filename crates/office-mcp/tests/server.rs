@@ -18,7 +18,7 @@ use office_core::question::QuestionItem;
 use office_core::state::Folders;
 use office_core::todo::{TodoChange, TodoTree};
 use office_harnesses::environment::Environment;
-use office_machines::{MachineOptions, Machines};
+use office_machines::{MachineOptions, Machines, TrustStore};
 use office_mcp::Server;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -196,7 +196,10 @@ impl Office {
         environment.set("FAKE_STATE", folder.path().join("fake"));
         let machines = Arc::new(Machines::new(MachineOptions {
             project: folder.path().join("project"),
-            folders: Folders::new(folder.path().join("state"), folder.path().join("config")),
+            trust: TrustStore::new(Folders::new(
+                folder.path().join("state"),
+                folder.path().join("config"),
+            )),
             environment,
             runtime: Handle::current(),
             notify: Arc::new(|_| {}),

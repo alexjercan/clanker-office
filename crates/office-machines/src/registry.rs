@@ -6,8 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use office_core::ids::MachineId;
-use office_core::machine::MachinesView;
-use office_core::state::Folders;
+use office_core::machine::{MachineApproval, MachinesView};
 use office_harnesses::environment::Environment;
 use serde_json::Value;
 use tokio::runtime::Handle;
@@ -27,7 +26,8 @@ const WATCH_INTERVAL: Duration = Duration::from_secs(2);
 pub struct MachineOptions {
     /// The resolved path of the project.
     pub project: PathBuf,
-    pub folders: Folders,
+    /// All floors of the app have the same one.
+    pub trust: TrustStore,
     pub environment: Environment,
     pub runtime: Handle,
     /// It gets the errors of work that runs after a command returned.
@@ -45,7 +45,7 @@ pub struct Machines {
     fixed: Vec<Arc<dyn OfficeMachine>>,
     place: Place,
     notify: Arc<dyn Fn(String) + Send + Sync>,
-    externals: Mutex<Externals>,
+    externals: Arc<Mutex<Externals>>,
     revision: Arc<AtomicU64>,
     tools: Arc<watch::Sender<u64>>,
     watcher: Mutex<Option<JoinHandle<()>>>,
@@ -57,6 +57,28 @@ fn unknown(id: &MachineId) -> String {
 
 fn is_tool_of(machine: &External, tool: &str) -> bool {
     machine.tools().iter().any(|known| known.name == tool)
+}
+
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Externals {
+    fn find(&self, id: &MachineId) -> Option<&Arc<External>> {
+        self.machines.iter().find(|machine| machine.id() == id)
+    }
+
+    /// Start a machine if the floor still has it and `is_allowed` agrees. The caller holds the lock, so a
+    /// removed or refused machine cannot start after its end.
+    fn start(&self, id: &MachineId, is_allowed: impl FnOnce() -> bool) -> bool {
+        let machine = self.find(id);
+        if let Some(machine) = machine
+            && is_allowed()
+        {
+            machine.start();
+        }
+        machine.is_some()
+    }
 }
 
 impl Machines {
@@ -81,12 +103,12 @@ impl Machines {
             place: Place {
                 project: options.project,
                 environment: options.environment,
-                store: TrustStore::new(options.folders),
+                store: options.trust,
                 runtime: options.runtime,
                 changed,
             },
             notify: options.notify,
-            externals: Mutex::default(),
+            externals: Arc::default(),
             revision,
             tools,
             watcher: Mutex::new(None),
@@ -94,9 +116,7 @@ impl Machines {
     }
 
     fn externals(&self) -> MutexGuard<'_, Externals> {
-        self.externals
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.externals)
     }
 
     /// Read the machine file now, and again after each change. The approved machines start.
@@ -123,7 +143,7 @@ impl Machines {
                 machines.apply(found);
             }
         });
-        *self.watcher.lock().unwrap_or_else(PoisonError::into_inner) = Some(watcher);
+        *lock(&self.watcher) = Some(watcher);
     }
 
     /// Machines with the same form stay as they are. After an error in the file, all machines stay as they are.
@@ -174,12 +194,8 @@ impl Machines {
     }
 
     fn external(&self, id: &MachineId) -> Result<Arc<External>, String> {
-        self.externals()
-            .machines
-            .iter()
-            .find(|machine| machine.id() == id)
-            .cloned()
-            .ok_or_else(|| unknown(id))
+        let externals = self.externals();
+        externals.find(id).cloned().ok_or_else(|| unknown(id))
     }
 
     /// The machine with this tool.
@@ -227,58 +243,83 @@ impl Machines {
         }
     }
 
+    /// Change the saved answers of the user on another thread, in the order of the calls.
+    fn save(&self, job: impl FnOnce() + Send + 'static) {
+        let store = self.place.store.clone();
+        store.add_job(job);
+        self.place.runtime.spawn_blocking(move || store.run_job());
+    }
+
     /// The user saw the form with this hash and approved it. The machine starts if nothing changed since then.
     pub fn approve(&self, id: &MachineId, hash: &str) -> Result<(), String> {
-        let machine = self.external(id)?;
-        let approval = machine
+        let approval = self
+            .external(id)?
             .approval()
             .filter(|approval| approval.hash == hash)
             .ok_or("The command of the machine changed. Read it again before you approve it.")?;
-        let (store, id, notify) = (
-            self.place.store.clone(),
-            id.clone(),
-            Arc::clone(&self.notify),
-        );
-        self.place.runtime.spawn_blocking(move || {
-            // The start checks the files again, so a change after this time asks again.
-            match store.approve(&approval, &id) {
-                Ok(()) => machine.start(),
-                Err(error) => notify(format!("Could not save the approval. {error}")),
+        let (place, id) = (self.place.clone(), id.clone());
+        let (externals, notify) = (Arc::clone(&self.externals), Arc::clone(&self.notify));
+        let number = place.store.begin_approval(&place.project, &id);
+        self.save(move || {
+            // The user can refuse or revoke the machine before this job runs, or while it writes.
+            if !place.store.is_last(&place.project, &id, number) {
+                return;
             }
+            if let Err(error) = place.store.approve(&approval, &id) {
+                return notify(format!("Could not save the approval. {error}"));
+            }
+            // The start checks the files again, so a change after this time asks again.
+            lock(&externals).start(&id, || place.store.allow(&place.project, &id, number));
         });
         Ok(())
     }
 
     /// Stop the machine. The next start of the floor asks again, or `refresh`.
     pub fn refuse(&self, id: &MachineId) -> Result<(), String> {
-        self.external(id)?.refuse();
+        // An approval just before can be in the file already.
+        let shown = self.deny(id)?.map(|approval| approval.hash);
+        if let Some(hash) = shown {
+            self.forget(id, Some(hash));
+        }
         Ok(())
     }
 
     /// Forget the approval of the user, and stop the machine. `refresh` asks again.
     pub fn revoke(&self, id: &MachineId) -> Result<(), String> {
-        let machine = self.external(id)?;
-        let approval = machine
-            .approval()
-            .ok_or("The machine has no approval to revoke.")?;
-        let (store, id, notify) = (
-            self.place.store.clone(),
-            id.clone(),
-            Arc::clone(&self.notify),
-        );
+        if self.external(id)?.approval().is_none() {
+            return Err("The machine has no approval to revoke.".to_owned());
+        }
+        self.deny(id)?;
+        self.forget(id, None);
+        Ok(())
+    }
+
+    /// Stop the machine. No start after this call uses the saved approval, also before the file changes.
+    fn deny(&self, id: &MachineId) -> Result<Option<MachineApproval>, String> {
+        let externals = self.externals();
+        let machine = externals.find(id).ok_or_else(|| unknown(id))?;
+        self.place.store.deny(&self.place.project, id);
         machine.refuse();
-        self.place.runtime.spawn_blocking(move || {
-            if let Err(error) = store.revoke(&approval.project, &id) {
-                notify(format!("Could not remove the approval. {error}"));
+        Ok(machine.approval())
+    }
+
+    fn forget(&self, id: &MachineId, hash: Option<String>) {
+        let (place, id, notify) = (self.place.clone(), id.clone(), Arc::clone(&self.notify));
+        self.save(move || {
+            let forgotten = place.store.forget(&place.project, &id, hash.as_deref());
+            if let Err(error) = forgotten {
+                notify(format!(
+                    "Could not remove the saved approval of the machine \"{id}\". It asks again in this run, \
+                     but the next Office can start it. {error}"
+                ));
             }
         });
-        Ok(())
     }
 
     /// Start the machine again, and read its tools again.
     pub fn refresh(&self, id: &MachineId) -> Result<(), String> {
-        self.external(id)?.start();
-        Ok(())
+        let is_known = self.externals().start(id, || true);
+        is_known.then_some(()).ok_or_else(|| unknown(id))
     }
 
     /// Call a tool for the user. The call appears in the view with its result.
@@ -307,30 +348,30 @@ impl Machines {
         name: &str,
         value: Option<String>,
     ) -> Result<(), String> {
-        let machine = self.external(id)?;
+        self.external(id)?;
         check_variable(name)?;
         let (place, id, name) = (self.place.clone(), id.clone(), name.to_owned());
-        let notify = Arc::clone(&self.notify);
-        self.place.runtime.spawn_blocking(move || {
-            match place
+        let (externals, notify) = (Arc::clone(&self.externals), Arc::clone(&self.notify));
+        self.save(move || {
+            let saved = place
                 .store
-                .set_secret(&place.project, &id, &name, value.as_deref())
-            {
-                Ok(()) => machine.start(),
-                Err(error) => notify(format!("Could not save the secret variable. {error}")),
+                .set_secret(&place.project, &id, &name, value.as_deref());
+            if let Err(error) = saved {
+                return notify(format!("Could not save the secret variable. {error}"));
             }
+            let externals = lock(&externals);
+            // The user can refuse or revoke the machine before the value is in the file.
+            let is_refused = externals
+                .find(&id)
+                .is_some_and(|machine| machine.is_refused());
+            externals.start(&id, || !is_refused);
         });
         Ok(())
     }
 
     /// End all external machines.
     pub async fn close(&self) {
-        if let Some(watcher) = self
-            .watcher
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+        if let Some(watcher) = lock(&self.watcher).take() {
             watcher.abort();
         }
         let machines = {
@@ -346,5 +387,9 @@ impl Machines {
             // The only error is a panic of the task. Its process ended with it.
             let _ = task.await;
         }
+        let store = self.place.store.clone();
+        let finished = self.place.runtime.spawn_blocking(move || store.finish());
+        // The only error is a panic of a job.
+        let _ = finished.await;
     }
 }

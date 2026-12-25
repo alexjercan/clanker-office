@@ -461,13 +461,6 @@ pub struct View {
 }
 
 impl View {
-    /// The room without a window around it.
-    pub const ROOM: Self = Self {
-        scale: 1,
-        x: 0,
-        y: 0,
-    };
-
     pub fn fit(width: i32, height: i32) -> Self {
         let scale = (width / WIDTH).min(height / HEIGHT).max(1);
         Self {

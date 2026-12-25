@@ -2,11 +2,15 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+
+#[cfg_attr(unix, path = "state/unix.rs")]
+#[cfg_attr(windows, path = "state/windows.rs")]
+mod private;
 
 /// The state folder of this version.
 pub const APP_FOLDER: &str = "clanker-office-v2";
@@ -125,75 +129,14 @@ pub fn sha256_hex(data: &[u8]) -> String {
         .collect()
 }
 
+/// The full path of a file or folder that exists, without links.
+pub fn resolve(path: &Path) -> io::Result<PathBuf> {
+    path.canonicalize().map(private::usual_path)
+}
+
 /// The folder name of a project. The path must be resolved.
 pub fn project_key(project: &Path) -> String {
     sha256_hex(project.as_os_str().as_encoded_bytes())
-}
-
-#[cfg(unix)]
-mod private {
-    use std::fs::{DirBuilder, File, Metadata, OpenOptions};
-    use std::io;
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-    use std::path::Path;
-
-    const SHARED_BITS: u32 = 0o077;
-
-    pub fn create_folder(path: &Path) -> io::Result<()> {
-        DirBuilder::new().recursive(true).mode(0o700).create(path)
-    }
-
-    /// A new file is private. A link is an error.
-    pub fn options(options: &mut OpenOptions) -> &mut OpenOptions {
-        options
-            .mode(0o600)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
-    }
-
-    fn is_own(meta: &Metadata) -> bool {
-        meta.uid() == rustix::process::geteuid().as_raw() && meta.mode() & SHARED_BITS == 0
-    }
-
-    pub fn is_private_folder(meta: &Metadata) -> bool {
-        meta.is_dir() && is_own(meta)
-    }
-
-    pub fn is_private_file(meta: &Metadata) -> bool {
-        meta.is_file() && meta.nlink() == 1 && is_own(meta)
-    }
-
-    /// Make a rename permanent.
-    pub fn sync_folder(path: &Path) -> io::Result<()> {
-        File::open(path)?.sync_all()
-    }
-}
-
-#[cfg(not(unix))]
-mod private {
-    //! The local application data folder of Windows is already private.
-    use std::fs::{Metadata, OpenOptions, create_dir_all};
-    use std::io;
-    use std::path::Path;
-
-    pub fn create_folder(path: &Path) -> io::Result<()> {
-        create_dir_all(path)
-    }
-
-    pub fn options(options: &mut OpenOptions) -> &mut OpenOptions {
-        options
-    }
-
-    pub fn is_private_folder(meta: &Metadata) -> bool {
-        meta.is_dir()
-    }
-
-    pub fn is_private_file(meta: &Metadata) -> bool {
-        meta.is_file()
-    }
-
-    pub fn sync_folder(_: &Path) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 /// A folder that only the user can read. File names have no folder parts.
@@ -226,8 +169,7 @@ impl StateFolder {
     }
 
     fn check(path: PathBuf) -> Result<Self> {
-        let meta = fs::symlink_metadata(&path).map_err(StateError::io(&path))?;
-        if private::is_private_folder(&meta) {
+        if private::is_private_folder(&path).map_err(StateError::io(&path))? {
             Ok(Self { path })
         } else {
             Err(StateError::NotPrivate(path))
@@ -252,12 +194,18 @@ impl StateFolder {
         let file = private::options(options)
             .open(&path)
             .map_err(StateError::io(&path))?;
-        let meta = file.metadata().map_err(StateError::io(&path))?;
-        if private::is_private_file(&meta) {
+        if private::is_private_file(&file).map_err(StateError::io(&path))? {
             Ok(file)
         } else {
             Err(StateError::NotPrivate(path))
         }
+    }
+
+    /// Open a file. Create it if it is missing.
+    fn create_or_open(&self, name: &str, options: &mut OpenOptions) -> Result<File> {
+        let path = self.file(name);
+        private::create_file(&path).map_err(StateError::io(&path))?;
+        self.open_file(name, options.create(true))
     }
 
     /// `None` if there is no such file.
@@ -284,8 +232,8 @@ impl StateFolder {
         let temporary = format!("{name}{TEMPORARY_SUFFIX}");
         // A crash can leave this file.
         self.remove(&temporary)?;
-        let mut file =
-            self.open_file(&temporary, OpenOptions::new().write(true).create_new(true))?;
+        let mut options = OpenOptions::new();
+        let mut file = self.create_or_open(&temporary, options.write(true).truncate(true))?;
         file.write_all(data)
             .and_then(|()| file.sync_all())
             .and_then(|()| fs::rename(self.file(&temporary), &path))
@@ -296,8 +244,10 @@ impl StateFolder {
     /// Add data at the end. After an error the file has its old length.
     pub fn append(&self, name: &str, data: &[u8]) -> Result<()> {
         let path = self.file(name);
-        let mut file = self.open_file(name, OpenOptions::new().append(true).create(true))?;
-        let size = file.metadata().map_err(StateError::io(&path))?.len();
+        let mut options = OpenOptions::new();
+        // Not the append mode: Windows then permits no change of the length.
+        let mut file = self.create_or_open(name, options.read(true).write(true))?;
+        let size = file.seek(SeekFrom::End(0)).map_err(StateError::io(&path))?;
         file.write_all(data)
             .and_then(|()| file.sync_all())
             .inspect_err(|_| {
@@ -310,7 +260,7 @@ impl StateFolder {
     /// Create an empty private file for output that comes in parts. An older file goes away.
     pub fn create_file(&self, name: &str) -> Result<File> {
         self.remove(name)?;
-        self.open_file(name, OpenOptions::new().append(true).create(true))
+        self.create_or_open(name, OpenOptions::new().append(true))
     }
 
     /// Remove a file. A missing file is not an error.
@@ -326,14 +276,7 @@ impl StateFolder {
 
     fn lock_file(&self, name: &str) -> Result<File> {
         // Do not cut the file: the lock is on the file, not on its data.
-        self.open_file(
-            name,
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false),
-        )
+        self.create_or_open(name, OpenOptions::new().read(true).write(true))
     }
 
     /// `None` if another process holds the lock.
@@ -370,9 +313,10 @@ impl StateFolder {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     fn folder() -> (tempfile::TempDir, StateFolder) {
@@ -381,10 +325,12 @@ mod tests {
         (root, folder)
     }
 
+    #[cfg(unix)]
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
 
+    #[cfg(unix)]
     #[test]
     fn files_and_folders_are_private() {
         let (_root, folder) = folder();
@@ -406,9 +352,12 @@ mod tests {
     fn links_are_refused() {
         let (_root, folder) = folder();
         folder.replace("x", b"1").unwrap();
-        symlink(folder.file("x"), folder.file("link")).unwrap();
-        assert!(folder.read("link").is_err());
-        assert!(folder.append("link", b"2").is_err());
+        #[cfg(unix)]
+        {
+            symlink(folder.file("x"), folder.file("link")).unwrap();
+            assert!(folder.read("link").is_err());
+            assert!(folder.append("link", b"2").is_err());
+        }
         fs::hard_link(folder.file("x"), folder.file("hard")).unwrap();
         assert!(matches!(folder.read("x"), Err(StateError::NotPrivate(_))));
     }
@@ -443,6 +392,42 @@ mod tests {
         let path = root.path().join("none");
         assert_eq!(StateFolder::open(&path).unwrap(), None);
         assert!(!path.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_of_everybody_is_refused() {
+        let (root, folder) = folder();
+        assert!(StateFolder::open(folder.path()).unwrap().is_some());
+        // Files that other programs make have the access list of the system.
+        fs::write(folder.file("shared"), b"1").unwrap();
+        let access = std::process::Command::new("icacls")
+            .arg(folder.file("shared"))
+            .args(["/grant", "*S-1-1-0:F"])
+            .output();
+        assert!(access.is_ok(), "{access:?}");
+        assert!(matches!(
+            folder.read("shared"),
+            Err(StateError::NotPrivate(_))
+        ));
+        let shared = root.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        assert!(matches!(
+            StateFolder::create(&shared),
+            Err(StateError::NotPrivate(_))
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_resolved_path_has_the_usual_form() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = resolve(folder.path()).unwrap();
+        assert!(path.is_absolute() && !path.to_str().unwrap().starts_with(r"\\?"));
+        assert_eq!(
+            private::usual_path(PathBuf::from(r"\\?\UNC\server\share\a")),
+            Path::new(r"\\server\share\a")
+        );
     }
 
     #[test]

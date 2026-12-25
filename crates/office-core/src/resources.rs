@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+use crate::state::resolve;
+
 /// Set this to use another resource folder, such as the source tree.
 pub const RESOURCES_VARIABLE: &str = "OFFICE_RESOURCES";
 const INSTALLED_RESOURCES: &str = "../share/office";
@@ -33,7 +35,7 @@ impl Resources {
     }
 
     pub fn at(folder: PathBuf) -> Result<Self, ResourceError> {
-        match folder.canonicalize() {
+        match resolve(&folder) {
             Ok(folder) if folder.join(MARKER).is_file() => Ok(Self(folder)),
             _ => Err(ResourceError::Missing(folder)),
         }

@@ -32,7 +32,10 @@ const APP: &str = "Office";
 const OFFICE_WORKSPACE: u32 = 0x4000_0000;
 
 const ISSUE_OTHER_APP: &str = "Another app has browser review.";
+#[cfg(not(windows))]
 const ISSUE_UNAVAILABLE: &str = "Browser review is not available.";
+#[cfg(windows)]
+const ISSUE_UNAVAILABLE: &str = "Browser review is not available on Windows.";
 const ERROR_INVALID: &str = "The app rejected the request.";
 const ERROR_AGENT: &str =
     "The pinned agent is not in the connected app. Choose an agent for this tab again.";

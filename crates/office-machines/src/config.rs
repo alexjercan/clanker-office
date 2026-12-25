@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use office_core::ids::MachineId;
 use office_core::json;
 use office_core::machine::{BAY_COUNT, Bay, Skin, Sprite};
+use office_core::state::resolve;
 use office_core::text::has_line_control_characters;
 use serde::de::{Error, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -344,11 +345,8 @@ fn picture(project: &Path, path: &Path) -> Result<Sprite, String> {
         return Err("Use a relative path to a PNG file of the project.".into());
     }
     let show = |error: &dyn fmt::Display| format!("{}: {error}", path.display());
-    let project = project.canonicalize().map_err(|error| show(&error))?;
-    let file = project
-        .join(path)
-        .canonicalize()
-        .map_err(|error| show(&error))?;
+    let project = resolve(project).map_err(|error| show(&error))?;
+    let file = resolve(&project.join(path)).map_err(|error| show(&error))?;
     if !file.starts_with(&project) {
         return Err(show(&"The file is not in the project."));
     }

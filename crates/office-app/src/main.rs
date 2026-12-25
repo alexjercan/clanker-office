@@ -1,5 +1,8 @@
 //! Clanker Office: `office [folder]`.
 
+// Without this, Windows opens a terminal together with the window.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -8,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use office_app::app::App;
 use office_app::window;
 use office_core::resources::Resources;
-use office_core::state::Folders;
+use office_core::state::{Folders, resolve};
 use office_core::theme::Themes;
 use office_engine::{Office, OfficeOptions, Settings, idle_sleep};
 use office_harnesses::environment::Environment;
@@ -21,11 +24,34 @@ const BROWSER_HOST: &str = "clanker-browser-host";
 
 type Error = Box<dyn std::error::Error>;
 
+#[cfg(not(windows))]
+fn report(error: &str) {
+    eprintln!("{error}");
+}
+
+/// The app has no terminal on Windows.
+#[cfg(windows)]
+fn report(error: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    eprintln!("{error}");
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+    let (text, title) = (wide(error), wide("Office"));
+    // SAFETY: both texts have a zero at their ends. The box needs no window.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("office: {error}");
+            report(&format!("office: {error}"));
             ExitCode::FAILURE
         }
     }
@@ -39,8 +65,7 @@ fn folder() -> Result<(PathBuf, bool), Error> {
         return Err(USAGE.into());
     }
     let path = folder.as_deref().map_or(Path::new("."), Path::new);
-    let full = path
-        .canonicalize()
+    let full = resolve(path)
         .map_err(|error| format!("Could not open the folder {}: {error}", path.display()))?;
     if !full.is_dir() {
         return Err(format!("This is not a folder: {}", full.display()).into());
@@ -48,25 +73,30 @@ fn folder() -> Result<(PathBuf, bool), Error> {
     Ok((full, folder.is_some()))
 }
 
+/// Windows sends no signals to an app with a window.
+#[cfg(windows)]
+#[allow(clippy::unnecessary_wraps, reason = "Unix can fail here")]
+fn stop_on_signals(_: &Runtime) -> Result<Arc<AtomicBool>, Error> {
+    Ok(Arc::default())
+}
+
 /// A signal ends the app like the button of the window, so that the agents stop and the state is saved.
+#[cfg(unix)]
 fn stop_on_signals(runtime: &Runtime) -> Result<Arc<AtomicBool>, Error> {
+    use tokio::signal::unix::{SignalKind, signal};
     let stops = Arc::new(AtomicBool::new(false));
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        let _runtime = runtime.enter();
-        for kind in [
-            SignalKind::terminate(),
-            SignalKind::interrupt(),
-            SignalKind::hangup(),
-        ] {
-            let mut signal = signal(kind)?;
-            let stops = stops.clone();
-            runtime.spawn(async move {
-                signal.recv().await;
-                stops.store(true, Ordering::Relaxed);
-            });
-        }
+    let _runtime = runtime.enter();
+    for kind in [
+        SignalKind::terminate(),
+        SignalKind::interrupt(),
+        SignalKind::hangup(),
+    ] {
+        let mut signal = signal(kind)?;
+        let stops = stops.clone();
+        runtime.spawn(async move {
+            signal.recv().await;
+            stops.store(true, Ordering::Relaxed);
+        });
     }
     Ok(stops)
 }
@@ -80,6 +110,7 @@ fn run() -> Result<(), Error> {
         .enable_all()
         .build()?;
     let stops = stop_on_signals(&runtime)?;
+    let stops = || stops.load(Ordering::Relaxed);
     let idle_sleep = idle_sleep(&environment)?;
     let host = std::env::current_exe()?.with_file_name(BROWSER_HOST);
 
@@ -87,7 +118,7 @@ fn run() -> Result<(), Error> {
     let themes = match Themes::load(&resources) {
         Ok(themes) => themes,
         Err(error) => {
-            window::show_error(&mut raylib, &thread, &error);
+            window::show_error(&mut raylib, &thread, &error, stops);
             return Err(error.into());
         }
     };
@@ -109,11 +140,9 @@ fn run() -> Result<(), Error> {
     if opens {
         app.open(&folder);
     }
-    let result = window::run(&mut raylib, &thread, &resources, &mut app, || {
-        stops.load(Ordering::Relaxed)
-    });
+    let result = window::run(&mut raylib, &thread, &resources, &mut app, stops);
     if let Err(error) = &result {
-        window::show_error(&mut raylib, &thread, &error.to_string());
+        window::show_error(&mut raylib, &thread, &error.to_string(), stops);
     }
     // The window goes away first. The agents can need some time to stop.
     drop(app);

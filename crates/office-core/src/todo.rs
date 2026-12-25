@@ -425,11 +425,6 @@ impl TodoTree {
             .map(Todo::id)
     }
 
-    /// True if the agent has open work that it can start now.
-    pub fn has_work_for(&self, agent: AgentId, unassigned: bool) -> bool {
-        self.claim_candidate(agent, unassigned).is_some()
-    }
-
     fn rebuild(&mut self) {
         self.first = None;
         self.progress = Progress::default();
@@ -796,7 +791,7 @@ mod tests {
         assert_eq!(tree.claim_candidate(agent(1), true), Some(id(3)));
         assert_eq!(tree.claim_candidate(agent(1), false), None);
         tree.unassign(agent(2));
-        assert!(!tree.has_work_for(agent(2), false));
+        assert_eq!(tree.claim_candidate(agent(2), false), None);
     }
 
     #[test]

@@ -9,4 +9,4 @@ nix run . -- ~/path/to/project
 ```
 
 Run `nix run .` without a folder to open the building directory.
-Use `nix develop` for a shell with the build tools, then `cargo run -- ~/path/to/project`.
+See [Development](clanker/development.md) for tests, the Linux AppImage and the Windows ZIP.

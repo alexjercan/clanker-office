@@ -19,7 +19,7 @@ use office_harnesses::launch::Launch;
 use office_harnesses::process::{ErrorOutput, Process};
 use serde_json::{Map, Value};
 use tokio::runtime::Handle;
-use tokio::sync::oneshot::{self, error::TryRecvError};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::client::{self, CALL_TIME, Client};
@@ -46,6 +46,8 @@ pub(crate) struct Place {
 }
 
 struct State {
+    /// The number of the last start or stop. An older task must not change the state.
+    run: u64,
     status: MachineStatus,
     tools: Arc<Vec<Tool>>,
     calls: VecDeque<MachineCall>,
@@ -160,6 +162,17 @@ fn shown_result(reply: &Reply) -> String {
     parts.join("\n")
 }
 
+impl State {
+    /// The agents have no tools of this machine now.
+    fn end(&mut self, status: Option<MachineStatus>) {
+        if let Some(status) = status {
+            self.status = status;
+        }
+        self.tools = Arc::default();
+        self.connection = None;
+    }
+}
+
 impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
@@ -176,12 +189,31 @@ impl Shared {
         (self.place.changed)(tools_changed);
     }
 
-    fn end(&self, status: MachineStatus) {
+    /// End the current run and begin another one, also if it never starts a program.
+    fn begin(&self, status: Option<MachineStatus>) -> u64 {
+        let mut run = 0;
         self.update(|state| {
-            state.status = status;
-            state.tools = Arc::default();
-            state.connection = None;
+            state.run += 1;
+            run = state.run;
+            state.end(status);
         });
+        run
+    }
+
+    /// Change the state if this run is still the current one.
+    fn update_run(&self, run: u64, change: impl FnOnce(&mut State)) -> bool {
+        let mut is_current = false;
+        self.update(|state| {
+            is_current = state.run == run;
+            if is_current {
+                change(state);
+            }
+        });
+        is_current
+    }
+
+    fn end(&self, run: u64, status: MachineStatus) {
+        self.update_run(run, |state| state.end(Some(status)));
     }
 
     /// The machine can start only with an approval of its form at this time.
@@ -209,8 +241,8 @@ impl Shared {
             .collect()
     }
 
-    /// Start the program. The caller checked the approval just before.
-    fn spawn(&self, secrets: &mut Secrets) -> Result<Process, String> {
+    /// All for the start of the program, and the secret variables of the office environment.
+    fn launch(&self, secrets: &mut Secrets) -> Result<Launch, String> {
         let place = &self.place;
         let program = trust::find_program(&self.config, &place.project, &place.environment)?;
         let mut environment = place.environment.clone();
@@ -230,44 +262,49 @@ impl Shared {
         for (name, value) in secrets.iter() {
             environment.set(name, value);
         }
-        let launch = Launch {
+        Ok(Launch {
             program,
             arguments: self.config.args.iter().map(OsString::from).collect(),
             environment,
-        };
-        Process::start(&launch, &place.project, ErrorOutput::Capture)
-            .map_err(|error| format!("{}: {error}", self.config.command))
+        })
     }
 
-    async fn run(self: Arc<Self>, mut stop: oneshot::Receiver<()>) {
+    /// `run` is the number of this start. The user can stop the machine at any time, and then this task must
+    /// not change the state again.
+    async fn run(self: Arc<Self>, run: u64, mut stop: oneshot::Receiver<()>) {
         let this = Arc::clone(&self);
         let started = tokio::task::spawn_blocking(move || this.check()).await;
-        // The user can stop the machine during the check.
-        if stop.try_recv() != Err(TryRecvError::Empty) {
-            return;
-        }
         let (approval, mut secrets) = match started {
             Ok(Ok((Trust::Approved, approval, secrets))) => (approval, secrets),
             Ok(Ok((_, approval, secrets))) => {
                 let names = self.secret_names(&secrets);
-                self.update(|state| {
+                self.update_run(run, |state| {
                     state.approval = Some(approval);
                     state.secrets = names;
+                    state.end(Some(MachineStatus::NeedsApproval));
                 });
-                return self.end(MachineStatus::NeedsApproval);
+                return;
             }
-            Ok(Err(error)) => return self.end(MachineStatus::Failed(error)),
-            Err(error) => return self.end(MachineStatus::Failed(error.to_string())),
+            Ok(Err(error)) => return self.end(run, MachineStatus::Failed(error)),
+            Err(error) => return self.end(run, MachineStatus::Failed(error.to_string())),
         };
         let names = self.secret_names(&secrets);
-        self.update(|state| {
+        let launch = self.launch(&mut secrets);
+        // The last look before the program starts. A stop or a revoke before this point has a new number.
+        let is_current = self.update_run(run, |state| {
             state.approval = Some(approval);
             state.secrets = names;
-            state.status = MachineStatus::Starting;
         });
-        let mut process = match self.spawn(&mut secrets) {
+        if !is_current {
+            return;
+        }
+        let started = launch.and_then(|launch| {
+            Process::start(&launch, &self.place.project, ErrorOutput::Capture)
+                .map_err(|error| format!("{}: {error}", self.config.command))
+        });
+        let mut process = match started {
             Ok(process) => process,
-            Err(error) => return self.end(MachineStatus::Failed(error)),
+            Err(error) => return self.end(run, MachineStatus::Failed(error)),
         };
         let secrets = Arc::new(secrets);
         let (Some(input), Some(output), Some(errors)) = (
@@ -275,9 +312,8 @@ impl Shared {
             process.take_output(),
             process.take_errors(),
         ) else {
-            return self.end(MachineStatus::Failed(
-                "The machine has no input or output.".into(),
-            ));
+            let error = "The machine has no input or output.";
+            return self.end(run, MachineStatus::Failed(error.into()));
         };
         let last_error = client::read_errors(errors);
         let (client, mut ended) = Client::start(input, output);
@@ -302,13 +338,15 @@ impl Shared {
             match result {
                 None => break None,
                 Some(Err(error)) => break Some(error),
-                Some(Ok(tools)) => self.update(|state| {
-                    state.status = MachineStatus::Ready;
-                    if *state.tools != tools {
-                        state.tools = Arc::new(tools);
-                    }
-                    state.connection = Some(connection.clone());
-                }),
+                Some(Ok(tools)) => {
+                    self.update_run(run, |state| {
+                        state.status = MachineStatus::Ready;
+                        if *state.tools != tools {
+                            state.tools = Arc::new(tools);
+                        }
+                        state.connection = Some(connection.clone());
+                    });
+                }
             }
             result = tokio::select! {
                 _ = &mut stop => None,
@@ -326,15 +364,12 @@ impl Shared {
             };
         };
         // Stop new calls first, because the end of the process takes some time.
-        self.update(|state| {
-            state.connection = None;
-            state.tools = Arc::default();
-        });
+        self.update_run(run, |state| state.end(None));
         process.stop().await;
         if let Some(reason) = failure {
             let detail = lock(&last_error).clone();
             let text = one_line(&secrets.hide(&format!("{reason} {detail}")), ERROR_MAX);
-            self.end(MachineStatus::Failed(text));
+            self.end(run, MachineStatus::Failed(text));
         }
     }
 
@@ -392,6 +427,7 @@ impl External {
                 config,
                 place,
                 state: Mutex::new(State {
+                    run: 0,
                     status: MachineStatus::Starting,
                     tools: Arc::default(),
                     calls: VecDeque::new(),
@@ -414,20 +450,26 @@ impl External {
         let mut running = lock(&self.running);
         let last = running.take();
         let shared = Arc::clone(&self.shared);
+        let run = shared.begin(Some(MachineStatus::Starting));
         let task = self.shared.place.runtime.spawn(async move {
             if let Some(Running { stop, task }) = last {
                 drop(stop);
                 let _ = task.await;
             }
-            shared.update(|state| state.status = MachineStatus::Starting);
-            shared.run(stopped).await;
+            shared.run(run, stopped).await;
         });
         *running = Some(Running { stop, task });
     }
 
     /// End the program. The task ends after the process.
     pub(crate) fn stop(&self) -> Option<JoinHandle<()>> {
-        let Running { stop, task } = lock(&self.running).take()?;
+        self.end_run(None)
+    }
+
+    fn end_run(&self, status: Option<MachineStatus>) -> Option<JoinHandle<()>> {
+        let mut running = lock(&self.running);
+        self.shared.begin(status);
+        let Running { stop, task } = running.take()?;
         drop(stop);
         Some(task)
     }
@@ -438,8 +480,11 @@ impl External {
     }
 
     pub(crate) fn refuse(&self) {
-        drop(self.stop());
-        self.shared.end(MachineStatus::Refused);
+        drop(self.end_run(Some(MachineStatus::Refused)));
+    }
+
+    pub(crate) fn is_refused(&self) -> bool {
+        self.shared.state().status == MachineStatus::Refused
     }
 
     /// A call of the user from the inspector window.

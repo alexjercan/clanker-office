@@ -2,7 +2,7 @@
 
 use office_core::agent::AgentSummary;
 use office_core::api::{Command, Outcome};
-use office_core::ids::{AgentId, MachineId};
+use office_core::ids::AgentId;
 use office_sim::sim::Sim;
 
 use super::canvas::Rect;
@@ -156,10 +156,6 @@ impl Prop {
 
     pub fn message(&self) -> &str {
         self.message.text()
-    }
-
-    pub fn is_machine(&self, id: &MachineId) -> bool {
-        matches!(&self.page, Page::Machine(inspector) if inspector.machine() == id)
     }
 
     /// Another thread still reads a file for the window.

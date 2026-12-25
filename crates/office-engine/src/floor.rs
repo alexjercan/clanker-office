@@ -21,7 +21,7 @@ use office_core::machine::MachinesView;
 use office_core::question::QuestionItem;
 use office_core::resources::Resources;
 use office_core::settings::FloorSettings;
-use office_core::state::{Folders, StateFolder, StateLock};
+use office_core::state::{Folders, StateFolder, StateLock, resolve};
 use office_core::time;
 use office_core::todo::{TodoChange, TodoTree};
 use office_core::transcript::TranscriptView;
@@ -31,7 +31,7 @@ use office_harnesses::launch;
 use office_harnesses::probe::Probe;
 use office_harnesses::protocol::McpAccess;
 use office_harnesses::session::{Session, SessionOptions, StartError};
-use office_machines::{MachineOptions, Machines};
+use office_machines::{MachineOptions, Machines, TrustStore};
 use office_mcp::Server;
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, watch};
@@ -71,6 +71,7 @@ enum Stage {
 #[derive(Clone)]
 pub(crate) struct Common {
     pub folders: Folders,
+    pub trust: TrustStore,
     pub resources: Resources,
     pub environment: Environment,
     pub runtime: Handle,
@@ -134,7 +135,7 @@ impl Shared {
             let notify = me.clone();
             let machines = Machines::new(MachineOptions {
                 project: project.clone(),
-                folders: common.folders.clone(),
+                trust: common.trust.clone(),
                 environment: common.environment.clone(),
                 runtime: common.runtime.clone(),
                 notify: Arc::new(move |text| {
@@ -824,11 +825,7 @@ impl FloorHost for Shared {
         }
         let mut files = Vec::new();
         for path in paths {
-            let path = self
-                .project
-                .join(path)
-                .canonicalize()
-                .map_err(|_| text::FILE_PATH)?;
+            let path = resolve(&self.project.join(path)).map_err(|_| text::FILE_PATH)?;
             // The kind comes first, because the open of a pipe can wait for ever.
             let readable = path.metadata().is_ok_and(|data| data.is_file())
                 && std::fs::File::open(&path).is_ok();

@@ -309,10 +309,6 @@ impl App {
         self.floors.get(&self.active?)?.bubble.as_ref()
     }
 
-    pub fn bubble_mut(&mut self) -> Option<&mut Bubble> {
-        self.floors.get_mut(&self.active?)?.bubble.as_mut()
-    }
-
     pub fn computer(&self) -> Option<&Computer> {
         self.floors.get(&self.active?)?.computer.as_ref()
     }

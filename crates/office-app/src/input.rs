@@ -128,6 +128,16 @@ impl Input {
                 events.push((key, modifiers));
             }
         }
+        // Raylib does not tell when a modifier went up. Only a key after that gives a character.
+        if !poll.modifiers.is_shortcut() {
+            let after = events
+                .iter_mut()
+                .rev()
+                .filter(|(key, _)| types_text(*key, Modifiers::default()))
+                .take(poll.text.len())
+                .filter(|(_, modifiers)| modifiers.is_shortcut());
+            after.for_each(|(_, modifiers)| *modifiers = poll.modifiers);
+        }
         let typing = events
             .iter()
             .filter(|(key, modifiers)| types_text(*key, *modifiers))
@@ -439,5 +449,30 @@ mod tests {
         });
         input.begin_frame();
         assert!(!input.step(Key::KEY_BACKSPACE));
+    }
+
+    /// Raylib does not tell when a modifier went up. A shortcut gives no character, but text does.
+    #[test]
+    fn text_after_a_released_modifier_is_no_shortcut() {
+        let mut input = Input::default();
+        input.add(Poll {
+            keys: vec![Key::KEY_LEFT_CONTROL],
+            modifiers: CONTROL,
+            ..Poll::default()
+        });
+        input.add(Poll {
+            keys: vec![Key::KEY_V, Key::KEY_SPACE, Key::KEY_A],
+            text: vec![' ', 'a'],
+            ..Poll::default()
+        });
+        input.begin_frame();
+        assert!(input.wants_paste());
+        assert_eq!(input.take_character(), None);
+        input.begin_frame();
+        assert!(!input.control());
+        assert_eq!(input.take_character(), Some(' '));
+        assert_eq!(input.take_character(), Some('a'));
+        input.begin_frame();
+        assert!(!input.is_waiting() && !input.pressed(Key::KEY_A));
     }
 }

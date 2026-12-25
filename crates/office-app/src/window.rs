@@ -15,7 +15,7 @@ use crate::app::App;
 use crate::desktop::Desktop;
 use crate::input::{Key, Modifiers, Poll};
 use crate::render::{RenderError, Renderer};
-use crate::sound::{Device, Sounds};
+use crate::sound::Sounds;
 use crate::ui::canvas::{Canvas, Point};
 use crate::ui::clock::Clock;
 use crate::ui::{Screen, text_size};
@@ -125,8 +125,7 @@ pub fn run(
     stops: impl Fn() -> bool,
 ) -> Result<(), RenderError> {
     let mut renderer = Renderer::load(window, thread, resources)?;
-    let device = Device::default();
-    let mut sounds = Sounds::new(&device, resources);
+    let mut sounds = Sounds::new(resources);
     let desktop = Desktop::default();
     let start = Instant::now();
     let mut last = start;
@@ -210,8 +209,13 @@ pub fn run(
 }
 
 /// Show an error that makes the room impossible, until the user closes the window.
-pub fn show_error(window: &mut RaylibHandle, thread: &RaylibThread, text: &str) {
-    while !window.window_should_close() {
+pub fn show_error(
+    window: &mut RaylibHandle,
+    thread: &RaylibThread,
+    text: &str,
+    stops: impl Fn() -> bool,
+) {
+    while !window.window_should_close() && !stops() {
         let mut target = window.begin_drawing(thread);
         target.clear_background(BACKGROUND);
         target.draw_text(

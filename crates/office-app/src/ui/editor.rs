@@ -82,10 +82,6 @@ impl Layout {
         self.first_height
     }
 
-    pub fn row_count(&self) -> usize {
-        self.rows.len()
-    }
-
     /// The first visible row at the end of the text.
     pub fn last_top(&self) -> usize {
         self.rows.len() - self.visible
@@ -783,11 +779,11 @@ mod tests {
     fn a_long_line_wraps_and_the_field_grows() {
         let mut field = Field::new(GROW, &"a".repeat(45));
         field.frame();
-        assert_eq!(field.layout.row_count(), 3);
+        assert_eq!(field.layout.rows.len(), 3);
         assert_eq!(field.layout.rect.height, (FIELD_HEIGHT + 2 * 21) as f32);
         assert_eq!(field.layout.rect.bottom(), 200.0);
         field.typed("\u{e9}\u{e9}").key(Key::KEY_ENTER, SHIFT);
-        assert_eq!((field.layout.row_count(), field.editor.top), (4, 1));
+        assert_eq!((field.layout.rows.len(), field.editor.top), (4, 1));
         assert_eq!(field.layout.rect.bottom(), 200.0);
         // Up keeps the column. A wrapped row has two positions for its end.
         field.key(Key::KEY_UP, PLAIN).key(Key::KEY_END, PLAIN);
@@ -821,7 +817,7 @@ mod tests {
         assert_eq!(field.editor.left, 10);
         field.key(Key::KEY_HOME, PLAIN);
         assert_eq!(field.editor.left, 0);
-        assert_eq!(field.layout.row_count(), 1);
+        assert_eq!(field.layout.rows.len(), 1);
     }
 
     #[test]

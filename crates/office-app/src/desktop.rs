@@ -1,19 +1,16 @@
 //! Open files with the default application of the desktop.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 #[cfg(target_os = "macos")]
 const OPENER: &str = "open";
 #[cfg(windows)]
-const OPENER: &str = "explorer";
+const OPENER: &str = "The Windows shell";
 #[cfg(not(any(windows, target_os = "macos")))]
 const OPENER: &str = "xdg-open";
 
 const FAILED: &str = "Could not open the file in its default application.";
-/// The code of `explorer` does not tell if it worked.
-const HAS_RESULT: bool = !cfg!(windows);
 
 /// It starts the applications, and it collects their problems.
 #[derive(Debug)]
@@ -25,6 +22,54 @@ pub struct Desktop {
 impl Default for Desktop {
     fn default() -> Self {
         Self::new(OPENER)
+    }
+}
+
+/// Wait until the program ends.
+#[cfg(not(windows))]
+fn start(program: &str, path: &Path) -> Result<(), String> {
+    use office_harnesses::environment::Environment;
+    use std::process::{Command, Stdio};
+    let status = Command::new(program)
+        .arg(path)
+        .env_clear()
+        .envs(Environment::inherit().iter())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|error| format!("{program}: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{program} ended with {status}."))
+    }
+}
+
+#[cfg(windows)]
+fn start(program: &str, path: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    /// Larger results are good.
+    const LAST_ERROR: usize = 32;
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: the path has a zero at its end. The other pointers can be null.
+    let result = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            null(),
+            path.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    } as usize;
+    if result > LAST_ERROR {
+        Ok(())
+    } else {
+        Err(format!("{program} gave the error {result}."))
     }
 }
 
@@ -46,19 +91,11 @@ impl Desktop {
         if !path.is_absolute() || !path.exists() {
             return fail(&format!("There is no file {}.", path.display()));
         }
-        let mut command = Command::new(&self.program);
-        command
-            .arg(path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let program = self.program.clone();
-        std::thread::spawn(move || match command.status() {
-            Ok(status) if HAS_RESULT && !status.success() => {
-                fail(&format!("{program} ended with {status}."));
+        let (program, path) = (self.program.clone(), path.to_owned());
+        std::thread::spawn(move || {
+            if let Err(reason) = start(&program, &path) {
+                fail(&reason);
             }
-            Ok(_) => {}
-            Err(error) => fail(&format!("{program}: {error}")),
         });
     }
 

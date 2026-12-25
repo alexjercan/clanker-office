@@ -1,7 +1,9 @@
 //! Play the sounds of the office.
 
-use std::cell::OnceCell;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use office_core::resources::Resources;
@@ -10,25 +12,16 @@ use raylib::prelude::{RaylibAudio, RaylibHandle, Sound};
 
 const FOLDER: &str = "assets/office/sfx";
 const EXTENSION: &str = "wav";
+const SOUND_TYPE: &str = ".wav";
 const VOLUME: f32 = 0.49;
 /// Up and down, in parts of `PITCH_UNIT`.
 const PITCH_JITTER: i32 = 40;
 const PITCH_UNIT: f32 = 1000.0;
-
-/// The audio device. It opens for the first floor with sounds.
-#[derive(Default)]
-pub struct Device(OnceCell<Result<RaylibAudio, String>>);
-
-impl Device {
-    fn open(&self) -> Result<&RaylibAudio, String> {
-        let audio = self.0.get_or_init(|| {
-            RaylibAudio::init_audio_device().map_err(|error| {
-                format!("Could not open the audio device. There are no sounds. {error}")
-            })
-        });
-        audio.as_ref().map_err(Clone::clone)
-    }
-}
+const THREAD: &str = "sounds";
+/// Nobody wants to hear a sound so late, for example after a slow start of the device.
+const LATE: Duration = Duration::from_millis(300);
+/// PipeWire can wait forever when a device opens or closes. The app must end nevertheless.
+const CLOSE_LIMIT: Duration = Duration::from_secs(1);
 
 /// One text for all files, so that the user reads only one notice.
 fn missing_files(errors: &[String]) -> Option<String> {
@@ -51,67 +44,166 @@ impl Cooldowns {
     }
 }
 
-pub struct Sounds<'a> {
-    device: &'a Device,
-    folder: std::path::PathBuf,
-    /// `None` until the first floor with sounds.
-    loaded: Option<HashMap<Cue, Sound<'a>>>,
+/// A sound that the player must start.
+struct Request {
+    cue: Cue,
+    pitch: f32,
+    at: Instant,
+}
+
+/// Returns the sounds that work, and a text for the user if some do not work.
+fn load<'a>(device: &'a RaylibAudio, folder: &Path) -> (HashMap<Cue, Sound<'a>>, Option<String>) {
+    let mut sounds = HashMap::new();
+    let mut errors = Vec::new();
+    for cue in Cue::ALL {
+        let path = folder.join(cue.file()).with_extension(EXTENSION);
+        let sound = std::fs::read(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| {
+                device
+                    .new_wave_from_memory(SOUND_TYPE, &bytes)
+                    .and_then(|wave| device.new_sound_from_wave(&wave))
+                    .map_err(|error| error.to_string())
+            });
+        match sound {
+            Ok(sound) => {
+                sounds.insert(*cue, sound);
+            }
+            Err(error) => errors.push(format!("{}: {error}", path.display())),
+        }
+    }
+    (sounds, missing_files(&errors))
+}
+
+/// The work of the player thread, until the window is gone.
+fn play_all(folder: &Path, requests: &Receiver<Request>, problems: &Sender<String>) {
+    let device = match RaylibAudio::init_audio_device() {
+        Ok(device) => device,
+        Err(error) => {
+            // Nobody reads this at the end of the app.
+            let _ = problems.send(format!(
+                "Could not open the audio device. There are no sounds. {error}"
+            ));
+            return;
+        }
+    };
+    device.set_master_volume(VOLUME);
+    let (sounds, problem) = load(&device, folder);
+    if let Some(problem) = problem {
+        let _ = problems.send(problem);
+    }
+    while let Ok(Request { cue, pitch, at }) = requests.recv() {
+        let Some(sound) = sounds.get(&cue).filter(|_| at.elapsed() < LATE) else {
+            continue;
+        };
+        sound.set_pitch(pitch);
+        sound.play();
+    }
+}
+
+struct Player {
+    requests: Option<Sender<Request>>,
+    problems: Receiver<String>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Player {
+    fn start(folder: PathBuf) -> std::io::Result<Self> {
+        Self::with(move |requests, problems| play_all(&folder, requests, problems))
+    }
+
+    fn with(
+        work: impl FnOnce(&Receiver<Request>, &Sender<String>) + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let (requests, received) = channel();
+        let (sender, problems) = channel();
+        let thread = thread::Builder::new()
+            .name(THREAD.to_owned())
+            .spawn(move || work(&received, &sender))?;
+        Ok(Self {
+            requests: Some(requests),
+            problems,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Player {
+    /// Returns false if the device does not close in time.
+    fn close(&mut self) -> bool {
+        self.requests = None;
+        let end = Instant::now() + CLOSE_LIMIT;
+        loop {
+            // The thread drops its sender after it closed the device.
+            match self
+                .problems
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+            {
+                Ok(_) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => return false,
+            }
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        true
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        if !self.close() {
+            eprintln!("office: The audio device did not close.");
+        }
+    }
+}
+
+/// The first sound starts a thread, because the audio device can need a long time to open.
+pub struct Sounds {
+    folder: PathBuf,
+    player: Option<Player>,
+    has_failed: bool,
     cooldowns: Cooldowns,
 }
 
-impl<'a> Sounds<'a> {
-    pub fn new(device: &'a Device, resources: &Resources) -> Self {
+impl Sounds {
+    pub fn new(resources: &Resources) -> Self {
         Self {
-            device,
             folder: resources.path(FOLDER),
-            loaded: None,
+            player: None,
+            has_failed: false,
             cooldowns: Cooldowns::default(),
         }
     }
 
-    /// Returns the sounds that work, and a text for the user if some do not work.
-    fn load(&self) -> (HashMap<Cue, Sound<'a>>, Option<String>) {
-        let device = match self.device.open() {
-            Ok(device) => device,
-            Err(error) => return (HashMap::new(), Some(error)),
-        };
-        device.set_master_volume(VOLUME);
-        let mut sounds = HashMap::new();
-        let mut errors = Vec::new();
-        for cue in Cue::ALL {
-            let path = self.folder.join(cue.file()).with_extension(EXTENSION);
-            match device.new_sound(&path.to_string_lossy()) {
-                Ok(sound) => {
-                    sounds.insert(*cue, sound);
+    /// Returns a problem with the device or the files for the user. Each problem comes only one time.
+    pub fn play(&mut self, window: &RaylibHandle, cues: &[Cue]) -> Option<String> {
+        if !cues.is_empty() && self.player.is_none() && !self.has_failed {
+            match Player::start(self.folder.clone()) {
+                Ok(player) => self.player = Some(player),
+                Err(error) => {
+                    self.has_failed = true;
+                    return Some(format!("Could not start the sounds: {error}"));
                 }
-                Err(error) => errors.push(format!("{}: {error}", path.display())),
             }
         }
-        (sounds, missing_files(&errors))
-    }
-
-    /// Returns a problem with the device or the files for the user. It comes only one time.
-    pub fn play(&mut self, window: &RaylibHandle, cues: &[Cue]) -> Option<String> {
-        if cues.is_empty() {
-            return None;
-        }
-        let mut problem = None;
-        if self.loaded.is_none() {
-            let (sounds, error) = self.load();
-            self.loaded = Some(sounds);
-            problem = error;
-        }
-        let now = Instant::now();
+        let player = self.player.as_ref()?;
+        let at = Instant::now();
         for cue in cues {
-            let sound = self.loaded.as_ref().and_then(|sounds| sounds.get(cue));
-            let Some(sound) = sound.filter(|_| self.cooldowns.start(*cue, now)) else {
-                continue;
-            };
-            let jitter: i32 = window.get_random_value(-PITCH_JITTER..=PITCH_JITTER);
-            sound.set_pitch(1.0 + jitter as f32 / PITCH_UNIT);
-            sound.play();
+            if self.cooldowns.start(*cue, at) {
+                let jitter: i32 = window.get_random_value(-PITCH_JITTER..=PITCH_JITTER);
+                let pitch = 1.0 + jitter as f32 / PITCH_UNIT;
+                let request = Request {
+                    cue: *cue,
+                    pitch,
+                    at,
+                };
+                // Without a device the player has ended. The user has its text.
+                let _ = player.requests.as_ref()?.send(request);
+            }
         }
-        problem
+        player.problems.try_recv().ok()
     }
 }
 
@@ -124,6 +216,32 @@ mod tests {
         assert_eq!(missing_files(&[]), None);
         let text = missing_files(&["a.wav: gone".into(), "b.wav: gone".into()]).unwrap();
         assert_eq!(text, "Could not load all sounds.\na.wav: gone\nb.wav: gone");
+    }
+
+    #[test]
+    fn a_device_that_hangs_does_not_stop_the_exit() {
+        let (_never, forever) = channel::<()>();
+        let mut player = Player::with(move |_, _| {
+            let _ = forever.recv();
+        })
+        .unwrap();
+        let start = Instant::now();
+        assert!(!player.close());
+        assert!(start.elapsed() < 3 * CLOSE_LIMIT);
+    }
+
+    #[test]
+    fn the_exit_waits_until_the_device_is_closed() {
+        let (closed, sees_closed) = channel();
+        let mut player = Player::with(move |requests, problems| {
+            while requests.recv().is_ok() {}
+            problems.send("A late problem.".to_owned()).unwrap();
+            thread::sleep(CLOSE_LIMIT / 10);
+            closed.send(()).unwrap();
+        })
+        .unwrap();
+        assert!(player.close());
+        assert!(sees_closed.try_recv().is_ok());
     }
 
     #[test]

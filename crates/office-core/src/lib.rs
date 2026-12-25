@@ -8,7 +8,6 @@ pub mod credential;
 pub mod event;
 pub mod floor;
 pub mod harness;
-pub mod health;
 pub mod host;
 pub mod ids;
 pub mod import;

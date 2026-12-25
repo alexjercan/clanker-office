@@ -225,7 +225,12 @@ fn props_are_in_the_order_of_their_bottom() {
 
 #[test]
 fn the_view_uses_the_largest_whole_scale() {
-    assert_eq!(View::fit(WIDTH, HEIGHT), View::ROOM);
+    let room = View {
+        scale: 1,
+        x: 0,
+        y: 0,
+    };
+    assert_eq!(View::fit(WIDTH, HEIGHT), room);
     assert_eq!(View::fit(WIDTH * 2 - 1, HEIGHT * 2).scale, 1);
     assert_eq!(View::fit(WIDTH * 2, HEIGHT * 2).scale, 2);
     assert_eq!(View::fit(WIDTH * 3, HEIGHT * 4).scale, 3);

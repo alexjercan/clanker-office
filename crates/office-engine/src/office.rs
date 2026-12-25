@@ -15,8 +15,9 @@ use office_core::ids::{AgentId, FloorId};
 use office_core::recent::{RecentFile, RecentFloors};
 use office_core::resources::Resources;
 use office_core::settings::{FloorSettings, Loaded};
-use office_core::state::{Folders, StateFolder};
+use office_core::state::{Folders, StateFolder, resolve};
 use office_harnesses::environment::Environment;
+use office_machines::TrustStore;
 use office_mcp::browser::bridge::{
     Bridge, BridgeOptions, Delivery, ReviewAgent, ReviewFloor, ReviewHost,
 };
@@ -135,6 +136,7 @@ impl Office {
                 me: me.clone(),
                 common: Common {
                     folders: folders.clone(),
+                    trust: TrustStore::new(folders.clone()),
                     resources,
                     environment,
                     runtime: runtime.clone(),
@@ -217,9 +219,8 @@ impl Inner {
         answer: Option<OpenAnswer>,
     ) -> Result<OpenState, String> {
         let project = blocking(move || {
-            let path = project
-                .canonicalize()
-                .map_err(|error| format!("{}: {error}", project.display()))?;
+            let path =
+                resolve(&project).map_err(|error| format!("{}: {error}", project.display()))?;
             if path.is_dir() {
                 Ok(path)
             } else {

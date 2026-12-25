@@ -1,0 +1,16 @@
+//! The real program under its own X server, with real input and fakes for the harnesses. It needs the
+//! tools of `nix develop .#ci`.
+
+#![cfg(target_os = "linux")]
+
+#[path = "../../../office-engine/tests/common/mod.rs"]
+mod world;
+
+mod agents;
+mod floors;
+mod life;
+mod machines;
+mod props;
+mod screen;
+mod settings;
+mod storage;

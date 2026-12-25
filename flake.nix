@@ -10,6 +10,10 @@
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.rust-overlay.url = "github:oxalica/rust-overlay";
     };
+    nix-appimage = {
+      url = "github:ralismark/nix-appimage";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs = inputs @ {flake-parts, ...}:
@@ -19,6 +23,8 @@
       imports = [
         inputs.rust-flake.flakeModules.default
         inputs.rust-flake.flakeModules.nixpkgs
+        ./nix/appimage.nix
+        ./nix/windows.nix
       ];
 
       perSystem = {
@@ -34,7 +40,7 @@
         raylibLibraries = with pkgs; [libGL libx11 libxcursor libxext libxi libxinerama libxrandr];
         # GLFW and miniaudio open these at run time.
         runtimeLibraries = raylibLibraries ++ [pkgs.alsa-lib pkgs.libpulseaudio];
-        ciTools = [pkgs.python3 pkgs.xdotool pkgs.xorg-server pkgs.imagemagick pkgs.shared-mime-info];
+        ciTools = [pkgs.python3 pkgs.xdotool pkgs.xorg-server pkgs.openbox pkgs.xclip pkgs.imagemagick pkgs.shared-mime-info];
       in {
         rust-project.crates = {
           office-core = libraryCrate;

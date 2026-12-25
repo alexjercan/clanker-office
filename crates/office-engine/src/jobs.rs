@@ -486,7 +486,7 @@ fn spawn(
 
 fn launch(argv: &[String], project: &Path, environment: &Environment) -> Launch {
     let name = argv.first().map_or("", String::as_str);
-    let program = if name.contains('/') {
+    let program = if name.contains(std::path::is_separator) {
         // A relative program is one of the project.
         project.join(name)
     } else {

@@ -2,7 +2,7 @@
 """Generate the Office pixel art. The output has no random or time-dependent input.
 
 Usage: gen_assets.py [--check] [DIRECTORY]
-Sizes and frame order must match office_map.h.
+Sizes and frame order must match crates/office-app/src/assets.rs.
 """
 
 import argparse
