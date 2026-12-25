@@ -47,10 +47,7 @@ fn an_idle_agent_sleeps_and_wakes_in_the_same_session() {
     until("Ada sleeps", || {
         (state(&mcp, 2) == "sleeping").then_some(())
     });
-    let runs = |name: &str| {
-        let name = format!("/bin/{name} ");
-        children(&world).iter().any(|line| line.contains(&name))
-    };
+    let runs = |name| runs(&world, name);
     until("the process ends", || (!runs("pi")).then_some(()));
     sleep(QUIET);
     assert!(runs("claude"), "a job keeps its agent awake");

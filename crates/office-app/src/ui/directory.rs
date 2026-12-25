@@ -412,7 +412,7 @@ impl Directory {
             }
         }
         if ui.hovers(area) {
-            self.recent_scroll -= ui.input.wheel() as i32;
+            self.recent_scroll -= ui.input.wheel_steps();
         }
         self.recent_scroll = self.recent_scroll.clamp(0, count - visible);
         if count > visible {

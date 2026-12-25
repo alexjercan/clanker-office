@@ -6,6 +6,7 @@
     pkgs,
     lib,
     system,
+    keepRaylib,
     ...
   }: let
     target = "x86_64-pc-windows-gnu";
@@ -41,6 +42,7 @@
         doCheck = false;
         nativeBuildInputs = buildTools;
         dontUseCmakeConfigure = true;
+        extraDummyScript = keepRaylib;
       };
     program = craneLib.buildPackage (arguments
       // {
@@ -92,7 +94,7 @@
           esac
         done
 
-        for crate in ${craneLib.vendorCargoDeps {src = ../.;}}/*/*/; do
+        for crate in ${craneLib.vendorCargoDeps {src = ../.;}}/*/*/ ${../third_party}/raylib-sys/; do
           name=$(basename "$crate")
           for file in "$crate"LICEN[CS]E* "$crate"COPYING* "$crate"raylib/LICENSE*; do
             test -f "$file" || continue
@@ -105,6 +107,8 @@
         tar -xf ${mingw.windows.mingw_w64.src} -C "$TMPDIR/mingw" --strip-components=1 --wildcards '*/COPYING*'
         cp "$TMPDIR/mingw/COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt" Office/licenses/mingw-w64-runtime/
         cp "$TMPDIR/mingw/mingw-w64-libraries/winpthreads/COPYING" Office/licenses/winpthreads/
+
+        test -f Office/licenses/raylib-sys/LICENSE
 
         find Office -exec touch --date=@$SOURCE_DATE_EPOCH {} +
         find Office -type f | LC_ALL=C sort | TZ=UTC zip -X -q -9 "$TMPDIR/office.zip" -@

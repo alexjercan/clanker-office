@@ -1186,8 +1186,6 @@ dependencies = [
 [[package]]
 name = "raylib-sys"
 version = "6.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36be0f95d9ea818847eedf4a6a73cbd5331db5a558069747dae827ac3c12fdf8"
 dependencies = [
  "bindgen",
  "cc",

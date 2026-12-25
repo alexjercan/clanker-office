@@ -36,6 +36,57 @@ Their pictures go to `target/captures/window`:
 nix develop .#ci --command cargo test -p office-app --test window
 ```
 
+The window tests need `clanker-office-design-host` next to `office`. A test of the workspace builds
+it. For one crate, build it first: `cargo build -p office-mcp --bin clanker-office-design-host`.
+
+## Input
+
+The window thread reads the input and draws, because Raylib is not thread-safe. All slow work has its
+own threads: files, CLIs, speech, sounds and pictures. Keep it so.
+
+- A click, a key or a step of the wheel gets the next frame at once. A move of the pointer waits for
+  the pace of 60 pictures in a second.
+- Each event has its own frame of the app. The app draws one time after the last one.
+- If the picture stays the same, the app does not draw.
+
+This tool counts lost clicks, wheel steps and characters of a package, and it measures the time from
+an action to the new picture. It takes about two minutes:
+
+```fish
+nix develop .#ci --command cargo build -p office-harnesses --example fake_claude
+nix develop .#ci --command python3 tools/measure_input.py target/result-office target/debug/examples/fake_claude
+```
+
+Other programs on the computer make the times longer. Compare two packages at the same load.
+
+## Raylib
+
+The app uses the crate `raylib`. Its crate `raylib-sys` has the C sources, and the original loses
+input: a button that goes down and up between two looks at the input is no click. So the workspace
+uses an altered copy in `third_party/raylib-sys`. All changes have the mark `ALTERED`, and
+`third_party/raylib-sys.patch` has them too:
+
+- One look shows one change of a button at its place, or one key with its characters. The rest waits
+  for the next look.
+- The steps of the wheel are added.
+- A clipboard without text gives an empty text. If its owner does not answer, the app waits half a
+  second and not for ever.
+
+To change the copy, edit it and mark the change. Cargo does not see a change of a C file, so touch
+the build script. Then write the patch again and check it:
+
+```fish
+touch third_party/raylib-sys/build.rs
+tools/raylib_patch.sh
+nix build --no-link .#checks.x86_64-linux.raylib-sys
+```
+
+The check takes the crate from crates.io, removes the files that the build does not need, applies the
+patch and compares the result with the copy. The list of these files is in `nix/raylib.nix`.
+
+For a new version of `raylib`, put its `raylib-sys` into the folder, remove the files of the list,
+apply the patch, and change the version and the hash in `nix/raylib.nix`.
+
 ## Compare with the reference pictures
 
 ```fish

@@ -18,6 +18,8 @@ const TEXT_LIMIT: u64 = 64 * 1024;
 const IMAGE_LIMIT: u64 = 16 * 1024 * 1024;
 const PIXEL_LIMIT: u64 = 12 * 1024 * 1024;
 const SIDE_LIMIT: u32 = 8192;
+/// The viewer is smaller than this on all screens. The window thread must copy each pixel to the graphics card.
+const SHOWN_SIDE: u32 = 1280;
 /// An agent can change the file while the window is open.
 const CHECK_SECONDS: f64 = 3.0;
 const MISSING: &str = "File missing or inaccessible.";
@@ -181,7 +183,7 @@ pub struct Pixels {
 }
 
 impl Pixels {
-    fn new(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
@@ -287,6 +289,12 @@ fn read_image(file: File, size: u64) -> Preview {
     if width <= SIDE_LIMIT && height <= SIDE_LIMIT && pixels <= PIXEL_LIMIT {
         let image = reader().ok().and_then(|image| image.decode().ok());
         preview.content = image.map_or(Content::Note(BAD_IMAGE), |image| {
+            let image = if width.max(height) > SHOWN_SIDE {
+                image.thumbnail(SHOWN_SIDE, SHOWN_SIDE)
+            } else {
+                image
+            };
+            let (width, height) = (image.width(), image.height());
             let rgba = image.into_rgba8().into_raw();
             Content::Image(Arc::new(Pixels::new(width, height, rgba)))
         });
@@ -378,6 +386,21 @@ mod tests {
 
     fn read(path: &Path) -> Preview {
         load(path, None).unwrap().1
+    }
+
+    #[test]
+    fn a_large_image_gets_smaller_but_keeps_its_facts() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("large.png");
+        let (width, height) = (2 * SHOWN_SIDE, SHOWN_SIDE);
+        image::RgbImage::new(width, height).save(&path).unwrap();
+        let preview = read(&path);
+        assert_eq!(preview.dimensions, Some((width, height)));
+        let Content::Image(pixels) = preview.content else {
+            panic!("no image");
+        };
+        assert_eq!((pixels.width, pixels.height), (SHOWN_SIDE, SHOWN_SIDE / 2));
+        assert_eq!(pixels.rgba.len() as u32, SHOWN_SIDE * SHOWN_SIDE / 2 * 4);
     }
 
     #[test]

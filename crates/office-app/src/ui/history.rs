@@ -1,7 +1,9 @@
 //! The conversation of an agent as boxes that scroll.
 
 use std::collections::HashSet;
+use std::num::NonZero;
 use std::sync::Arc;
+use std::thread;
 
 use jiff::civil::Date;
 use office_core::ids::AgentId;
@@ -18,6 +20,8 @@ use crate::tool::{self, Body, Icon, Item, Line, Mark, Tool};
 
 const MESSAGE_WIDTH_PART: f32 = 0.9;
 pub const WHEEL_ROWS: i32 = 3;
+/// More new entries than this get their rows in several threads.
+const MANY_ENTRIES: usize = 100;
 /// A longer run of calls is one row until the user opens it.
 const GROUP_MIN: usize = 4;
 /// The bytes of one card. The Copy button takes all of the text.
@@ -436,7 +440,8 @@ impl History {
         let mut old = std::mem::take(&mut self.entries).into_iter().peekable();
         for record in records {
             while old.next_if(|entry| entry.record.id < record.id).is_some() {}
-            let same = old.next_if(|entry| entry.record == *record);
+            let same =
+                old.next_if(|entry| Arc::ptr_eq(&entry.record, record) || entry.record == *record);
             self.entries
                 .extend(same.or_else(|| Entry::new(record, work)));
         }
@@ -504,11 +509,25 @@ impl History {
             self.day = day;
             self.entries.iter_mut().for_each(|entry| entry.width = 0);
         }
-        for entry in &mut self.entries {
-            let toggled = self.toggled.contains(&RowKey::Card(entry.record.id));
+        let toggled_cards = &self.toggled;
+        let place = |entry: &mut Entry| {
+            let toggled = toggled_cards.contains(&RowKey::Card(entry.record.id));
             let is_open = toggled != (entry.kind == Kind::Files);
             let shown = !entry.kind.is_card() || (!entry.hidden && is_open);
             entry.place(ui, work, people, width, shown);
+        };
+        // The first look at a long conversation, or a new width. One thread is too slow for one frame.
+        let new = self.entries.iter().filter(|entry| entry.width != width);
+        if new.count() < MANY_ENTRIES {
+            self.entries.iter_mut().for_each(place);
+        } else {
+            let threads = thread::available_parallelism().map_or(1, NonZero::get);
+            let part = self.entries.len().div_ceil(threads);
+            thread::scope(|scope| {
+                for entries in self.entries.chunks_mut(part) {
+                    scope.spawn(|| entries.iter_mut().for_each(place));
+                }
+            });
         }
         let entries = self.entries.iter().enumerate();
         let content: i32 = entries

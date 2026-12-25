@@ -139,6 +139,7 @@ fn an_eviction_ends_all_work_of_its_floor_only() {
     wait_transcript(&world, &world.path("beta"), "Echo: Hello");
     let beta = world.mcp(Harness::Pi);
     leave(&screen);
+    assert!(runs(&world, "claude") && runs(&world, "pi"));
 
     open_directory(&screen);
     screen.click(SECOND_RECENT);
@@ -158,10 +159,10 @@ fn an_eviction_ends_all_work_of_its_floor_only() {
     };
     until("the port closes", || (!port(&alpha)).then_some(()));
     until("the processes end", || {
-        let left = children(&world);
-        (!left.iter().any(|command| command.contains("claude"))).then_some(())
+        (!runs(&world, "claude")).then_some(())
     });
     assert!(!is_alive(&file), "the job stops");
+    assert!(runs(&world, "pi"));
     assert!(port(&beta), "the other floor continues");
     sleep(MOMENT);
     screen.save("evict-after");

@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 
-from test_package import TITLE, Screen, children, one_turn, session, stop, until
+from test_package import SLOW_CLICK, TITLE, Screen, children, one_turn, session, stop, until
 
 SECONDS = 60
 # A new agent walks through the room first. That draws 60 pictures in a second.
@@ -51,6 +51,7 @@ def run(program, fake, sleeps):
             (work / name).mkdir(mode=0o700)
         shutil.copy(fake, work / "bin/claude")
         screen = Screen(f":{server.stdout.readline().strip()}", work / "pictures")
+        screen.hold = SLOW_CLICK
         env = session(work, screen.env["DISPLAY"]) | ({SLEEP_AFTER: "5"} if sleeps else {})
         app = subprocess.Popen([program, "."], cwd=work / "workspace", env=env, stdin=subprocess.DEVNULL)
         try:

@@ -214,7 +214,7 @@ impl Ui {
         let count = count as i32;
         let visible = (area.height as i32 / height).clamp(1, count.max(1));
         if self.hovers(area) {
-            *first -= self.input.wheel() as i32;
+            *first -= self.input.wheel_steps();
         }
         *first = (*first).clamp(0, (count - visible).max(0));
         visible

@@ -1,5 +1,5 @@
 //! The input of the user, in its order. All events share one queue. A frame gets a run of text, or one
-//! command key, or one click. So a burst during a slow frame is spread over the next frames, and
+//! command key, or one change of the left button. So a burst is spread over the next frames, and
 //! Ctrl+A, x or a click on Send after some text have the same result as in fast frames.
 
 use std::collections::VecDeque;
@@ -7,10 +7,6 @@ use std::collections::VecDeque;
 pub use raylib::consts::KeyboardKey as Key;
 
 use crate::ui::canvas::Point;
-
-/// The longest queue. A full queue drops all new events until it is empty again. So the user gets the
-/// start of the input, and never text without the shortcut before it.
-const QUEUE_LIMIT: usize = 512;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {
@@ -44,6 +40,7 @@ pub enum Event {
     Key { key: Key, modifiers: Modifiers },
     Text(char),
     Click { at: Point, modifiers: Modifiers },
+    Release { at: Point },
 }
 
 /// Keys that type text can share a frame. Any other key, such as Backspace or Ctrl+A, is a command.
@@ -60,7 +57,10 @@ pub struct Poll {
     pub keys: Vec<Key>,
     pub text: Vec<char>,
     pub repeats: Vec<Key>,
+    /// The left button went down at `mouse`.
     pub click: bool,
+    /// The left button went up at `mouse`.
+    pub release: bool,
     pub button_down: bool,
     pub mouse: Point,
     pub wheel: f32,
@@ -79,16 +79,27 @@ const NOWHERE: Point = Point {
 pub struct HiddenPointer {
     mouse: Point,
     click: Option<Point>,
-    wheel: f32,
+    release: Option<Point>,
+    wheel: Wheel,
+}
+
+/// The movement of the wheel in one frame.
+#[derive(Clone, Copy, Debug, Default)]
+struct Wheel {
+    distance: f32,
+    steps: i32,
 }
 
 #[derive(Debug, Default)]
 pub struct Input {
     queue: VecDeque<Event>,
-    overflow: bool,
     repeats: Vec<Key>,
     wheel: f32,
+    /// A touchpad can give parts of a step. This part waits until the step is complete.
+    wheel_rest: f32,
     mouse: Point,
+    has_moved: bool,
+    /// The button after the last poll.
     button_down: bool,
     held: Modifiers,
     /// What this frame gets.
@@ -104,18 +115,17 @@ struct Frame {
     text: VecDeque<char>,
     repeats: Vec<Key>,
     click: Option<Point>,
+    release: Option<Point>,
+    /// The button after the events of this frame. The button of a later event must not change a drag.
+    button_down: bool,
     /// `None` without a press or text.
     modifiers: Option<Modifiers>,
-    wheel: f32,
+    wheel: Wheel,
 }
 
 impl Input {
     pub fn push(&mut self, event: Event) {
-        self.overflow =
-            self.queue.len() == QUEUE_LIMIT || (self.overflow && !self.queue.is_empty());
-        if !self.overflow {
-            self.queue.push_back(event);
-        }
+        self.queue.push_back(event);
     }
 
     /// Add the events of one poll. Each key that types text takes the next character. A character
@@ -162,7 +172,11 @@ impl Input {
                 modifiers: poll.modifiers,
             });
         }
+        if poll.release {
+            self.push(Event::Release { at: poll.mouse });
+        }
         self.held = poll.modifiers;
+        self.has_moved |= self.mouse != poll.mouse;
         self.mouse = poll.mouse;
         self.button_down = poll.button_down;
         self.wheel += poll.wheel;
@@ -175,8 +189,21 @@ impl Input {
 
     /// Take the events of the next frame.
     pub fn begin_frame(&mut self) {
+        self.has_moved = false;
+        let distance = std::mem::take(&mut self.wheel);
+        // The other direction starts a new step.
+        if distance * self.wheel_rest < 0.0 {
+            self.wheel_rest = 0.0;
+        }
+        self.wheel_rest += distance;
+        let steps = self.wheel_rest.trunc();
+        self.wheel_rest -= steps;
         let mut frame = Frame {
-            wheel: std::mem::take(&mut self.wheel),
+            wheel: Wheel {
+                distance,
+                steps: steps as i32,
+            },
+            button_down: self.frame.button_down && self.frame.release.is_none(),
             ..Frame::default()
         };
         while let Some(event) = self.queue.front().copied() {
@@ -212,8 +239,16 @@ impl Input {
                         break;
                     }
                     frame.click = Some(at);
+                    frame.button_down = true;
                     frame.modifiers = Some(modifiers);
                     self.presses += 1;
+                    true
+                }
+                Event::Release { at } => {
+                    if !first {
+                        break;
+                    }
+                    frame.release = Some(at);
                     true
                 }
             };
@@ -226,18 +261,26 @@ impl Input {
         let repeats = std::mem::take(&mut self.repeats);
         if self.queue.is_empty() {
             frame.repeats = repeats;
+            frame.button_down = self.button_down;
         }
+        // A drag goes to the place where the button went up. It ends in the next frame.
+        frame.button_down |= frame.release.is_some();
         self.frame = frame;
     }
 
-    /// Events wait for a later frame.
+    /// Something waits for a later frame.
     pub fn is_waiting(&self) -> bool {
-        !self.queue.is_empty()
+        !self.queue.is_empty() || self.frame.release.is_some()
     }
 
-    /// Something for the next frame arrived.
+    /// Something for the next frame arrived, and the user expects an answer at once.
     pub fn has_news(&self) -> bool {
         self.is_waiting() || self.wheel != 0.0 || !self.repeats.is_empty()
+    }
+
+    /// The pointer moved after the last frame.
+    pub fn has_moved(&self) -> bool {
+        self.has_moved
     }
 
     pub fn pressed(&self, key: Key) -> bool {
@@ -284,9 +327,10 @@ impl Input {
         self.frame.click.is_some()
     }
 
-    /// The position of the click of this frame, or the pointer.
+    /// The position of the click or of the release of this frame, or the pointer.
     pub fn mouse(&self) -> Point {
-        self.frame.click.unwrap_or(self.mouse)
+        let changed = self.frame.click.or(self.frame.release);
+        changed.unwrap_or(self.mouse)
     }
 
     pub fn pointer(&self) -> Point {
@@ -298,6 +342,7 @@ impl Input {
         HiddenPointer {
             mouse: std::mem::replace(&mut self.mouse, NOWHERE),
             click: self.frame.click.take(),
+            release: self.frame.release.take(),
             wheel: std::mem::take(&mut self.frame.wheel),
         }
     }
@@ -305,11 +350,12 @@ impl Input {
     pub fn give_pointer(&mut self, pointer: HiddenPointer) {
         self.mouse = pointer.mouse;
         self.frame.click = pointer.click;
+        self.frame.release = pointer.release;
         self.frame.wheel = pointer.wheel;
     }
 
     pub fn button_down(&self) -> bool {
-        self.button_down
+        self.frame.button_down
     }
 
     /// The number of clicks until this frame. A drag ends when it changes.
@@ -317,8 +363,14 @@ impl Input {
         self.presses
     }
 
+    /// The movement of the wheel. A touchpad can give parts of a step.
     pub fn wheel(&self) -> f32 {
-        self.frame.wheel
+        self.frame.wheel.distance
+    }
+
+    /// The complete steps of the wheel, for a list that shows only complete rows.
+    pub fn wheel_steps(&self) -> i32 {
+        self.frame.wheel.steps
     }
 
     /// Ctrl+V: the window must give the text of the clipboard for this frame.
@@ -423,16 +475,94 @@ mod tests {
     }
 
     #[test]
-    fn a_full_queue_drops_the_end() {
+    fn a_fast_drag_ends_where_the_button_went_up() {
         let mut input = Input::default();
-        for _ in 0..QUEUE_LIMIT + 10 {
+        let [from, to, later] = [1.0, 2.0, 3.0].map(|at| Point::new(at, at));
+        let polls = [
+            (from, true, false),
+            (to, false, true),
+            (later, false, false),
+        ];
+        for (mouse, click, release) in polls {
+            input.add(Poll {
+                click,
+                release,
+                button_down: click,
+                mouse,
+                ..Poll::default()
+            });
+        }
+        input.begin_frame();
+        assert!(input.clicked() && input.button_down() && input.mouse() == from);
+        input.begin_frame();
+        assert!(!input.clicked() && input.button_down() && input.mouse() == to);
+        // The end of the drag needs a frame of its own.
+        assert!(input.is_waiting());
+        // Later events do not make it longer.
+        input.push(Event::Text('a'));
+        input.push(Event::Click {
+            at: from,
+            modifiers: Modifiers::default(),
+        });
+        input.begin_frame();
+        assert!(!input.button_down() && input.mouse() == later);
+        assert_eq!(text(&mut input), "a");
+    }
+
+    /// The queue can drop the release. The drag must not stay open.
+    #[test]
+    fn a_lost_release_ends_the_drag() {
+        let mut input = Input::default();
+        input.add(Poll {
+            click: true,
+            button_down: true,
+            ..Poll::default()
+        });
+        input.begin_frame();
+        assert!(input.button_down());
+        input.add(Poll::default());
+        input.begin_frame();
+        assert!(!input.button_down());
+    }
+
+    #[test]
+    fn a_move_is_news_until_the_next_frame() {
+        let mut input = Input::default();
+        let poll = Poll {
+            mouse: Point::new(5.0, 6.0),
+            ..Poll::default()
+        };
+        input.add(poll.clone());
+        assert!(input.has_moved() && !input.has_news());
+        input.begin_frame();
+        input.add(poll);
+        assert!(!input.has_moved());
+    }
+
+    #[test]
+    fn parts_of_a_wheel_step_add_up() {
+        let mut input = Input::default();
+        let steps = [0.5, 0.75, 2.0, 0.5, -0.5, -0.5].map(|wheel| {
+            input.add(Poll {
+                wheel,
+                ..Poll::default()
+            });
+            input.begin_frame();
+            input.wheel_steps()
+        });
+        assert_eq!(steps, [0, 1, 2, 0, 0, -1]);
+    }
+
+    #[test]
+    fn a_long_burst_is_complete() {
+        const LENGTH: usize = 10_000;
+        let mut input = Input::default();
+        for _ in 0..LENGTH {
             input.push(Event::Text('a'));
         }
         input.begin_frame();
-        assert_eq!(text(&mut input).len(), QUEUE_LIMIT);
-        input.push(Event::Text('b'));
-        input.begin_frame();
-        assert_eq!(text(&mut input), "b");
+        assert_eq!(text(&mut input).len(), LENGTH);
+        assert!(!input.is_waiting());
     }
 
     #[test]

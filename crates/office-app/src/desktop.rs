@@ -88,11 +88,12 @@ impl Desktop {
             // The receiver is gone only at the end of the app.
             let _ = problems.send(format!("{FAILED} {reason}"));
         };
-        if !path.is_absolute() || !path.exists() {
-            return fail(&format!("There is no file {}.", path.display()));
-        }
         let (program, path) = (self.program.clone(), path.to_owned());
+        // Also the look at the disk can need a long time.
         std::thread::spawn(move || {
+            if !path.is_absolute() || !path.exists() {
+                return fail(&format!("There is no file {}.", path.display()));
+            }
             if let Err(reason) = start(&program, &path) {
                 fail(&reason);
             }

@@ -24,6 +24,7 @@
         inputs.rust-flake.flakeModules.default
         inputs.rust-flake.flakeModules.nixpkgs
         ./nix/appimage.nix
+        ./nix/raylib.nix
         ./nix/windows.nix
       ];
 
@@ -32,10 +33,11 @@
         self',
         pkgs,
         lib,
+        keepRaylib,
         ...
       }: let
         libraryCrate = {autoWire = ["clippy"];};
-        # The raylib crate builds its bundled C sources and generates its bindings.
+        # The raylib crate builds the C sources in third_party and generates its bindings.
         raylibBuildTools = [pkgs.cmake pkgs.rustPlatform.bindgenHook];
         raylibLibraries = with pkgs; [libGL libx11 libxcursor libxext libxi libxinerama libxrandr];
         # GLFW and miniaudio open these at run time.
@@ -56,6 +58,7 @@
                 nativeBuildInputs = raylibBuildTools;
                 buildInputs = raylibLibraries;
                 dontUseCmakeConfigure = true;
+                extraDummyScript = keepRaylib;
               };
               extraBuildArgs = {
                 # The package also has the program that the browsers start.

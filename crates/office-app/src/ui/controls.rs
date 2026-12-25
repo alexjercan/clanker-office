@@ -298,7 +298,7 @@ impl Ui {
         let visible = (rows.height as i32 / row_height).clamp(1, count.max(1));
         self.sunken(area, false);
         if self.hovers(area) {
-            state.scroll -= self.input.wheel() as i32;
+            state.scroll -= self.input.wheel_steps();
         }
         let step =
             i32::from(self.input.step(Key::KEY_DOWN)) - i32::from(self.input.step(Key::KEY_UP));

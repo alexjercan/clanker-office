@@ -1,12 +1,14 @@
 //! The program, its X server and its input.
 
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Condvar, Mutex};
 use std::thread::{available_parallelism, sleep};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tempfile::TempDir;
 
 use office_core::agent::AgentState;
 use office_core::api::AgentForm;
@@ -16,6 +18,7 @@ use office_core::ids::AgentId;
 use crate::world::{Mcp, World, form, until};
 
 pub const WIDTH: usize = 960;
+pub const HEIGHT: usize = 512;
 pub const TITLE: &str = "project - Office";
 /// Its place on the sofa. After a start all agents sleep, until they get work.
 pub const BOSS: (u32, u32) = (784, 178);
@@ -61,8 +64,6 @@ pub const PAPER: [u8; 3] = [0xff, 0xfd, 0xf7];
 pub const BUBBLE: usize = 20_000;
 /// Slow enough for a program that looks at the input each 5 ms.
 pub const PRESS: Duration = Duration::from_millis(40);
-/// Raylib sees no click if the button goes down and up while the app draws one picture.
-const CLICK: Duration = Duration::from_millis(300);
 /// Several frames.
 pub const MOMENT: Duration = Duration::from_millis(300);
 pub const QUIET: Duration = Duration::from_secs(2);
@@ -79,6 +80,23 @@ impl Drop for Running {
     }
 }
 
+pub struct Tool(Running);
+
+impl Tool {
+    pub fn send(&mut self, commands: &[String]) {
+        let input = self.0.0.stdin.as_mut().unwrap();
+        input
+            .write_all((commands.join("\n") + "\n").as_bytes())
+            .unwrap();
+        input.flush().unwrap();
+    }
+
+    pub fn end(mut self) {
+        drop(self.0.0.stdin.take());
+        assert!(self.0.0.wait().unwrap().success());
+    }
+}
+
 /// One app draws with one processor, and its X server, its tools and its agents need some too.
 const PROCESSORS: usize = 3;
 
@@ -90,7 +108,7 @@ thread_local! {
     static PLACE: Place = Place::wait();
 }
 
-/// Too many apps at the same time are so slow that they miss clicks.
+/// Too many apps at the same time are too slow for the time limits.
 struct Place;
 
 impl Place {
@@ -113,6 +131,8 @@ impl Drop for Place {
 
 pub struct Screen {
     _server: Running,
+    /// The server writes its pixels into a file of this folder.
+    memory: TempDir,
     pub display: String,
     pub window: String,
 }
@@ -120,10 +140,12 @@ pub struct Screen {
 impl Screen {
     pub fn new() -> Self {
         PLACE.with(|_| {});
+        let memory = tempfile::tempdir().unwrap();
         let server = Command::new("Xvfb")
             .args(["-displayfd", "1", "-screen", "0", "1280x800x24"])
             // Without `-noreset` the server restarts after each xdotool, and refuses the app then.
-            .args(["-nolisten", "tcp", "-noreset"])
+            .args(["-nolisten", "tcp", "-noreset", "-fbdir"])
+            .arg(memory.path())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -135,6 +157,7 @@ impl Screen {
             .unwrap();
         Self {
             _server: server,
+            memory,
             display: format!(":{}", number.trim()),
             window: String::new(),
         }
@@ -153,6 +176,34 @@ impl Screen {
         assert!(self.run("xdotool", arguments).is_some(), "{arguments:?}");
     }
 
+    /// All pixels of the server. It is much faster than `picture`.
+    pub fn pixels(&self) -> Vec<u8> {
+        fs::read(self.memory.path().join("Xvfb_screen0")).unwrap()
+    }
+
+    /// The text of an xdotool command that moves the pointer.
+    pub fn moves_to(&self, (x, y): (u32, u32)) -> String {
+        format!("mousemove --window {} {x} {y}", self.window)
+    }
+
+    /// One xdotool sends all commands without a pause.
+    pub fn send(&self, commands: &[String]) {
+        let mut tool = self.tool();
+        tool.send(commands);
+        tool.end();
+    }
+
+    /// An xdotool that waits for commands, so that the start of a program is no part of a time.
+    pub fn tool(&self) -> Tool {
+        let tool = Command::new("xdotool")
+            .arg("-")
+            .env("DISPLAY", &self.display)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("xdotool starts");
+        Tool(Running(tool))
+    }
+
     pub fn find_window(&mut self, title: &str) {
         self.window = until("the window has its title", || {
             let found = self.run("xdotool", &["search", "--onlyvisible", "--name", title])?;
@@ -164,11 +215,8 @@ impl Screen {
 
     pub fn click(&self, (x, y): (u32, u32)) {
         let (x, y) = (x.to_string(), y.to_string());
-        self.xdo(&["mousemove", "--window", &self.window, &x, &y]);
-        sleep(PRESS);
-        self.xdo(&["mousedown", "1"]);
-        sleep(CLICK);
-        self.xdo(&["mouseup", "1"]);
+        // The button goes down and up at once.
+        self.xdo(&["mousemove", "--window", &self.window, &x, &y, "click", "1"]);
     }
 
     pub fn key(&self, key: &str) {
@@ -247,13 +295,32 @@ pub fn processor_time(process: u32) -> f64 {
     (ticks(11) + ticks(12)) / 100.0
 }
 
+/// The host for the browsers. The app starts without it, but a notice about it covers the buttons.
+const HOST: &str = "clanker-office-design-host";
+
+/// A time zone where it is about noon. The room is darker in the evening.
+fn noon() -> String {
+    const DAY_HOURS: u64 = 24;
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let hour = (time.as_secs() / 3600 % DAY_HOURS) as i64;
+    // The sign is the one of POSIX: a zone in the west has a plus.
+    format!("<noon>{}", hour - 12)
+}
+
 /// The office of the user, with only private folders.
 pub fn start(world: &World, screen: &Screen) -> Running {
     start_with(world, screen, &[])
 }
 
 pub fn start_with(world: &World, screen: &Screen, variables: &[(&str, &str)]) -> Running {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_office"));
+    let program = Path::new(env!("CARGO_BIN_EXE_office"));
+    let host = program.with_file_name(HOST);
+    assert!(
+        host.is_file(),
+        "{} is missing. Build it first: cargo build -p office-mcp --bin {HOST}. A release test needs --release.",
+        host.display()
+    );
+    let mut command = Command::new(program);
     command
         .arg(world.project())
         .current_dir(world.project())
@@ -269,6 +336,7 @@ pub fn start_with(world: &World, screen: &Screen, variables: &[(&str, &str)]) ->
         .env("DISPLAY", &screen.display)
         // Many tests run at the same time. More threads for each picture only slow them down.
         .env("LP_NUM_THREADS", "1")
+        .env("TZ", noon())
         .env(
             "OFFICE_RESOURCES",
             concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
@@ -302,6 +370,15 @@ pub fn children(world: &World) -> Vec<String> {
         // The sound library starts the message bus of the desktop if there is none.
         .filter(|command| !command.contains("dbus"))
         .collect()
+}
+
+/// Does a fake harness of this world run?
+pub fn runs(world: &World, harness: &str) -> bool {
+    let program = world.path("bin").join(harness);
+    let program = program.to_str().unwrap();
+    // The first words are the interpreter and its script. Other arguments can have any text.
+    let is_program = |command: &String| command.split(' ').take(2).any(|word| word == program);
+    children(world).iter().any(is_program)
 }
 
 /// End the app like the session of the desktop. It must stop all that it started.

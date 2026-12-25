@@ -429,15 +429,11 @@ impl Editor {
         }
         let old_row = self.row(layout);
         let wheel = if hover && !layout.is_line {
-            ui.input.wheel()
+            ui.input.wheel_steps()
         } else {
-            0.0
+            0
         };
-        if wheel > 0.0 {
-            self.top = self.top.saturating_sub(1);
-        } else if wheel < 0.0 {
-            self.top += 1;
-        }
+        self.top = self.top.saturating_add_signed(-wheel as isize);
         self.top = self.top.min(layout.last_top());
         if scrolls {
             let mut top = self.top as i32;

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::{fs, io, thread};
+use std::{fs, thread};
 
 use office_core::resources::Resources;
 use office_sim::map::{HEIGHT, WIDTH};
@@ -52,7 +52,7 @@ impl std::fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
-type FileResult = (PathBuf, io::Result<Vec<u8>>);
+type FileResult = (PathBuf, Result<Pixels, String>);
 
 enum File {
     Loading,
@@ -94,20 +94,37 @@ fn missing(target: &mut impl RaylibDraw, area: Rect) {
     target.draw_rectangle_lines_ex(rectangle(area), MISSING_WIDTH, color(MISSING));
 }
 
+/// Read and decode a picture of the project. Call it in another thread than the one of the window.
+fn read_picture(path: &Path) -> Result<Pixels, String> {
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+        .map_err(|error| error.to_string())?;
+    let (width, height) = (image.width(), image.height());
+    Ok(Pixels::new(width, height, image.into_rgba8().into_raw()))
+}
+
 fn load_pixels(
     window: &mut RaylibHandle,
     thread: &RaylibThread,
     pixels: &Pixels,
-) -> Option<Texture2D> {
+) -> Result<Texture2D, String> {
     let (width, height) = (pixels.width as i32, pixels.height as i32);
     let image = Image::gen_image_color(width, height, Color::BLANK);
-    let texture = window.load_texture_from_image(thread, &image);
-    let filled = texture.map_err(|error| error.to_string());
-    let filled = filled.and_then(|mut texture| {
-        let result = texture.update_texture(&pixels.rgba);
-        result.map(|()| texture).map_err(|error| error.to_string())
-    });
-    match filled {
+    let mut texture = window
+        .load_texture_from_image(thread, &image)
+        .map_err(|error| error.to_string())?;
+    texture
+        .update_texture(&pixels.rgba)
+        .map_err(|error| error.to_string())?;
+    Ok(texture)
+}
+
+fn load_image(
+    window: &mut RaylibHandle,
+    thread: &RaylibThread,
+    pixels: &Pixels,
+) -> Option<Texture2D> {
+    match load_pixels(window, thread, pixels) {
         Ok(texture) => {
             texture.set_texture_filter(thread, TextureFilter::TEXTURE_FILTER_BILINEAR);
             Some(texture)
@@ -197,15 +214,9 @@ impl Renderer {
     ) -> (bool, Vec<String>) {
         let mut errors = Vec::new();
         let mut news = false;
-        while let Ok((path, bytes)) = self.receiver.try_recv() {
+        while let Ok((path, pixels)) = self.receiver.try_recv() {
             news = true;
-            let texture = bytes.map_err(|error| error.to_string()).and_then(|bytes| {
-                let image = Image::load_image_from_mem(PICTURE_TYPE, &bytes)
-                    .map_err(|error| error.to_string())?;
-                window
-                    .load_texture_from_image(thread, &image)
-                    .map_err(|error| error.to_string())
-            });
+            let texture = pixels.and_then(|pixels| load_pixels(window, thread, &pixels));
             let file = match texture {
                 Ok(texture) => {
                     texture.set_texture_filter(thread, TextureFilter::TEXTURE_FILTER_POINT);
@@ -235,9 +246,9 @@ impl Renderer {
         self.files.insert(path.to_owned(), File::Loading);
         let (path, sender) = (path.to_owned(), self.sender.clone());
         thread::spawn(move || {
-            let bytes = fs::read(&path);
+            let pixels = read_picture(&path);
             // The window can be closed already.
-            let _ = sender.send((path, bytes));
+            let _ = sender.send((path, pixels));
         });
     }
 
@@ -259,7 +270,7 @@ impl Renderer {
                     ..
                 } => {
                     let known = self.images.remove(&pixels.id);
-                    let texture = known.unwrap_or_else(|| load_pixels(window, thread, pixels));
+                    let texture = known.unwrap_or_else(|| load_image(window, thread, pixels));
                     images.insert(pixels.id, texture);
                 }
                 _ => {}

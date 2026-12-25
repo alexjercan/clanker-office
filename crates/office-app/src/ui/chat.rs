@@ -316,7 +316,7 @@ impl Card {
         }
         let view = Rect::at(x, y, width, height);
         if enabled && view.contains(ui.input.mouse()) {
-            self.scroll -= (ui.input.wheel() * WHEEL_ROWS as f32) as i32 * ui.line;
+            self.scroll -= ui.input.wheel_steps() * WHEEL_ROWS * ui.line;
         }
         self.scroll = self.scroll.clamp(0, content - height);
         // The bar is in the space beside the text.

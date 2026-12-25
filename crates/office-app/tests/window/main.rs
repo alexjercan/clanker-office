@@ -8,6 +8,7 @@ mod world;
 
 mod agents;
 mod floors;
+mod input;
 mod life;
 mod machines;
 mod props;

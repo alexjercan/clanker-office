@@ -26,6 +26,8 @@ OFFICE_NAMES = ("office", ".office-wrapped")
 STATE = "clanker-office-v2"
 HOST_NAME = "com.clanker.office_design"
 MANIFEST = Path(__file__).resolve().parent.parent / "extension/manifest.chromium.json"
+# A package that loses short clicks gets this many seconds between down and up, if a tool only prepares it.
+SLOW_CLICK = 0.1
 TITLE = "^workspace - Office$"
 # Places in the window with its first size.
 DESK_3 = (400, 145)
@@ -55,6 +57,8 @@ class Screen:
         self.env = os.environ | {"DISPLAY": display}
         self.pictures = pictures
         self.window = None
+        # The seconds between down and up. At zero, the app gets both at once.
+        self.hold = 0
 
     def run(self, *arguments):
         return subprocess.run(arguments, env=self.env, capture_output=True, text=True, timeout=20)
@@ -72,10 +76,7 @@ class Screen:
         self.xdo("windowfocus", "--sync", self.window)
 
     def click(self, place):
-        self.xdo("mousemove", "--window", self.window, *place)
-        for action in ("mousedown", "mouseup"):
-            time.sleep(0.1)
-            self.xdo(action, 1)
+        self.xdo("mousemove", "--window", self.window, *place, "mousedown", 1, "sleep", self.hold, "mouseup", 1)
         time.sleep(MOMENT)
 
     def key(self, key):

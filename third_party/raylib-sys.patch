@@ -1,0 +1,374 @@
+The changes of Clanker Office in the crate raylib-sys 6.0.0, so that no click, wheel step or key is lost.
+`third_party/raylib-sys` has them already. See "Raylib" in clanker/development.md.
+
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -27,7 +27,7 @@
+ autoexamples = false
+ autotests = false
+ autobenches = false
+-description = "Raw FFI bindings for Raylib"
++description = "Raw FFI bindings for Raylib. ALTERED for Clanker Office, see raylib-sys.patch"
+ documentation = "https://docs.rs/raylib-sys"
+ readme = false
+ keywords = [
+@@ -277,3 +277,7 @@
+ 
+ [build-dependencies.cmake]
+ version = "0.1.51"
++
++# ALTERED: The generated bindings for Windows have it. Cargo hides this only for crates of crates.io.
++[lints.rust]
++unnecessary_transmutes = "allow"
+--- a/raylib/src/external/glfw/src/x11_window.c
++++ b/raylib/src/external/glfw/src/x11_window.c
+@@ -1,3 +1,6 @@
++// ALTERED for Clanker Office. This is not the original file. The changes are in raylib-sys.patch:
++// A program that owns the clipboard but does not answer cannot stop the window.
++
+ //========================================================================
+ // GLFW 3.4 X11 (modified for raylib) - www.glfw.org; www.raylib.com
+ //------------------------------------------------------------------------
+@@ -937,6 +940,23 @@
+     XSendEvent(_glfw.x11.display, request->requestor, False, 0, &reply);
+ }
+ 
++// ALTERED: The time for each answer of the program that owns the clipboard, in seconds
++#define CLIPBOARD_TIMEOUT 0.5
++
++// ALTERED: Waits for an event until the time. Events that already wait do not make it longer
++//
++static GLFWbool waitForSelection(double end)
++{
++    double left = end - glfwGetTime();
++
++    if (left > 0.0 && waitForX11Event(&left))
++        return GLFW_TRUE;
++
++    _glfwInputError(GLFW_PLATFORM_ERROR,
++                    "X11: The owner of the clipboard does not answer");
++    return GLFW_FALSE;
++}
++
+ static const char* getSelectionString(Atom selection)
+ {
+     char** selectionString = NULL;
+@@ -974,12 +994,15 @@
+                           _glfw.x11.helperWindowHandle,
+                           CurrentTime);
+ 
++        const double end = glfwGetTime() + CLIPBOARD_TIMEOUT;
++
+         while (!XCheckTypedWindowEvent(_glfw.x11.display,
+                                        _glfw.x11.helperWindowHandle,
+                                        SelectionNotify,
+                                        &notification))
+         {
+-            waitForX11Event(NULL);
++            if (!waitForSelection(end))
++                return NULL;
+         }
+ 
+         if (notification.xselection.property == None)
+@@ -1010,12 +1033,19 @@
+ 
+             for (;;)
+             {
++                const double partEnd = glfwGetTime() + CLIPBOARD_TIMEOUT;
++
+                 while (!XCheckIfEvent(_glfw.x11.display,
+                                       &dummy,
+                                       isSelPropNewValueNotify,
+                                       (XPointer) &notification))
+                 {
+-                    waitForX11Event(NULL);
++                    if (!waitForSelection(partEnd))
++                    {
++                        XFree(data);
++                        _glfw_free(string);
++                        return NULL;
++                    }
+                 }
+ 
+                 XFree(data);
+--- a/raylib/src/platforms/rcore_desktop_glfw.c
++++ b/raylib/src/platforms/rcore_desktop_glfw.c
+@@ -1,5 +1,13 @@
+ /**********************************************************************************************
+ *
++*   ALTERED for Clanker Office. This is not the original file. The changes are in raylib-sys.patch:
++*       - PollInputEvents() shows one change of the mouse buttons, at the pointer position of that change,
++*         or one key press with its characters. Later button, key and character events wait for the next call.
++*         So a short click is not lost, the order is known, and the modifier keys are the ones of the key press
++*       - A character that does not fit in the character queue waits too
++*       - The mouse wheel adds all steps of one PollInputEvents()
++*       - GetClipboardText() gives an empty text and not NULL
++*
+ *   rcore_desktop_glfw - Functions to manage window, graphics device and inputs
+ *
+ *   PLATFORM: DESKTOP: GLFW
+@@ -113,6 +121,17 @@
+     GLFWwindow *handle;                 // GLFW window handle (graphic device)
+ } PlatformData;
+ 
++// ALTERED: An input event that can wait for the next PollInputEvents()
++typedef enum { INPUT_EVENT_KEY = 0, INPUT_EVENT_CHAR, INPUT_EVENT_MOUSE_BUTTON } InputEventType;
++
++typedef struct {
++    InputEventType type;
++    int code;                           // Key, codepoint or mouse button
++    int action;                         // GLFW_PRESS, GLFW_RELEASE or GLFW_REPEAT, not used by characters
++    int mods;                           // Key modifiers, only used by keys
++    Vector2 position;                   // Pointer position at the event, only used by mouse buttons
++} InputEvent;
++
+ //----------------------------------------------------------------------------------
+ // Global Variables Definition
+ //----------------------------------------------------------------------------------
+@@ -120,6 +139,17 @@
+ 
+ static PlatformData platform = { 0 };   // Platform specific data
+ 
++// ALTERED: Events for the next PollInputEvents(), the oldest is the first
++static InputEvent *waitingEvents = NULL;
++static int waitingEventCount = 0;
++static int waitingEventCapacity = 0;
++
++static bool mouseButtonShown = false;   // ALTERED: This PollInputEvents() has its change of a mouse button
++static bool keyShown = false;           // ALTERED: This PollInputEvents() has its key press, or characters
++static Vector2 shownPosition = { 0 };   // ALTERED: Pointer position at that change
++static bool pointerHeld = false;        // ALTERED: The user sees shownPosition, the pointer is at pointerPosition
++static Vector2 pointerPosition = { 0 };
++
+ //----------------------------------------------------------------------------------
+ // Module Internal Functions Declaration
+ //----------------------------------------------------------------------------------
+@@ -148,6 +178,14 @@
+ static void CursorEnterCallback(GLFWwindow *window, int enter);                         // GLFW3 Cursor Enter Callback, cursor enters client area
+ static void JoystickCallback(int jid, int event);                                       // GLFW3 Joystick Connected/Disconnected Callback
+ 
++// ALTERED: Input events that wait
++static bool InputEventFits(InputEvent event);                                           // Check if this PollInputEvents() can show the event
++static void AddInputEvent(InputEvent event);                                            // Show the event, or let it wait
++static void ShowInputEvent(InputEvent event);                                           // Show the event to the user
++static bool ShowWaitingEvents(void);                                                    // Show the events that waited, returns false if there are none
++static void ShowKey(int key, int action, int mods);
++static void ShowMouseButton(int button, int action);
++
+ // Memory allocator wrappers [used by glfwInitAllocator()]
+ static void *AllocateWrapper(size_t size, void *user);                                  // GLFW3 GLFWallocatefun, wrapps around RL_CALLOC macro
+ static void *ReallocateWrapper(void *block, size_t size, void *user);                   // GLFW3 GLFWreallocatefun, wrapps around RL_REALLOC macro
+@@ -1040,7 +1078,10 @@
+ // NOTE: returned string is allocated and freed by GLFW
+ const char *GetClipboardText(void)
+ {
+-    return glfwGetClipboardString(platform.handle);
++    // ALTERED: No text is not an error. The caller does not expect NULL
++    const char *text = glfwGetClipboardString(platform.handle);
++
++    return (text != NULL)? text : "";
+ }
+ 
+ #if SUPPORT_CLIPBOARD_IMAGE && defined(__linux__) && defined(_GLFW_X11)
+@@ -1231,6 +1272,7 @@
+ {
+     CORE.Input.Mouse.currentPosition = (Vector2){ (float)x, (float)y };
+     CORE.Input.Mouse.previousPosition = CORE.Input.Mouse.currentPosition;
++    pointerHeld = false;    // ALTERED
+ 
+     // NOTE: emscripten not implemented
+     glfwSetCursorPos(platform.handle, CORE.Input.Mouse.currentPosition.x, CORE.Input.Mouse.currentPosition.y);
+@@ -1290,6 +1332,10 @@
+     // Register previous mouse position
+     CORE.Input.Mouse.previousPosition = CORE.Input.Mouse.currentPosition;
+ 
++    // ALTERED: The last call showed the position of a button change, the pointer can be at another place
++    if (pointerHeld) CORE.Input.Mouse.currentPosition = pointerPosition;
++    pointerHeld = false;
++
+     // Register previous touch states
+     for (int i = 0; i < MAX_TOUCH_POINTS; i++) CORE.Input.Touch.previousTouchState[i] = CORE.Input.Touch.currentTouchState[i];
+ 
+@@ -1399,14 +1445,28 @@
+ 
+     CORE.Window.resizedLastFrame = false;
+ 
+-    if ((CORE.Window.eventWaiting) ||
+-        (FLAG_IS_SET(CORE.Window.flags, FLAG_WINDOW_MINIMIZED) && !FLAG_IS_SET(CORE.Window.flags, FLAG_WINDOW_ALWAYS_RUN)))
++    // ALTERED: Events that waited come first, and the user must see them now
++    mouseButtonShown = false;
++    keyShown = false;
++    bool hasEvents = ShowWaitingEvents();
++
++    if (!hasEvents && ((CORE.Window.eventWaiting) ||
++        (FLAG_IS_SET(CORE.Window.flags, FLAG_WINDOW_MINIMIZED) && !FLAG_IS_SET(CORE.Window.flags, FLAG_WINDOW_ALWAYS_RUN))))
+     {
+         glfwWaitEvents();     // Wait for in input events before continue (drawing is paused)
+         CORE.Time.previous = GetTime();
+     }
+     else glfwPollEvents();      // Poll input events: keyboard/mouse/window events (callbacks) -> Update keys state
+ 
++    // ALTERED: Show where the button changed, the next call shows the pointer again
++    if (mouseButtonShown)
++    {
++        pointerPosition = CORE.Input.Mouse.currentPosition;
++        pointerHeld = true;
++        CORE.Input.Mouse.currentPosition = shownPosition;
++        CORE.Input.Touch.position[0] = shownPosition;
++    }
++
+     CORE.Window.shouldClose = glfwWindowShouldClose(platform.handle);
+ 
+     // Reset close status for next frame
+@@ -1874,6 +1934,13 @@
+     glfwDestroyWindow(platform.handle);
+     glfwTerminate();
+ 
++    // ALTERED: No event waits for the next window
++    RL_FREE(waitingEvents);
++    waitingEvents = NULL;
++    waitingEventCount = 0;
++    waitingEventCapacity = 0;
++    pointerHeld = false;
++
+ #if defined(_WIN32) && SUPPORT_WINMM_HIGHRES_TIMER && !SUPPORT_BUSY_WAIT_LOOP
+     timeEndPeriod(1);           // Restore time period
+ #endif
+@@ -2057,6 +2124,13 @@
+ {
+     if (key < 0) return;    // Security check, macOS fn key generates -1
+ 
++    // ALTERED: The rest of this function is ShowKey()
++    AddInputEvent((InputEvent){ .type = INPUT_EVENT_KEY, .code = key, .action = action, .mods = mods });
++}
++
++// ALTERED: Second part of KeyCallback()
++static void ShowKey(int key, int action, int mods)
++{
+     // WARNING: GLFW could return GLFW_REPEAT, it needs to be considered as 1
+     // to work properly with our implementation (IsKeyDown/IsKeyUp checks)
+     if (action == GLFW_RELEASE) CORE.Input.Keyboard.currentKeyState[key] = 0;
+@@ -2087,18 +2161,20 @@
+     // REF: https://github.com/glfw/glfw/issues/668#issuecomment-166794907
+     // REF: https://www.glfw.org/docs/latest/input_guide.html#input_char
+ 
+-    // Check if there is space available in the queue
+-    if (CORE.Input.Keyboard.charPressedQueueCount < MAX_CHAR_PRESSED_QUEUE)
+-    {
+-        // Add character to the queue
+-        CORE.Input.Keyboard.charPressedQueue[CORE.Input.Keyboard.charPressedQueueCount] = codepoint;
+-        CORE.Input.Keyboard.charPressedQueueCount++;
+-    }
++    // ALTERED: ShowInputEvent() adds the character to the queue
++    AddInputEvent((InputEvent){ .type = INPUT_EVENT_CHAR, .code = (int)codepoint });
+ }
+ 
+ // GLFW3: Mouse button callback, runs on mouse button pressed
+ static void MouseButtonCallback(GLFWwindow *window, int button, int action, int mods)
+ {
++    // ALTERED: The rest of this function is ShowMouseButton()
++    AddInputEvent((InputEvent){ .type = INPUT_EVENT_MOUSE_BUTTON, .code = button, .action = action, .position = CORE.Input.Mouse.currentPosition });
++}
++
++// ALTERED: Second part of MouseButtonCallback()
++static void ShowMouseButton(int button, int action)
++{
+     // WARNING: GLFW could only return GLFW_PRESS (1) or GLFW_RELEASE (0) for now,
+     // but future releases may add more actions (i.e. GLFW_REPEAT)
+     CORE.Input.Mouse.currentButtonState[button] = action;
+@@ -2166,7 +2242,9 @@
+ // GLFW3: Mouse wheel scroll callback, runs on mouse wheel changes
+ static void MouseScrollCallback(GLFWwindow *window, double xoffset, double yoffset)
+ {
+-    CORE.Input.Mouse.currentWheelMove = (Vector2){ (float)xoffset, (float)yoffset };
++    // ALTERED: One PollInputEvents() can get more than one step
++    CORE.Input.Mouse.currentWheelMove.x += (float)xoffset;
++    CORE.Input.Mouse.currentWheelMove.y += (float)yoffset;
+ }
+ 
+ // GLFW3: Cursor ennter callback, when cursor enters the window
+@@ -2195,6 +2273,84 @@
+     }
+ }
+ 
++// ALTERED: Check if this PollInputEvents() can show the event
++static bool InputEventFits(InputEvent event)
++{
++    if (mouseButtonShown) return false;
++    if (event.type == INPUT_EVENT_CHAR) return (CORE.Input.Keyboard.charPressedQueueCount < MAX_CHAR_PRESSED_QUEUE);
++
++    // Also a release waits, it can be the one of a modifier key
++    return !keyShown;
++}
++
++// ALTERED: Show the event, or let it wait for the next PollInputEvents()
++static void AddInputEvent(InputEvent event)
++{
++    // No event overtakes another one
++    if ((waitingEventCount == 0) && InputEventFits(event)) { ShowInputEvent(event); return; }
++
++    if (waitingEventCount == waitingEventCapacity)
++    {
++        int capacity = (waitingEventCapacity > 0)? 2*waitingEventCapacity : 64;
++        InputEvent *events = (InputEvent *)RL_REALLOC(waitingEvents, capacity*sizeof(InputEvent));
++
++        if (events == NULL) { TRACELOG(LOG_ERROR, "INPUT: No memory for an input event, it is lost"); return; }
++
++        waitingEvents = events;
++        waitingEventCapacity = capacity;
++    }
++
++    waitingEvents[waitingEventCount] = event;
++    waitingEventCount++;
++}
++
++// ALTERED: Show the event to the user
++static void ShowInputEvent(InputEvent event)
++{
++    switch (event.type)
++    {
++        case INPUT_EVENT_KEY:
++        {
++            ShowKey(event.code, event.action, event.mods);
++            if (event.action != GLFW_RELEASE) keyShown = true;
++        } break;
++        case INPUT_EVENT_CHAR:
++        {
++            CORE.Input.Keyboard.charPressedQueue[CORE.Input.Keyboard.charPressedQueueCount] = event.code;
++            CORE.Input.Keyboard.charPressedQueueCount++;
++            keyShown = true;
++        } break;
++        case INPUT_EVENT_MOUSE_BUTTON:
++        {
++            Vector2 pointer = CORE.Input.Mouse.currentPosition;
++            CORE.Input.Mouse.currentPosition = event.position;
++            ShowMouseButton(event.code, event.action);
++            CORE.Input.Mouse.currentPosition = pointer;
++
++            shownPosition = event.position;
++            mouseButtonShown = true;
++        } break;
++        default: break;
++    }
++}
++
++// ALTERED: Show the events that waited, as many as fit. Returns false if there are none
++static bool ShowWaitingEvents(void)
++{
++    int count = 0;
++
++    while ((count < waitingEventCount) && InputEventFits(waitingEvents[count]))
++    {
++        ShowInputEvent(waitingEvents[count]);
++        count++;
++    }
++
++    waitingEventCount -= count;
++    if (waitingEventCount > 0) memmove(waitingEvents, waitingEvents + count, waitingEventCount*sizeof(InputEvent));
++
++    return (count > 0);
++}
++
+ #ifdef _WIN32
+ #   define WIN32_CLIPBOARD_IMPLEMENTATION
+ #   include "../external/win32_clipboard.h"
