@@ -1,18 +1,14 @@
 use std::process::ExitCode;
 
 use office_core::resources::Resources;
+use raylib::prelude::{Color, Image};
 
-#[link(name = "raylib")]
-unsafe extern "C" {
-    fn GetRandomValue(min: i32, max: i32) -> i32;
-}
+const ROOM: &str = "assets/office/room.png";
 
 fn main() -> ExitCode {
-    // SAFETY: the function has no pointers and no preconditions.
-    let _ = unsafe { GetRandomValue(0, 1) };
-    match Resources::locate() {
-        Ok(resources) => {
-            println!("{}", resources.root().display());
+    match describe() {
+        Ok(text) => {
+            println!("{text}");
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -20,4 +16,18 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Until the window exists, read the room picture to check the resources and Raylib.
+fn describe() -> Result<String, Box<dyn std::error::Error>> {
+    let resources = Resources::locate()?;
+    let path = resources.path(ROOM);
+    let mut room = Image::load_image(&path.to_string_lossy())?;
+    room.color_replace(Color::BLACK, Color::BLACK);
+    Ok(format!(
+        "{}\nRoom: {} x {} pixels",
+        resources.root().display(),
+        room.width(),
+        room.height()
+    ))
 }

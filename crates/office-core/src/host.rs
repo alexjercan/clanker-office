@@ -1,0 +1,124 @@
+//! What the MCP tools need from a floor. The engine implements it. The MCP server checks the arguments.
+
+use std::path::PathBuf;
+
+use serde::Serialize;
+
+use crate::agent::{AgentState, AgentSummary};
+use crate::content::Skill;
+use crate::event::Activity;
+use crate::harness::{Harness, Thinking};
+use crate::ids::{AgentId, FloorId, JobId, MessageId, QuestionId, TodoId};
+use crate::job::{JobOutput, JobView};
+use crate::question::QuestionItem;
+use crate::todo::{TodoChange, TodoTree};
+
+/// An entry of `list_agents`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AgentEntry {
+    pub agent_id: AgentId,
+    /// The lead now, also while the normal lead is away.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<AgentId>,
+    pub name: String,
+    pub harness: Harness,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    pub model_id: String,
+    pub thinking: Thinking,
+    pub state: AgentState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub away_reason: Option<String>,
+    /// Unix time in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub away_until: Option<i64>,
+}
+
+impl From<&AgentSummary> for AgentEntry {
+    fn from(agent: &AgentSummary) -> Self {
+        let away = agent.away.as_ref();
+        Self {
+            agent_id: agent.id,
+            parent_id: agent.reporting_to,
+            name: agent.name.clone(),
+            harness: agent.config.harness(),
+            provider: Some(agent.config.model_provider().to_owned())
+                .filter(|name| !name.is_empty()),
+            model_id: agent.config.model().to_owned(),
+            thinking: agent.config.thinking(),
+            state: agent.state(),
+            away_reason: away.map(|away| away.reason_text().to_owned()),
+            away_until: away.and_then(|away| away.until),
+        }
+    }
+}
+
+/// The fields of `edit_agent`. `None` keeps a field.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentEdit {
+    pub name: Option<String>,
+    pub harness: Option<Harness>,
+    /// The provider of a Pi model.
+    pub provider: Option<String>,
+    pub model_id: Option<String>,
+    pub thinking: Option<String>,
+    /// Empty text removes the instructions.
+    pub initial_prompt: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentKind {
+    Attach,
+    Preview,
+}
+
+/// The project of one floor, as the tools of its agents see it.
+///
+/// All calls come from threads of the async runtime. An implementation must not hold a lock during I/O.
+/// Each error is a text for the model.
+pub trait FloorHost: Send + Sync {
+    fn floor(&self) -> FloorId;
+
+    /// The agent with this `Authorization` header.
+    fn authenticate(&self, authorization: &str) -> Option<AgentId>;
+
+    fn agents(&self) -> Vec<AgentEntry>;
+    /// The skills of the agent. A skill without a readable file is an error.
+    fn skills(&self, agent: AgentId) -> Result<Vec<Skill>, String>;
+    fn send_message(
+        &self,
+        sender: AgentId,
+        recipient: AgentId,
+        text: String,
+        reply_to: Option<MessageId>,
+    ) -> Result<MessageId, String>;
+    fn edit_agent(&self, caller: AgentId, target: AgentId, edit: AgentEdit) -> Result<(), String>;
+
+    /// Relative paths start at the project folder.
+    fn present_files(
+        &self,
+        agent: AgentId,
+        kind: PresentKind,
+        paths: Vec<PathBuf>,
+    ) -> Result<(), String>;
+    fn ask_user(&self, agent: AgentId, items: Vec<QuestionItem>) -> Result<QuestionId, String>;
+
+    /// A copy of the to-dos at this time.
+    fn todos(&self) -> TodoTree;
+    /// Save the change before it is visible.
+    fn change_todos(&self, agent: AgentId, change: TodoChange) -> Result<Option<TodoId>, String>;
+
+    fn start_job(
+        &self,
+        agent: AgentId,
+        argv: Vec<String>,
+        timeout_seconds: u32,
+    ) -> Result<JobView, String>;
+    fn jobs(&self, agent: AgentId) -> Vec<JobView>;
+    fn job_output(&self, agent: AgentId, job: JobId) -> Result<(JobView, JobOutput), String>;
+    fn stop_job(&self, agent: AgentId, job: JobId) -> Result<JobView, String>;
+    fn remove_job(&self, agent: AgentId, job: JobId) -> Result<(), String>;
+
+    /// Tell the room what the agent does. The server calls it for each accepted tool call.
+    fn activity(&self, agent: AgentId, activity: Activity);
+}

@@ -13,9 +13,7 @@ workspace = true
 office-core.workspace = true
 office-engine.workspace = true
 office-sim.workspace = true
-
-[build-dependencies]
-pkg-config = "0.3"
+raylib.workspace = true
 
 [[bin]]
 name = "office"

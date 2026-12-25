@@ -27,9 +27,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "process", "sync", "time", "signal"] }
-libc = "0.2"
+rustix = { version = "1", features = ["fs", "process"] }
+getrandom = "0.4"
+jiff = "0.2"
+serde_path_to_error = "0.1"
+url = "2"
 sha2 = "0.10"
 tempfile = "3"
+raylib = "6"
+reqwest = { version = "0.12", default-features = false, features = ["multipart", "rustls-tls-native-roots"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -29,6 +29,11 @@
         ...
       }: let
         libraryCrate = {autoWire = ["clippy"];};
+        # The raylib crate builds its bundled C sources and generates its bindings.
+        raylibBuildTools = [pkgs.cmake pkgs.rustPlatform.bindgenHook];
+        raylibLibraries = with pkgs; [libGL libx11 libxcursor libxext libxi libxinerama libxrandr];
+        # GLFW and miniaudio open these at run time.
+        runtimeLibraries = raylibLibraries ++ [pkgs.alsa-lib pkgs.libpulseaudio];
         ciTools = [pkgs.python3 pkgs.xdotool pkgs.xorg-server pkgs.imagemagick pkgs.shared-mime-info];
       in {
         rust-project.crates = {
@@ -41,7 +46,11 @@
           office-app = {
             autoWire = ["clippy"];
             crane = {
-              args.buildInputs = [pkgs.raylib];
+              args = {
+                nativeBuildInputs = raylibBuildTools;
+                buildInputs = raylibLibraries;
+                dontUseCmakeConfigure = true;
+              };
               extraBuildArgs = {
                 # The tests start real processes and an X server. Run them with the ci shell.
                 doCheck = false;
@@ -49,6 +58,9 @@
                   mkdir -p $out/share/office
                   cp -r --no-preserve=mode ${./assets} $out/share/office/assets
                   cp -r --no-preserve=mode ${./extension} $out/share/office/extension
+                '';
+                postFixup = ''
+                  patchelf --add-rpath ${lib.makeLibraryPath runtimeLibraries} $out/bin/office
                 '';
                 meta.mainProgram = "office";
               };
@@ -66,13 +78,14 @@
         devShells = {
           default = pkgs.mkShell {
             inputsFrom = [self'.devShells.rust];
-            packages = ciTools;
+            packages = ciTools ++ raylibBuildTools ++ raylibLibraries;
+            LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibraries;
           };
           # A runner without a GPU uses the software renderer of Mesa.
           ci = pkgs.mkShell {
             inputsFrom = [self'.devShells.rust];
-            packages = ciTools;
-            LD_LIBRARY_PATH = "${lib.getLib pkgs.mesa}/lib";
+            packages = ciTools ++ raylibBuildTools ++ raylibLibraries;
+            LD_LIBRARY_PATH = lib.makeLibraryPath ([pkgs.mesa] ++ runtimeLibraries);
             LIBGL_DRIVERS_PATH = "${lib.getLib pkgs.mesa}/lib/dri";
             __GLX_VENDOR_LIBRARY_NAME = "mesa";
           };

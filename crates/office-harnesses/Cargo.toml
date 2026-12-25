@@ -11,3 +11,15 @@ workspace = true
 
 [dependencies]
 office-core.workspace = true
+getrandom.workspace = true
+jiff.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
