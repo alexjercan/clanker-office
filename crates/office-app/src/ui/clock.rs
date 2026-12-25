@@ -1,0 +1,95 @@
+//! The time of one frame. All of it comes from the caller, so that a test or a capture can repeat it.
+
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+
+const SHORT_TIME: &str = "%H:%M";
+const SHORT_DATE: &str = "%b %d";
+const FULL_TIME: &str = "%b %d, %H:%M";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeFormat {
+    /// The time of today, or the date of another day.
+    Short,
+    /// The time of today, or the date and time of another day.
+    Message,
+    /// The date and time.
+    Full,
+}
+
+#[derive(Clone, Debug)]
+pub struct Clock {
+    /// Seconds since the start of the app.
+    pub elapsed: f64,
+    /// Seconds since the last frame.
+    pub delta: f32,
+    /// Unix time in seconds.
+    pub now: i64,
+    pub zone: TimeZone,
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self {
+            elapsed: 0.0,
+            delta: 0.0,
+            now: 0,
+            zone: TimeZone::UTC,
+        }
+    }
+}
+
+impl Clock {
+    /// Seconds after midnight.
+    pub fn day_seconds(&self) -> u32 {
+        let time = self.local(self.now).map(|time| time.time());
+        time.map_or(0, |time| {
+            u32::from(time.hour() as u8) * 3600
+                + u32::from(time.minute() as u8) * 60
+                + u32::from(time.second() as u8)
+        })
+    }
+
+    fn local(&self, at: i64) -> Option<jiff::Zoned> {
+        let time = Timestamp::from_second(at).ok()?;
+        Some(time.to_zoned(self.zone.clone()))
+    }
+
+    /// Local time of Unix seconds. Empty without a time.
+    pub fn text(&self, at: i64, format: TimeFormat) -> String {
+        let (Some(time), Some(today)) = (self.local(at), self.local(self.now)) else {
+            return String::new();
+        };
+        if at <= 0 {
+            return String::new();
+        }
+        let same_day = time.date() == today.date();
+        let format = match format {
+            TimeFormat::Short | TimeFormat::Message if same_day => SHORT_TIME,
+            TimeFormat::Short => SHORT_DATE,
+            TimeFormat::Message | TimeFormat::Full => FULL_TIME,
+        };
+        time.strftime(format).to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_of_today_are_short() {
+        // 2026-12-24 16:05 UTC.
+        let at = 1_798_128_300;
+        let clock = Clock {
+            now: at + 60,
+            ..Clock::default()
+        };
+        assert_eq!(clock.text(at, TimeFormat::Message), "16:05");
+        assert_eq!(clock.text(at, TimeFormat::Full), "Dec 24, 16:05");
+        assert_eq!(clock.text(at - 86400, TimeFormat::Short), "Dec 23");
+        assert_eq!(clock.text(at - 86400, TimeFormat::Message), "Dec 23, 16:05");
+        assert_eq!(clock.text(0, TimeFormat::Full), "");
+        assert_eq!(clock.day_seconds(), (16 * 60 + 6) * 60);
+    }
+}

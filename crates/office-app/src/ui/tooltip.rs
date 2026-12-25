@@ -1,0 +1,427 @@
+//! The text next to the pointer: what an employee does, and what a part of the room is for.
+
+use office_core::agent::{AgentSummary, Away, AwayReason, ProcessState, TurnState};
+use office_core::api::{AgentView, FloorView};
+use office_core::ids::MachineId;
+use office_core::job::{JobState, JobView, duration_text};
+use office_core::machine::MachineStatus;
+use office_core::theme::ThemeColors;
+use office_core::todo::TodoStatus;
+use office_sim::map::PropKind;
+use office_sim::sim::{Sim, Worker};
+
+use super::canvas::{Color, Point, Rect};
+use super::clock::{Clock, TimeFormat};
+use super::{MARGIN, PAD, Ui, columns};
+
+const LINES: usize = 12;
+const COLUMNS: i32 = 56;
+const POINTER_GAP: f32 = 16.0;
+/// Leaves space for the title and for the last line.
+const LIST_LIMIT: usize = LINES - 2;
+const TREE_INDENT: usize = 2;
+const TOKENS: u64 = 1000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Line {
+    text: String,
+    color: Color,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tooltip {
+    lines: Vec<Line>,
+}
+
+/// What the tooltips read.
+#[derive(Clone, Copy)]
+pub struct Facts<'a> {
+    pub floor: &'a FloorView,
+    pub sim: &'a Sim,
+    pub clock: &'a Clock,
+    pub theme: &'a ThemeColors,
+}
+
+/// When an away agent comes back.
+pub fn return_text(away: &Away, clock: &Clock) -> String {
+    match away.until {
+        Some(until) => format!("Back at {}", clock.text(until, TimeFormat::Message)),
+        None => "Manual Return".into(),
+    }
+}
+
+/// What an agent does now.
+pub fn state_text(agent: &AgentSummary) -> &'static str {
+    match (agent.process, agent.turn) {
+        _ if agent.away.is_some() => "Away",
+        (ProcessState::Failed, _) => "CLI failed",
+        _ if agent.waiting => "Has a question for you",
+        (ProcessState::Starting, _) => "Starting CLI",
+        (_, TurnState::Active) => "Working",
+        (_, TurnState::Cancelling) => "Cancelling...",
+        (_, TurnState::Redirecting) => "Redirecting...",
+        (_, TurnState::Compacting) => "Compacting",
+        _ if agent.background_active > 0 => "Waits for a background job",
+        (ProcessState::Sleeping, TurnState::Idle) => "Sleeping",
+        (ProcessState::Running, TurnState::Idle) => "Idle",
+    }
+}
+
+/// The state of a job for the user.
+pub fn job_state(job: &JobView) -> &'static str {
+    match job.state {
+        JobState::Running => "running",
+        JobState::Cancelling => "stopping",
+        JobState::TimingOut => "timing out",
+        JobState::Finishing => "finishing",
+        JobState::Exited if job.exit_code == Some(0) => "done",
+        JobState::Exited | JobState::Failed => "failed",
+        JobState::Cancelled => "stopped",
+        JobState::TimedOut => "timed out",
+        JobState::Terminated => "terminated",
+    }
+}
+
+/// The time that a job runs, or ran. Empty if it did not start.
+pub fn job_duration(job: &JobView, clock: &Clock) -> String {
+    let since = |start: i64| clock.now.saturating_sub(start).max(0).unsigned_abs() * 1000;
+    let running = job.started_at.filter(|_| job.state.is_active()).map(since);
+    job.duration_ms
+        .or(running)
+        .map(duration_text)
+        .unwrap_or_default()
+}
+
+pub fn prop_name(kind: &PropKind) -> &'static str {
+    match kind {
+        PropKind::Desk(_) => "Desk",
+        PropKind::Whiteboard => "Whiteboard",
+        PropKind::ServerRack => "Server rack",
+        PropKind::Printer => "Printer",
+        PropKind::WaterDispenser => "Water dispenser",
+        PropKind::Elevator => "Elevator",
+        PropKind::Sofa => "Sofa",
+        PropKind::CoffeeTable => "Coffee table",
+        PropKind::Plant => "Plant",
+        PropKind::Lamp => "Lamp",
+        PropKind::Window => "Window",
+        PropKind::Clock => "Clock",
+        PropKind::Machine(..) => "Machine",
+    }
+}
+
+/// The reason of a sleep, a failure or an away time, cut into rows at spaces.
+fn split(mut text: &str) -> Vec<String> {
+    let mut rows = Vec::new();
+    text = text.trim_start_matches(' ');
+    while !text.is_empty() {
+        let mut end = text.len();
+        if columns(text) > COLUMNS {
+            let limit = text.char_indices().nth(COLUMNS as usize);
+            let limit = limit.map_or(text.len(), |(at, _)| at);
+            let space = text[..=limit].rfind(' ').filter(|at| *at > 0);
+            end = space.unwrap_or(limit);
+        }
+        rows.push(text[..end].to_owned());
+        text = text[end..].trim_start_matches(' ');
+    }
+    rows
+}
+
+impl Tooltip {
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    pub fn text(&self) -> String {
+        let lines: Vec<_> = self.lines.iter().map(|line| line.text.as_str()).collect();
+        lines.join("\n")
+    }
+
+    fn line(&mut self, color: Color, text: impl Into<String>) {
+        if self.lines.len() < LINES {
+            let text = text.into();
+            self.lines.push(Line { text, color });
+        }
+    }
+
+    fn hidden(&mut self, theme: &ThemeColors, count: usize) {
+        if count > 0 {
+            self.line(theme.muted, format!("+{count} more"));
+        }
+    }
+
+    /// The state of an agent. If it is away or its CLI failed, also the reason, on as many lines as it
+    /// needs.
+    fn state(&mut self, facts: &Facts, agent: &AgentSummary) {
+        let theme = facts.theme;
+        let failed = agent.process == ProcessState::Failed;
+        let works = agent.process == ProcessState::Starting
+            || agent.turn.is_busy()
+            || agent.background_active > 0;
+        let color = if agent.away.is_some() || failed || agent.waiting {
+            theme.heading
+        } else if works {
+            theme.accent_border
+        } else {
+            theme.muted
+        };
+        self.line(color, state_text(agent));
+        let mut reason = agent.status.as_str();
+        if let Some(away) = &agent.away {
+            self.line(theme.text, return_text(away, facts.clock));
+            let has_status = away.reason == AwayReason::StartFailed && failed && !reason.is_empty();
+            if has_status {
+                self.line(theme.text, away.reason_text());
+            } else {
+                reason = away.reason_text();
+            }
+        } else if !failed {
+            return;
+        }
+        for row in split(reason) {
+            self.line(theme.text, row);
+        }
+    }
+
+    pub fn agent(facts: &Facts, worker: &Worker) -> Self {
+        let (theme, agent) = (facts.theme, &worker.info);
+        let mut tooltip = Self::default();
+        tooltip.line(theme.heading, &agent.name);
+        tooltip.state(facts, agent);
+        if agent.acting_lead {
+            tooltip.line(theme.text, "Temporary lead");
+        }
+        let boss = agent.reporting_to.and_then(|id| facts.sim.worker(id));
+        let boss = boss.map_or("you", |boss| &boss.info.name);
+        tooltip.line(theme.text, format!("Reports to {boss}"));
+        let config = &agent.config;
+        tooltip.line(
+            theme.muted,
+            format!(
+                "{}, {}, {}",
+                config.harness().id(),
+                config.model(),
+                config.thinking().id()
+            ),
+        );
+        tooltip
+    }
+
+    pub fn prop(facts: &Facts, kind: &PropKind) -> Self {
+        let theme = facts.theme;
+        let mut tooltip = Self::default();
+        match kind {
+            PropKind::Desk(desk) => tooltip.desk(facts, desk.get()),
+            PropKind::Whiteboard => tooltip.whiteboard(facts),
+            PropKind::ServerRack => tooltip.server_rack(facts),
+            PropKind::Machine(id, _) => tooltip.machine(facts, id),
+            _ => {
+                let mut name = prop_name(kind).to_owned();
+                if matches!(kind, PropKind::Elevator) {
+                    name = format!("{name} - F{} | Switch floor", facts.floor.floor);
+                }
+                tooltip.line(theme.heading, name);
+            }
+        }
+        let hint = match kind {
+            PropKind::Clock => {
+                let minutes = facts.clock.day_seconds() / 60;
+                let time = format!("{:02}:{:02}", minutes / 60, minutes % 60);
+                tooltip.line(theme.text, time);
+                "Click for the settings"
+            }
+            PropKind::CoffeeTable => "Click for the team, a retro, or an all-hands",
+            PropKind::Printer => "Click for the files of all agents",
+            _ => return tooltip,
+        };
+        tooltip.line(theme.muted, hint);
+        tooltip
+    }
+
+    fn desk(&mut self, facts: &Facts, number: u8) {
+        let theme = facts.theme;
+        let mut workers = facts.sim.workers();
+        let Some(worker) = workers.find(|worker| worker.info.desk.get() == number) else {
+            self.line(theme.heading, format!("Desk {number}"));
+            self.line(theme.muted, "Free");
+            return;
+        };
+        let agent = &worker.info;
+        self.line(theme.heading, format!("Desk {number}: {}", agent.name));
+        self.state(facts, agent);
+        let (mut current, mut pending) = (None, 0);
+        for todo in facts.floor.todos.walk() {
+            if todo.record.assigned_to != Some(agent.id) {
+                continue;
+            }
+            match todo.record.status {
+                // The last one is the deepest subtask.
+                TodoStatus::InProgress => current = Some(todo),
+                TodoStatus::Pending => pending += 1,
+                TodoStatus::Completed | TodoStatus::Blocked | TodoStatus::Cancelled => {}
+            }
+        }
+        let plural = |count| if count == 1 { "" } else { "s" };
+        if let Some(todo) = current {
+            let text = format!("Works on #{} {}", todo.id(), todo.record.title);
+            self.line(theme.text, text);
+        }
+        if pending > 0 {
+            let text = format!("{pending} more to-do{}", plural(pending));
+            self.line(theme.text, text);
+        }
+        if current.is_none() && pending == 0 {
+            self.line(theme.muted, "No to-dos");
+        }
+        let jobs = agent.background_active;
+        if jobs > 0 {
+            self.line(theme.text, format!("{jobs} background job{}", plural(jobs)));
+        }
+        let capacity = agent.context.capacity;
+        if let Some(used) = agent.context.used.filter(|_| capacity > 0) {
+            let (percent, capacity) = (used * 100 / capacity, capacity / TOKENS);
+            let text = format!("Context: {percent}% of {capacity}k tokens");
+            self.line(theme.muted, text);
+        }
+    }
+
+    fn whiteboard(&mut self, facts: &Facts) {
+        let (theme, todos) = (facts.theme, &facts.floor.todos);
+        if todos.is_empty() {
+            self.line(theme.heading, "To-dos");
+            self.line(theme.muted, "The board is empty");
+            return;
+        }
+        let progress = todos.progress();
+        let title = format!("To-dos: {} of {} done", progress.completed, progress.total);
+        self.line(theme.heading, title);
+        let mut count = 0;
+        for todo in todos.walk() {
+            let color = match todo.record.status {
+                TodoStatus::Completed | TodoStatus::Cancelled => continue,
+                TodoStatus::InProgress => theme.text,
+                TodoStatus::Blocked => theme.heading,
+                TodoStatus::Pending => theme.muted,
+            };
+            count += 1;
+            if count > LIST_LIMIT {
+                continue;
+            }
+            let worker = todo.record.assigned_to.and_then(|id| facts.sim.worker(id));
+            let name = worker.map_or(String::new(), |worker| format!("{}, ", worker.info.name));
+            let text = format!(
+                "{:indent$}#{} {}: {name}{}",
+                "",
+                todo.id(),
+                todo.record.status.label(),
+                todo.record.title,
+                indent = TREE_INDENT * todo.depth as usize
+            );
+            self.line(color, text);
+        }
+        self.hidden(theme, count.saturating_sub(LIST_LIMIT));
+        if count == 0 {
+            self.line(theme.muted, "All work is done");
+        }
+    }
+
+    fn server_rack(&mut self, facts: &Facts) {
+        let theme = facts.theme;
+        self.line(theme.heading, "Background jobs");
+        let jobs = |active: bool| {
+            let agents = facts.sim.workers();
+            let agents = agents.filter_map(|worker| facts.floor.agent(worker.info.id));
+            agents.flat_map(move |agent: &AgentView| {
+                let name = agent.summary.name.as_str();
+                let jobs = agent.jobs.iter().map(move |job| (name, job));
+                jobs.filter(move |(_, job)| job.state.is_active() == active)
+            })
+        };
+        let mut count = 0;
+        // Active jobs first.
+        for (name, job) in jobs(true).chain(jobs(false)) {
+            count += 1;
+            if count > LIST_LIMIT {
+                continue;
+            }
+            let color = if job.state.is_active() {
+                theme.text
+            } else {
+                theme.muted
+            };
+            let mut state = job_state(job).to_owned();
+            let duration = job_duration(job, facts.clock);
+            if !duration.is_empty() {
+                state = format!("{state}, {duration}");
+            }
+            let command = job.command_line();
+            self.line(color, format!("{name}, {state}: {command}"));
+        }
+        self.hidden(theme, count.saturating_sub(LIST_LIMIT));
+        if count == 0 {
+            self.line(theme.muted, "No jobs");
+        }
+    }
+
+    fn machine(&mut self, facts: &Facts, id: &MachineId) {
+        let theme = facts.theme;
+        let machines = &facts.floor.machines.machines;
+        // The room can be one frame older than the list.
+        let Some(machine) = machines.iter().find(|machine| machine.id == *id) else {
+            return;
+        };
+        self.line(theme.heading, &machine.name);
+        let color = match machine.status {
+            MachineStatus::NeedsApproval | MachineStatus::Failed(_) => theme.heading,
+            MachineStatus::Starting => theme.accent_border,
+            MachineStatus::Ready => theme.text,
+            MachineStatus::Refused => theme.muted,
+        };
+        self.line(color, machine.status.label());
+        if let MachineStatus::Failed(error) = &machine.status {
+            for row in split(error) {
+                self.line(theme.text, row);
+            }
+        }
+        self.line(theme.muted, "Click for the machine");
+    }
+}
+
+fn keep_inside(value: f32, size: f32, limit: i32) -> f32 {
+    let margin = MARGIN as f32;
+    value.min(limit as f32 - margin - size).max(margin)
+}
+
+impl Ui {
+    /// Draw a tooltip next to a point. Returns its area.
+    pub fn tooltip(&mut self, tooltip: &Tooltip, at: Point) -> Rect {
+        if tooltip.is_empty() {
+            return Rect::default();
+        }
+        let limit = ((self.width - 2 * (MARGIN + PAD)) / self.cell).min(COLUMNS);
+        let widest = tooltip.lines.iter().map(|line| columns(&line.text)).max();
+        let columns = widest.unwrap_or(0).min(limit);
+        let width = (columns * self.cell + 2 * PAD) as f32;
+        let height = (tooltip.lines.len() as i32 * self.line + 2 * PAD) as f32;
+        // Below the pointer, or above it when there is no space.
+        let below = at.y + POINTER_GAP;
+        let y = if below + height <= (self.height - MARGIN) as f32 {
+            below
+        } else {
+            at.y - POINTER_GAP - height
+        };
+        let area = Rect::new(
+            keep_inside(at.x + POINTER_GAP, width, self.width),
+            keep_inside(y, height, self.height),
+            width,
+            height,
+        );
+        self.panel(area, self.theme.border);
+        let (x, y) = (area.x as i32 + PAD, area.y as i32 + PAD);
+        for (i, line) in (0..).zip(&tooltip.lines) {
+            self.text(&line.text, x, y + i * self.line, columns, line.color);
+        }
+        area
+    }
+}

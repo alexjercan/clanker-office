@@ -35,7 +35,8 @@ url = "2"
 base64 = "0.22"
 sha2 = "0.10"
 tempfile = "3"
-raylib = "6"
+raylib = { version = "6", features = ["SUPPORT_CUSTOM_FRAME_CONTROL"] }
+pulldown-cmark = { version = "0.13", default-features = false }
 reqwest = { version = "0.12", default-features = false, features = ["multipart", "rustls-tls-native-roots"] }
 
 [workspace.lints.rust]

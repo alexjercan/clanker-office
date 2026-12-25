@@ -1,0 +1,590 @@
+//! Buttons, lists, scroll areas and fields for the windows.
+
+use office_core::theme::ThemeColors;
+
+use super::canvas::{Color, Rect, Shade};
+use super::editor::{Editor, Layout, Mode, Shape, Text};
+use super::scroll::{Bar, Drag};
+use super::{GAP, Ui, columns};
+use crate::input::Key;
+
+const FIELD_PAD: i32 = 4;
+const HOVER_LIGHT: f32 = 0.12;
+const EDGE_SHADE: f32 = -0.35;
+const BAR_WIDTH: i32 = 3;
+/// The width of the scrollbar of a list that takes the pointer.
+const LIST_BAR_SPACE: i32 = 10;
+const WHEEL_LINES: i32 = 3;
+
+/// A visible control that accepts a click.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Control {
+    pub name: String,
+    /// Selects one of several controls with this name. Can be empty.
+    pub item: String,
+    pub area: Rect,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ButtonKind {
+    #[default]
+    Plain,
+    Primary,
+    Danger,
+    DangerSolid,
+}
+
+struct Look {
+    fill: Color,
+    border: Color,
+    text: Color,
+}
+
+impl ButtonKind {
+    fn look(self, theme: &ThemeColors) -> Look {
+        let (fill, border, text) = match self {
+            Self::Plain => (theme.button, theme.button_border, theme.text),
+            Self::Primary => (theme.primary, theme.primary_border, theme.primary_text),
+            Self::Danger => (theme.danger, theme.danger_border, theme.danger_text),
+            Self::DangerSolid => (theme.danger_solid, theme.danger_border, theme.primary_text),
+        };
+        Look { fill, border, text }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadgeKind {
+    Ok,
+    Run,
+    Error,
+}
+
+/// The scroll position of an area, in pixels.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Scroll {
+    pub offset: i32,
+    drag: Drag,
+    /// The user scrolled up from the end.
+    above: bool,
+}
+
+/// The scroll position and the selection of a list, in rows.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ListState {
+    pub scroll: i32,
+    pub selected: Option<usize>,
+    drag: Drag,
+}
+
+/// The visible rows of a list.
+#[derive(Clone, Debug)]
+pub struct List {
+    area: Rect,
+    row_height: i32,
+    pub first: usize,
+    pub end: usize,
+}
+
+impl List {
+    pub fn row(&self, index: usize) -> Rect {
+        let y = self.area.y + ((index as i32 - self.first as i32) * self.row_height) as f32;
+        Rect {
+            y,
+            height: self.row_height as f32,
+            ..self.area
+        }
+    }
+}
+
+struct Field<'a> {
+    name: &'a str,
+    area: Rect,
+    shape: Shape,
+    enter_adds_line: bool,
+    placeholder: &'a str,
+}
+
+impl Ui {
+    pub fn hovers(&self, area: Rect) -> bool {
+        self.accept && area.contains(self.input.mouse())
+    }
+
+    /// An invisible button. `item` selects one of several controls with the same name.
+    pub fn is_clicked(&mut self, name: &str, item: &str, area: Rect) -> bool {
+        if !self.accept {
+            return false;
+        }
+        self.controls.push(Control {
+            name: name.into(),
+            item: item.into(),
+            area,
+        });
+        let hover = self.hovers(area);
+        if hover {
+            self.point(area);
+        }
+        hover && self.input.clicked()
+    }
+
+    /// One line in the middle of the height, cut to the width.
+    pub fn label(&mut self, text: &str, area: Rect, color: Color) {
+        let columns = area.width as i32 / self.cell;
+        if columns > 0 {
+            let y = (area.y + (area.height - self.line as f32) / 2.0) as i32;
+            self.text(text, area.x as i32, y, columns, color);
+        }
+    }
+
+    /// Returns true for a click. `item` is the name of the row for a button in a list.
+    pub fn button(
+        &mut self,
+        label: &str,
+        item: &str,
+        area: Rect,
+        enabled: bool,
+        kind: ButtonKind,
+    ) -> bool {
+        let theme = &self.theme;
+        let mut look = if enabled { kind } else { ButtonKind::Plain }.look(theme);
+        if !enabled {
+            look.text = theme.button_border;
+        } else if self.hovers(area) {
+            if kind == ButtonKind::Danger {
+                look.fill = theme.danger_solid;
+                look.text = theme.primary_text;
+            } else {
+                look.fill = look.fill.brightness(HOVER_LIGHT);
+            }
+        }
+        let (b, width) = (self.border, columns(label) * self.cell);
+        self.bordered(area, look.border, look.fill);
+        // A dark lower edge, as on a real key.
+        self.fill(
+            Rect::at(
+                area.x as i32 + b,
+                area.bottom() as i32 - 2 * b,
+                area.width as i32 - 2 * b,
+                b,
+            ),
+            look.fill.brightness(EDGE_SHADE),
+        );
+        let text = Rect {
+            x: area.x + ((area.width - width as f32) as i32 / 2) as f32,
+            width: width as f32,
+            ..area
+        };
+        self.label(label, text, look.text);
+        enabled && self.is_clicked(label, item, area)
+    }
+
+    /// The area of a button at the right end of a row. Moves the end to the left.
+    pub fn from_right(&self, right: &mut f32, y: f32, label: &str) -> Rect {
+        let width = self.button_width(label) as f32;
+        let area = Rect::new(*right - width, y, width, self.button_height() as f32);
+        *right = area.x - GAP as f32;
+        area
+    }
+
+    /// One of several choices. Returns true for a click.
+    pub fn choice(&mut self, name: &str, label: &str, area: Rect, chosen: bool) -> bool {
+        let theme = &self.theme;
+        let (border, fill, text) = if chosen {
+            (theme.accent_border, theme.accent, theme.accent_text)
+        } else if self.hovers(area) {
+            (theme.border_active, theme.panel, theme.text)
+        } else {
+            (theme.border, theme.panel, theme.text)
+        };
+        let pad = (self.border + FIELD_PAD) as f32;
+        self.bordered(area, border, fill);
+        let inner = Rect {
+            x: area.x + pad,
+            width: area.width - pad - self.border as f32,
+            ..area
+        };
+        self.label(label, inner, text);
+        self.is_clicked(name, label, area)
+    }
+
+    /// A state in a small box, with its right end at `right`. Returns the left end.
+    pub fn badge(&mut self, label: &str, right: f32, y: f32, kind: BadgeKind) -> f32 {
+        let theme = &self.theme;
+        let (fill, border, color) = match kind {
+            BadgeKind::Ok => (theme.ok, theme.ok_border, theme.ok_text),
+            BadgeKind::Run => (theme.run, theme.run_border, theme.run_text),
+            BadgeKind::Error => (theme.err, theme.err_border, theme.err_text),
+        };
+        let cell = self.cell as f32;
+        let text = columns(label) as f32 * cell;
+        let height = self.button_height() as f32;
+        let area = Rect::new(right - text - 2.0 * cell, y, text + 2.0 * cell, height);
+        self.bordered(area, border, fill);
+        self.label(label, Rect::new(area.x + cell, y, text, height), color);
+        area.x
+    }
+
+    fn sunken(&mut self, area: Rect, active: bool) {
+        let theme = &self.theme;
+        let border = if active {
+            theme.border_active
+        } else {
+            theme.border
+        };
+        self.bordered(area, border, theme.input);
+    }
+
+    fn thin_bar(&mut self, thumb: Rect) {
+        let width = BAR_WIDTH as f32;
+        let area = Rect {
+            x: thumb.right() - width,
+            width,
+            ..thumb
+        };
+        self.fill(area, self.theme.border_active);
+    }
+
+    /// A framed list of rows. It scrolls with the wheel. Up and Down move the selection if `keys` is
+    /// true. The rows are higher if they have buttons.
+    pub fn list(
+        &mut self,
+        area: Rect,
+        count: usize,
+        buttons: bool,
+        keys: bool,
+        state: &mut ListState,
+    ) -> List {
+        let b = self.border;
+        let mut rows = area.shrink(b as f32);
+        let row_height = if buttons {
+            self.button_height() + 2 * b
+        } else {
+            self.line
+        };
+        let count = count as i32;
+        let visible = (rows.height as i32 / row_height).clamp(1, count.max(1));
+        self.sunken(area, false);
+        if self.hovers(area) {
+            state.scroll -= self.input.wheel() as i32;
+        }
+        let step =
+            i32::from(self.input.step(Key::KEY_DOWN)) - i32::from(self.input.step(Key::KEY_UP));
+        if self.accept && keys && count > 0 && step != 0 {
+            let selected = state
+                .selected
+                .map_or(0, |selected| (selected as i32 + step).clamp(0, count - 1));
+            state.selected = Some(selected as usize);
+            state.scroll = state.scroll.clamp(selected - visible + 1, selected);
+        }
+        let hidden = (count - visible).max(0);
+        state.scroll = state.scroll.clamp(0, hidden);
+        if hidden > 0 {
+            rows.width -= LIST_BAR_SPACE as f32;
+            let bar = Bar {
+                track: Rect {
+                    x: rows.right(),
+                    width: LIST_BAR_SPACE as f32,
+                    ..rows
+                },
+                visible,
+                content: count,
+                minimum: self.line,
+            };
+            let hover = self.hovers(bar.track);
+            let thumb = self.scroll_bar(&bar, hover, &mut state.drag, &mut state.scroll);
+            self.thin_bar(thumb);
+        }
+        List {
+            area: rows,
+            row_height,
+            first: state.scroll as usize,
+            end: (state.scroll + visible).min(count) as usize,
+        }
+    }
+
+    /// Cut the area of a button off the right end of a row. A click in the gap between them does nothing.
+    pub fn cut_button(&self, row: &mut Rect, label: &str) -> Rect {
+        let b = self.border as f32;
+        let width = self.button_width(label) as f32;
+        let area = Rect::new(
+            row.right() - width - b,
+            row.y + b,
+            width,
+            row.height - 2.0 * b,
+        );
+        row.width = area.x - GAP as f32 * self.scale - row.x;
+        area
+    }
+
+    /// Draw the background of a row.
+    pub fn list_row(&mut self, row: Rect, selected: bool) {
+        if selected {
+            self.fill(row, self.theme.accent);
+        } else if self.hovers(row) {
+            self.fill(row, self.theme.panel);
+        }
+    }
+
+    /// The width inside of a scroll area.
+    pub fn scroll_width(&self, area: Rect) -> i32 {
+        area.width as i32 - 2 * (self.border + GAP) - 2 * BAR_WIDTH
+    }
+
+    /// A framed area for content that can be higher. Returns the visible part. The content starts at its
+    /// top minus the offset. Call `end_scroll` after the content. With `follow`, the end stays visible
+    /// until the user scrolls up.
+    pub fn scroll_area(
+        &mut self,
+        name: &str,
+        area: Rect,
+        content: i32,
+        follow: bool,
+        scroll: &mut Scroll,
+    ) -> Rect {
+        let inset = (self.border + GAP) as f32;
+        let view = Rect::new(
+            area.x + inset,
+            area.y + inset,
+            self.scroll_width(area) as f32,
+            area.height - 2.0 * inset,
+        );
+        let width = BAR_WIDTH as f32;
+        let bar = Bar {
+            track: Rect::new(
+                area.right() - self.border as f32 - 3.0 * width,
+                view.y,
+                2.0 * width,
+                view.height,
+            ),
+            visible: view.height as i32,
+            content,
+            minimum: self.line,
+        };
+        let limit = bar.limit();
+        self.sunken(area, false);
+        self.is_clicked(name, "", area);
+        if follow && !scroll.above {
+            scroll.offset = limit;
+        }
+        if self.hovers(area) {
+            scroll.offset -= (self.input.wheel() * (WHEEL_LINES * self.line) as f32) as i32;
+        }
+        scroll.offset = scroll.offset.clamp(0, limit);
+        if limit > 0 {
+            let hover = self.hovers(bar.track);
+            let thumb = self.scroll_bar(&bar, hover, &mut scroll.drag, &mut scroll.offset);
+            self.fill(thumb, self.theme.border_active);
+        }
+        scroll.above = scroll.offset < limit;
+        self.canvas.begin_clip(view);
+        view
+    }
+
+    pub fn end_scroll(&mut self) {
+        self.canvas.end_clip();
+    }
+
+    /// Update and draw a field. With `follow`, the end stays visible until the user moves.
+    fn framed_field(
+        &mut self,
+        editor: &mut Editor,
+        mut text: Text,
+        field: &Field,
+        follow: Option<&mut bool>,
+    ) {
+        let (area, border) = (field.area, self.border);
+        let mut layout = Layout::default();
+        let place = (area.x + border as f32, area.y as i32);
+        let width = area.width as i32 - 2 * border;
+        layout.place(self, text.get(), place, width, field.shape);
+        editor.keep_caret(text.get());
+        self.is_clicked(field.name, "", area);
+        if self.accept {
+            let mode = Mode {
+                enabled: true,
+                enter_adds_line: field.enter_adds_line,
+            };
+            editor.update(self, &mut text, &mut layout, field.shape, mode);
+        }
+        if let Some(follow) = follow {
+            let moved = editor.focused || (self.hovers(area) && self.input.wheel() != 0.0);
+            if *follow && !moved {
+                editor.top = layout.last_top();
+            }
+            *follow = editor.top >= layout.last_top();
+        }
+        self.sunken(area, editor.focused);
+        editor.draw(self, &layout, text.get(), field.placeholder, true);
+    }
+
+    /// A field with one line.
+    pub fn line_field(
+        &mut self,
+        name: &str,
+        editor: &mut Editor,
+        text: &mut String,
+        area: Rect,
+        placeholder: &str,
+    ) {
+        let height = area.height as i32;
+        let field = Field {
+            name,
+            area,
+            shape: Shape::Line { height },
+            enter_adds_line: false,
+            placeholder,
+        };
+        self.framed_field(editor, Text::Edit(text), &field, None);
+    }
+
+    /// A field with several lines. Enter adds a line.
+    pub fn text_field(
+        &mut self,
+        name: &str,
+        editor: &mut Editor,
+        text: &mut String,
+        area: Rect,
+        placeholder: &str,
+    ) {
+        let height = area.height as i32;
+        let field = Field {
+            name,
+            area,
+            shape: Shape::Area { height },
+            enter_adds_line: true,
+            placeholder,
+        };
+        self.framed_field(editor, Text::Edit(text), &field, None);
+    }
+
+    /// A field for a message. Shift+Enter starts a new line. Returns true for Enter.
+    pub fn message_field(
+        &mut self,
+        name: &str,
+        editor: &mut Editor,
+        text: &mut String,
+        area: Rect,
+        placeholder: &str,
+    ) -> bool {
+        let height = area.height as i32;
+        let field = Field {
+            name,
+            area,
+            shape: Shape::Area { height },
+            enter_adds_line: false,
+            placeholder,
+        };
+        self.framed_field(editor, Text::Edit(text), &field, None);
+        self.accept && editor.focused && !self.input.shift() && self.input.enter()
+    }
+
+    /// Text that the user can select and copy. With `follow`, the end stays visible until the user moves.
+    pub fn viewer(
+        &mut self,
+        name: &str,
+        editor: &mut Editor,
+        text: &str,
+        area: Rect,
+        follow: Option<&mut bool>,
+    ) {
+        let height = area.height as i32;
+        let field = Field {
+            name,
+            area,
+            shape: Shape::Area { height },
+            enter_adds_line: true,
+            placeholder: "",
+        };
+        self.framed_field(editor, Text::Read(text), &field, follow);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::canvas::Point;
+    use super::super::tests::{frame, ui};
+    use super::*;
+    use crate::input::{Event, Modifiers, Poll};
+
+    fn at(ui: &mut Ui, x: f32, y: f32, click: bool, wheel: f32) {
+        ui.input.add(Poll {
+            mouse: Point::new(x, y),
+            click,
+            wheel,
+            ..Poll::default()
+        });
+        frame(ui);
+    }
+
+    #[test]
+    fn a_button_takes_a_click_only_if_it_is_enabled() {
+        let mut ui = ui();
+        let area = Rect::at(10, 10, 60, 25);
+        at(&mut ui, 20.0, 20.0, true, 0.0);
+        assert!(!ui.button("Save", "", area, false, ButtonKind::Primary));
+        assert!(ui.controls.is_empty());
+        assert!(ui.button("Save", "one", area, true, ButtonKind::Primary));
+        assert_eq!(ui.controls[0].item, "one");
+        ui.accept = false;
+        assert!(!ui.button("Save", "", area, true, ButtonKind::Primary));
+    }
+
+    #[test]
+    fn a_list_scrolls_with_the_wheel_and_the_keys() {
+        let mut ui = ui();
+        let area = Rect::at(0, 0, 200, 4 * 21 + 4);
+        let mut state = ListState::default();
+        at(&mut ui, 5.0, 5.0, false, -2.0);
+        let list = ui.list(area, 10, false, true, &mut state);
+        assert_eq!((list.first, list.end), (2, 6));
+        assert_eq!(list.row(3).y, 2.0 + 21.0);
+        for _ in 0..8 {
+            ui.input.push(Event::Key {
+                key: Key::KEY_DOWN,
+                modifiers: Modifiers::default(),
+            });
+            frame(&mut ui);
+            ui.list(area, 10, false, true, &mut state);
+        }
+        assert_eq!((state.selected, state.scroll), (Some(7), 4));
+        at(&mut ui, 5.0, 5.0, false, 0.0);
+        let list = ui.list(area, 2, false, true, &mut state);
+        assert_eq!((list.first, list.end), (0, 2));
+    }
+
+    #[test]
+    fn a_scroll_area_follows_its_end_until_the_user_moves() {
+        let mut ui = ui();
+        let area = Rect::at(0, 0, 200, 116);
+        let mut scroll = Scroll::default();
+        let mut show = |ui: &mut Ui, wheel, content| {
+            at(ui, 5.0, 5.0, false, wheel);
+            ui.scroll_area("Log", area, content, true, &mut scroll);
+            ui.end_scroll();
+            scroll.offset
+        };
+        assert_eq!(show(&mut ui, 0.0, 300), 200);
+        assert_eq!(show(&mut ui, 0.0, 400), 300);
+        assert_eq!(show(&mut ui, 1.0, 400), 237);
+        assert_eq!(show(&mut ui, 0.0, 500), 237);
+        assert_eq!(show(&mut ui, -10.0, 500), 400);
+        assert_eq!(show(&mut ui, 0.0, 600), 500);
+    }
+
+    #[test]
+    fn a_viewer_follows_its_text() {
+        let mut ui = ui();
+        let area = Rect::at(0, 0, 200, 85);
+        let (mut editor, mut follow) = (Editor::default(), true);
+        let mut text = "line\n".repeat(20);
+        frame(&mut ui);
+        ui.viewer("Output", &mut editor, &text, area, Some(&mut follow));
+        assert_eq!((editor.top, follow), (18, true));
+        text.push_str("more\n");
+        frame(&mut ui);
+        ui.viewer("Output", &mut editor, &text, area, Some(&mut follow));
+        assert_eq!((editor.top, follow), (19, true));
+        at(&mut ui, 5.0, 5.0, false, 1.0);
+        ui.viewer("Output", &mut editor, &text, area, Some(&mut follow));
+        assert_eq!((editor.top, follow), (18, false));
+    }
+}

@@ -618,7 +618,7 @@ async fn a_large_result_is_a_tool_error() {
     assert!(error.starts_with("The result of background_output has 188"));
     assert!(error.ends_with(" bytes. The limit is 16 MiB. Ask for less data."));
     let jobs = office.data("background_list", json!({})).await;
-    assert_eq!(jobs["jobs"][0]["command"], "make 'all tests'");
+    assert_eq!(jobs["jobs"][0]["command"], "make \"all tests\"");
 }
 
 #[tokio::test]

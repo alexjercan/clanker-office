@@ -1,0 +1,158 @@
+//! The pictures of the room. Each file has frames of the same size from left to right.
+
+use office_core::agent::{AVATAR_COUNT, Avatar};
+use office_core::machine::Skin;
+use office_sim::map::TILE;
+
+pub const FOLDER: &str = "assets/office";
+pub const FONT: &str = "assets/Iosevka-Term.ttf";
+pub const ICON_SIZE: i32 = 16;
+/// The rows of an employee sheet.
+pub const EMPLOYEE_POSES: i32 = 13;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Sheet {
+    Room,
+    RugWork,
+    RugLounge,
+    Light,
+    GlowLamp,
+    GlowScreen,
+    GlowRack,
+    Chair,
+    DeskNumbers,
+    Badges,
+    Box,
+    ToolIcons,
+    FileIcons,
+    Desk,
+    Whiteboard,
+    ServerRack,
+    Printer,
+    WaterDispenser,
+    Elevator,
+    Sofa,
+    CoffeeTable,
+    Plant,
+    Lamp,
+    Window,
+    Clock,
+    Terminal,
+    Radar,
+    Cabinet,
+    Employee(Avatar),
+}
+
+/// The file, the size of a frame, and the number of frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SheetInfo {
+    pub file: &'static str,
+    pub width: i32,
+    pub height: i32,
+    pub frames: i32,
+}
+
+const EMPLOYEES: [&str; AVATAR_COUNT as usize] = [
+    "employee_1.png",
+    "employee_2.png",
+    "employee_3.png",
+    "employee_4.png",
+    "employee_5.png",
+    "employee_6.png",
+    "employee_7.png",
+    "employee_8.png",
+];
+
+impl Sheet {
+    const PROPS: [Self; 28] = [
+        Self::Room,
+        Self::RugWork,
+        Self::RugLounge,
+        Self::Light,
+        Self::GlowLamp,
+        Self::GlowScreen,
+        Self::GlowRack,
+        Self::Chair,
+        Self::DeskNumbers,
+        Self::Badges,
+        Self::Box,
+        Self::ToolIcons,
+        Self::FileIcons,
+        Self::Desk,
+        Self::Whiteboard,
+        Self::ServerRack,
+        Self::Printer,
+        Self::WaterDispenser,
+        Self::Elevator,
+        Self::Sofa,
+        Self::CoffeeTable,
+        Self::Plant,
+        Self::Lamp,
+        Self::Window,
+        Self::Clock,
+        Self::Terminal,
+        Self::Radar,
+        Self::Cabinet,
+    ];
+
+    pub fn all() -> impl Iterator<Item = Self> {
+        Self::PROPS
+            .into_iter()
+            .chain(Avatar::all().map(Self::Employee))
+    }
+
+    pub const fn info(self) -> SheetInfo {
+        let (file, width, height, frames) = match self {
+            Self::Room => ("room.png", 32, 32, 4),
+            Self::RugWork => ("rug_work.png", 32, 96, 3),
+            Self::RugLounge => ("rug_lounge.png", 32, 96, 3),
+            Self::Light => ("light.png", 96, 96, 1),
+            Self::GlowLamp => ("glow_lamp.png", 300, 260, 1),
+            Self::GlowScreen => ("glow_screen.png", 112, 84, 1),
+            Self::GlowRack => ("glow_rack.png", 90, 80, 1),
+            Self::Chair => ("chair.png", 32, 32, 1),
+            Self::DeskNumbers => ("desk_numbers.png", 16, 16, 8),
+            Self::Badges => ("badges.png", 32, 32, 13),
+            Self::Box => ("box.png", 32, 32, 1),
+            Self::ToolIcons => ("tool_icons.png", ICON_SIZE, ICON_SIZE, 12),
+            Self::FileIcons => ("file_icons.png", ICON_SIZE, ICON_SIZE, 10),
+            Self::Desk => ("desk.png", 96, 64, 3),
+            Self::Whiteboard => ("whiteboard.png", 128, 64, 1),
+            Self::ServerRack => ("server_rack.png", 64, 64, 4),
+            Self::Printer => ("printer.png", 64, 64, 3),
+            Self::WaterDispenser => ("water_dispenser.png", 32, 64, 2),
+            Self::Elevator => ("elevator.png", 64, 64, 4),
+            Self::Sofa => ("sofa.png", 96, 64, 1),
+            Self::CoffeeTable => ("coffee_table.png", 64, 32, 1),
+            Self::Plant => ("plant.png", 32, 64, 1),
+            Self::Lamp => ("lamp.png", 32, 64, 2),
+            Self::Window => ("window.png", 64, 64, 4),
+            Self::Clock => ("clock.png", 32, 32, 1),
+            Self::Terminal => ("machine_terminal.png", 64, 64, 4),
+            Self::Radar => ("machine_radar.png", 64, 64, 4),
+            Self::Cabinet => ("machine_cabinet.png", 64, 64, 4),
+            Self::Employee(avatar) => (
+                EMPLOYEES[avatar.get() as usize - 1],
+                TILE,
+                TILE * EMPLOYEE_POSES,
+                4,
+            ),
+        };
+        SheetInfo {
+            file,
+            width,
+            height,
+            frames,
+        }
+    }
+}
+
+impl From<Skin> for Sheet {
+    fn from(skin: Skin) -> Self {
+        match skin {
+            Skin::Terminal => Self::Terminal,
+            Skin::Radar => Self::Radar,
+            Skin::Cabinet => Self::Cabinet,
+        }
+    }
+}

@@ -11,3 +11,6 @@ workspace = true
 
 [dependencies]
 office-core.workspace = true
+
+[dev-dependencies]
+office-machines.workspace = true

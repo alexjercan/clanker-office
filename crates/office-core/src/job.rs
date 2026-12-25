@@ -68,14 +68,14 @@ pub struct JobView {
 }
 
 impl JobView {
-    /// The full command as one line. Arguments with spaces have quotes.
+    /// The full command as one line. An argument with spaces or special characters is a JSON string.
     pub fn command_line(&self) -> String {
         let quoted = |word: &String| {
-            let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=:,@%+".contains(c);
-            if !word.is_empty() && word.chars().all(plain) {
-                word.clone()
+            let special = |c: char| c.is_ascii_control() || " \"'\\".contains(c);
+            if word.is_empty() || word.contains(special) {
+                serde_json::Value::from(word.as_str()).to_string()
             } else {
-                format!("'{}'", word.replace('\'', r"'\''"))
+                word.clone()
             }
         };
         self.argv.iter().map(quoted).collect::<Vec<_>>().join(" ")
@@ -130,7 +130,7 @@ mod tests {
             duration_ms: None,
             output_revision: 0,
         };
-        assert_eq!(job.command_line(), r"bash -c 'echo '\''a b'\''' ''");
+        assert_eq!(job.command_line(), r#"bash -c "echo 'a b'" """#);
         assert_eq!(
             serde_json::to_string(&JobState::TimingOut).unwrap(),
             "\"timing_out\""

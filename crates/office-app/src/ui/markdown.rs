@@ -1,0 +1,634 @@
+//! Markdown as rows of characters with the same width.
+
+use std::ops::Range;
+
+use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd, TextMergeStream};
+
+const LIST_INDENT: usize = 3;
+const QUOTE_INDENT: usize = 2;
+const TABLE_CELL_MIN: usize = 6;
+const TABLE_GUTTER: usize = 3;
+const TAB_COLUMNS: usize = 4;
+const REPLACEMENT: char = '\u{fffd}';
+const LINK_STARTS: [&str; 4] = ["http://", "https://", "ftp://", "www."];
+
+/// How a character looks. One character can have several styles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Style(u32);
+
+impl Style {
+    pub const STRONG: Self = Self(1);
+    pub const EM: Self = Self(1 << 1);
+    pub const LINK: Self = Self(1 << 2);
+    pub const STRIKE: Self = Self(1 << 3);
+    pub const CODE: Self = Self(1 << 4);
+    pub const HEADING: Self = Self(1 << 5);
+    pub const DIM: Self = Self(1 << 6);
+    /// Not a character: a line over the full width.
+    pub const RULE: Self = Self(1 << 7);
+    /// Not a character: the background of a row of code.
+    pub const CODE_ROW: Self = Self(1 << 8);
+
+    pub const fn has(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    pub const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Glyph {
+    pub c: char,
+    pub row: usize,
+    pub column: usize,
+    pub style: Style,
+}
+
+/// The rows of a text in a width.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rows {
+    /// Sorted by row.
+    pub glyphs: Vec<Glyph>,
+    pub count: usize,
+}
+
+type Cell = (char, Style);
+
+struct TableCell {
+    text: Range<usize>,
+    align: Alignment,
+}
+
+struct Layout {
+    out: Vec<Glyph>,
+    text: Vec<Cell>,
+    /// The number of the next item of an ordered list.
+    lists: Vec<Option<u64>>,
+    spans: Vec<Style>,
+    table: Vec<TableCell>,
+    alignments: Vec<Alignment>,
+    columns: usize,
+    row: usize,
+    quote: usize,
+    /// The column of a list marker.
+    prefix: Option<usize>,
+    style: Style,
+    gap: bool,
+    code: bool,
+    heading: bool,
+    table_header: bool,
+    in_cell: bool,
+}
+
+/// Break a text into rows. The columns must be at least 1.
+pub fn layout(text: &str, columns: usize) -> Rows {
+    let mut layout = Layout {
+        out: Vec::new(),
+        text: Vec::new(),
+        lists: Vec::new(),
+        spans: Vec::new(),
+        table: Vec::new(),
+        alignments: Vec::new(),
+        columns: columns.max(1),
+        row: 0,
+        quote: 0,
+        prefix: None,
+        style: Style::default(),
+        gap: false,
+        code: false,
+        heading: false,
+        table_header: false,
+        in_cell: false,
+    };
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    for event in TextMergeStream::new(Parser::new_ext(text, options)) {
+        layout.event(event);
+    }
+    layout.flush(false);
+    let empty = text.is_empty();
+    Rows {
+        glyphs: layout.out,
+        count: if empty { 0 } else { layout.row.max(1) },
+    }
+}
+
+/// Find a word boundary when possible. Code always wraps at the column limit. Returns the end of the
+/// row and the start of the next one.
+fn wrap(cells: &[Cell], start: usize, end: usize, width: usize, code: bool) -> (usize, usize) {
+    let is_space = |at: usize| cells[at].0 == ' ';
+    let mut stop = end.min(start + width);
+    if code || stop == end {
+        return (stop, stop);
+    }
+    if !is_space(stop)
+        && let Some(space) = (start + 1..stop).rev().find(|at| is_space(*at))
+    {
+        stop = space + 1;
+    }
+    let mut next = stop;
+    while next < end && is_space(next) {
+        next += 1;
+    }
+    while stop > start && is_space(stop - 1) {
+        stop -= 1;
+    }
+    (stop, next)
+}
+
+impl Layout {
+    fn glyph(&mut self, column: usize, row: usize, c: char, style: Style) {
+        self.out.push(Glyph {
+            c,
+            row,
+            column,
+            style,
+        });
+    }
+
+    fn cell(&mut self, c: char) {
+        let mut style = self.style;
+        if self.code {
+            style = style.with(Style::CODE);
+        }
+        if self.heading {
+            style = style.with(Style::HEADING).with(Style::STRONG);
+        }
+        if self.table_header {
+            style = style.with(Style::STRONG);
+        }
+        self.text.push((c, style));
+    }
+
+    fn before_row(&mut self) {
+        if self.gap && self.row > 0 {
+            self.row += 1;
+        }
+        self.gap = false;
+    }
+
+    fn indent(&self, depth: usize) -> usize {
+        (self.quote * QUOTE_INDENT + depth * LIST_INDENT).min(self.columns / 2)
+    }
+
+    fn decoration(&mut self, row: usize, code: bool, left: usize) {
+        for column in (0..self.quote).map(|quote| quote * QUOTE_INDENT) {
+            if column < left {
+                self.glyph(column, row, '|', Style::DIM);
+            }
+        }
+        if code {
+            self.glyph(left, row, '\0', Style::CODE_ROW);
+        }
+    }
+
+    fn draw_cells(&mut self, cells: &[Cell], column: usize, row: usize) {
+        for (i, (c, style)) in cells.iter().enumerate() {
+            self.glyph(column + i, row, *c, *style);
+        }
+    }
+
+    /// Write the collected text. With `empty`, it also writes an empty row.
+    fn flush(&mut self, empty: bool) {
+        if self.text.is_empty() && !empty {
+            return;
+        }
+        self.before_row();
+        let cells = std::mem::take(&mut self.text);
+        let left = self.indent(self.lists.len());
+        let mut column = self.prefix.take().unwrap_or(left);
+        let mut at = 0;
+        loop {
+            self.decoration(self.row, self.code, left);
+            let width = self.columns - column;
+            let (end, next) = wrap(&cells, at, cells.len(), width, self.code);
+            self.draw_cells(&cells[at..end], column, self.row);
+            self.row += 1;
+            if next >= cells.len() {
+                return;
+            }
+            at = next;
+            column = left;
+        }
+    }
+
+    fn table_row(&mut self) {
+        self.before_row();
+        let start = self.out.len();
+        let cells = std::mem::take(&mut self.text);
+        let table = std::mem::take(&mut self.table);
+        let left = self.indent(self.lists.len());
+        let available = self.columns - left;
+        let columns = self.alignments.len().max(1);
+        let slots =
+            ((available + TABLE_GUTTER) / (TABLE_CELL_MIN + TABLE_GUTTER)).clamp(1, columns);
+        let width = ((available + TABLE_GUTTER) / slots)
+            .saturating_sub(TABLE_GUTTER)
+            .max(1);
+        for line in table.chunks(slots) {
+            let mut bottom = self.row + 1;
+            for (slot, cell) in line.iter().enumerate() {
+                let column = left + slot * (width + TABLE_GUTTER);
+                let (mut row, mut at) = (self.row, cell.text.start);
+                loop {
+                    let (end, next) = wrap(&cells, at, cell.text.end, width, false);
+                    let spare = width - (end - at);
+                    let pad = match cell.align {
+                        Alignment::Right => spare,
+                        Alignment::Center => spare / 2,
+                        Alignment::None | Alignment::Left => 0,
+                    };
+                    self.draw_cells(&cells[at..end], column + pad, row);
+                    row += 1;
+                    if next == cell.text.end {
+                        break;
+                    }
+                    at = next;
+                }
+                bottom = bottom.max(row);
+            }
+            for row in self.row..bottom {
+                self.decoration(row, false, left);
+                for slot in 1..slots {
+                    self.glyph(
+                        left + slot * (width + TABLE_GUTTER) - 2,
+                        row,
+                        '|',
+                        Style::DIM,
+                    );
+                }
+            }
+            self.row = bottom;
+        }
+        self.out[start..].sort_by_key(|glyph| (glyph.row, glyph.column));
+        if self.table_header || (slots == 1 && columns > 1) {
+            self.glyph(left, self.row, '\0', Style::RULE);
+            self.row += 1;
+        }
+    }
+
+    fn mark(&mut self, mark: &str) {
+        let style = self.style;
+        self.style = style.with(Style::DIM);
+        mark.chars().for_each(|c| self.cell(c));
+        self.style = style;
+    }
+
+    fn event(&mut self, event: Event) {
+        match event {
+            Event::Start(tag) => self.start(tag),
+            Event::End(tag) => self.end(tag),
+            Event::Text(text) if self.code => self.lines(&text),
+            Event::Text(text) => self.plain(&text),
+            Event::Code(text) => {
+                let style = self.style;
+                self.style = style.with(Style::CODE);
+                self.characters(&text);
+                self.style = style;
+            }
+            // The Office shows HTML as text.
+            Event::Html(text) | Event::InlineHtml(text) => self.lines(&text),
+            Event::SoftBreak => self.cell(' '),
+            Event::HardBreak if self.in_cell => self.cell(' '),
+            Event::HardBreak => self.flush(true),
+            Event::Rule => {
+                self.before_row();
+                let left = self.indent(self.lists.len());
+                self.glyph(left, self.row, '\0', Style::RULE);
+                self.row += 1;
+                self.gap = true;
+            }
+            Event::TaskListMarker(done) => {
+                self.text.clear();
+                self.mark(if done { "[x] " } else { "[ ] " });
+            }
+            Event::InlineMath(text) | Event::DisplayMath(text) | Event::FootnoteReference(text) => {
+                self.characters(&text);
+            }
+        }
+    }
+
+    fn start(&mut self, tag: Tag) {
+        match tag {
+            Tag::BlockQuote(_) => {
+                self.flush(false);
+                self.gap = true;
+                self.quote += 1;
+            }
+            Tag::List(first) => {
+                self.flush(false);
+                self.gap |= self.lists.is_empty();
+                self.lists.push(first);
+            }
+            Tag::Item => {
+                self.flush(false);
+                let mark = match self.lists.last_mut() {
+                    Some(Some(number)) => {
+                        *number += 1;
+                        format!("{}. ", *number - 1)
+                    }
+                    _ => "- ".to_owned(),
+                };
+                self.prefix = Some(self.indent(self.lists.len() - 1));
+                self.mark(&mark);
+            }
+            // Do not mix the list marker with a code block or a table row.
+            Tag::Heading { .. } => {
+                self.flush(false);
+                self.gap = true;
+                self.heading = true;
+            }
+            Tag::CodeBlock(_) => {
+                self.flush(false);
+                self.gap = true;
+                self.code = true;
+            }
+            Tag::Table(alignments) => {
+                self.flush(false);
+                self.gap = true;
+                self.alignments = alignments;
+            }
+            Tag::TableHead => self.table_header = true,
+            Tag::TableCell => {
+                self.in_cell = true;
+                let align = self.alignments.get(self.table.len()).copied();
+                self.table.push(TableCell {
+                    text: self.text.len()..self.text.len(),
+                    align: align.unwrap_or(Alignment::None),
+                });
+            }
+            Tag::Emphasis => self.span(Style::EM),
+            Tag::Strong => self.span(Style::STRONG),
+            Tag::Strikethrough => self.span(Style::STRIKE),
+            Tag::Link { .. } => self.span(Style::LINK),
+            Tag::Image { .. } => self.span(Style::DIM),
+            _ => {}
+        }
+    }
+
+    fn span(&mut self, style: Style) {
+        self.spans.push(self.style);
+        self.style = self.style.with(style);
+    }
+
+    fn end(&mut self, tag: TagEnd) {
+        match tag {
+            TagEnd::Item => self.flush(false),
+            TagEnd::Paragraph
+            | TagEnd::BlockQuote(_)
+            | TagEnd::Heading(_)
+            | TagEnd::CodeBlock
+            | TagEnd::HtmlBlock => {
+                self.flush(false);
+                if matches!(tag, TagEnd::BlockQuote(_)) {
+                    self.quote -= 1;
+                }
+                self.heading = false;
+                self.code = false;
+                self.gap = true;
+            }
+            TagEnd::List(_) => {
+                self.lists.pop();
+                self.gap |= self.lists.is_empty();
+            }
+            TagEnd::TableCell => {
+                let end = self.text.len();
+                if let Some(cell) = self.table.last_mut() {
+                    cell.text.end = end;
+                }
+                self.in_cell = false;
+            }
+            TagEnd::TableHead => {
+                self.table_row();
+                self.table_header = false;
+            }
+            TagEnd::TableRow => self.table_row(),
+            TagEnd::Table => self.gap = true,
+            TagEnd::Emphasis
+            | TagEnd::Strong
+            | TagEnd::Strikethrough
+            | TagEnd::Link
+            | TagEnd::Image => self.style = self.spans.pop().unwrap_or_default(),
+            _ => {}
+        }
+    }
+
+    /// Text without line ends. An entity can still give a control character.
+    fn characters(&mut self, text: &str) {
+        for c in text.chars() {
+            match c {
+                '\n' | '\r' | '\t' => self.cell(' '),
+                c if c.is_control() => self.cell(REPLACEMENT),
+                c => self.cell(c),
+            }
+        }
+    }
+
+    /// Text with marks for the links that have no Markdown syntax.
+    fn plain(&mut self, text: &str) {
+        let mut at = 0;
+        for link in links(text) {
+            self.characters(&text[at..link.start]);
+            let style = self.style;
+            self.style = style.with(Style::LINK);
+            self.characters(&text[link.clone()]);
+            self.style = style;
+            at = link.end;
+        }
+        self.characters(&text[at..]);
+    }
+
+    /// Text with line ends, such as code.
+    fn lines(&mut self, text: &str) {
+        for c in text.chars() {
+            match c {
+                '\n' if self.in_cell => self.cell(' '),
+                '\n' => self.flush(true),
+                '\t' => {
+                    let pad = if self.code {
+                        TAB_COLUMNS - self.text.len() % TAB_COLUMNS
+                    } else {
+                        1
+                    };
+                    (0..pad).for_each(|_| self.cell(' '));
+                }
+                c if c.is_control() => {}
+                c => self.cell(c),
+            }
+        }
+    }
+}
+
+/// The addresses in a text.
+fn links(text: &str) -> Vec<Range<usize>> {
+    let mut links = Vec::new();
+    let mut start = 0;
+    for word in text.split_inclusive(|c: char| c.is_whitespace() || c == '<') {
+        let inner = word.trim_start_matches(['(', '*', '_', '~', '"', '\'']);
+        let from = start + word.len() - inner.len();
+        start += word.len();
+        let mut link = inner.trim_end_matches(|c: char| c.is_whitespace() || c == '<');
+        loop {
+            let shorter =
+                link.trim_end_matches(['?', '!', '.', ',', ':', ';', '*', '_', '~', '"', '\'']);
+            let open = shorter.matches('(').count();
+            link = match shorter.strip_suffix(')') {
+                Some(inner) if shorter.matches(')').count() > open => inner,
+                _ => {
+                    link = shorter;
+                    break;
+                }
+            };
+        }
+        if is_address(link) {
+            links.push(from..from + link.len());
+        }
+    }
+    links
+}
+
+fn is_address(link: &str) -> bool {
+    let is_host = |host: &str| {
+        host.split('.').count() > 1
+            && host.split('.').all(|part| {
+                !part.is_empty()
+                    && part
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+            })
+    };
+    if let Some(start) = LINK_STARTS.iter().find(|start| link.starts_with(**start)) {
+        let rest = &link[start.len()..];
+        let host = rest.split(['/', '?', '#', ':']).next().unwrap_or_default();
+        return is_host(host) || (*start == "www." && !host.is_empty() && is_host(link));
+    }
+    link.split_once('@').is_some_and(|(name, host)| {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+            && is_host(host)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(text: &str, columns: usize) -> Vec<String> {
+        let rows = layout(text, columns);
+        let mut lines = vec![String::new(); rows.count];
+        for glyph in &rows.glyphs {
+            let line = &mut lines[glyph.row];
+            if glyph.style.has(Style::CODE_ROW) {
+                continue;
+            }
+            if glyph.style.has(Style::RULE) {
+                line.push_str("---");
+                continue;
+            }
+            while line.chars().count() < glyph.column {
+                line.push(' ');
+            }
+            line.push(glyph.c);
+        }
+        lines
+    }
+
+    fn style_of(text: &str, c: char) -> Style {
+        let rows = layout(text, 80);
+        rows.glyphs.iter().find(|glyph| glyph.c == c).unwrap().style
+    }
+
+    #[test]
+    fn paragraphs_wrap_at_words() {
+        assert_eq!(rows("one two three", 8), ["one two", "three"]);
+        assert_eq!(rows("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(rows("one\ntwo\n\nthree", 80), ["one two", "", "three"]);
+        assert_eq!(rows("one  \ntwo", 80), ["one", "two"]);
+        assert_eq!(layout("", 80), Rows::default());
+        assert_eq!(layout("[a]: b", 80).count, 1);
+    }
+
+    #[test]
+    fn lists_have_markers_and_indents() {
+        assert_eq!(
+            rows("Text\n- a\n- b c d\n  1. x\n  2. y\n\nEnd", 8),
+            [
+                "Text", "", "- a", "- b c d", "   1. x", "   2. y", "", "End"
+            ]
+        );
+        assert_eq!(rows("- one two three", 8), ["- one", "   two", "   three"]);
+        assert_eq!(rows("- [x] a\n- [ ] b", 20), ["[x] a", "[ ] b"]);
+        assert_eq!(rows("3. a\n4. b", 20), ["3. a", "4. b"]);
+        assert!(style_of("- a", '-').has(Style::DIM));
+    }
+
+    #[test]
+    fn code_keeps_its_lines() {
+        let text = "Text\n```rust\nfn a() {\n\tb();\n\n}\n```\nend";
+        assert_eq!(
+            rows(text, 20),
+            ["Text", "", "fn a() {", "    b();", "", "}", "", "end"]
+        );
+        let code = layout("```\na b\n```", 2);
+        assert_eq!(code.count, 2);
+        assert!(code.glyphs[0].style.has(Style::CODE_ROW));
+        assert!(style_of("a `b` c", 'b').has(Style::CODE));
+        assert!(!style_of("a `b` c", 'c').has(Style::CODE));
+    }
+
+    #[test]
+    fn quotes_and_rules_have_decorations() {
+        assert_eq!(rows("> a\n> > b", 20), ["| a", "", "| | b"]);
+        assert_eq!(rows("a\n\n---\n\nb", 20), ["a", "", "---", "", "b"]);
+    }
+
+    #[test]
+    fn tables_have_slots() {
+        let table = "| Name | N |\n|:--|--:|\n| one | 1 |\n| a long name | 22 |";
+        assert_eq!(
+            rows(table, 21),
+            [
+                "Name      |         N",
+                "---",
+                "one       |         1",
+                "a long    |        22",
+                "name      |",
+            ]
+        );
+        // A narrow table has one cell in each row.
+        assert_eq!(
+            rows("|a|b|\n|-|-|\n|1|2|", 8),
+            ["a", "b", "---", "1", "2", "---"]
+        );
+    }
+
+    #[test]
+    fn styles_come_from_the_text() {
+        assert!(style_of("**a**", 'a').has(Style::STRONG));
+        assert!(style_of("*a*", 'a').has(Style::EM));
+        assert!(style_of("~~a~~", 'a').has(Style::STRIKE));
+        assert!(style_of("# a", 'a').has(Style::HEADING));
+        assert!(style_of("[a](b)", 'a').has(Style::LINK));
+        assert_eq!(rows("a <b>x</b> &amp; &lt;", 40), ["a <b>x</b> & <"]);
+    }
+
+    #[test]
+    fn plain_addresses_are_links() {
+        let found = |text: &str| -> Vec<String> {
+            links(text)
+                .into_iter()
+                .map(|link| text[link].to_owned())
+                .collect()
+        };
+        assert_eq!(
+            found("See (https://a.example/x_(y)), www.b.example. or c@d.example!"),
+            ["https://a.example/x_(y)", "www.b.example", "c@d.example"]
+        );
+        assert!(found("http://localhost a.b e.g. @x http://").is_empty());
+        assert!(style_of("go to https://z.example now", 'z').has(Style::LINK));
+    }
+}
