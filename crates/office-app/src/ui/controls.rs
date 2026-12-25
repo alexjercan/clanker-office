@@ -2,18 +2,18 @@
 
 use office_core::theme::ThemeColors;
 
-use super::canvas::{Color, Rect, Shade};
+use super::canvas::{Color, Point, Rect, Shade};
 use super::editor::{Editor, Layout, Mode, Shape, Text};
 use super::scroll::{Bar, Drag};
 use super::{GAP, Ui, columns};
 use crate::input::Key;
 
-const FIELD_PAD: i32 = 4;
+pub const FIELD_PAD: i32 = 4;
 const HOVER_LIGHT: f32 = 0.12;
 const EDGE_SHADE: f32 = -0.35;
 const BAR_WIDTH: i32 = 3;
 /// The width of the scrollbar of a list that takes the pointer.
-const LIST_BAR_SPACE: i32 = 10;
+pub const LIST_BAR_SPACE: i32 = 10;
 const WHEEL_LINES: i32 = 3;
 
 /// A visible control that accepts a click.
@@ -106,7 +106,24 @@ struct Field<'a> {
 
 impl Ui {
     pub fn hovers(&self, area: Rect) -> bool {
-        self.accept && area.contains(self.input.mouse())
+        let mouse = self.input.mouse();
+        self.accept && area.contains(mouse) && self.is_visible(mouse)
+    }
+
+    /// Not hidden by a clip.
+    pub fn is_visible(&self, at: Point) -> bool {
+        self.clip.is_none_or(|clip| clip.contains(at))
+    }
+
+    /// Draw only in this area. The controls outside take no input.
+    pub fn begin_clip(&mut self, area: Rect) {
+        self.canvas.begin_clip(area);
+        self.clip = Some(area);
+    }
+
+    pub fn end_clip(&mut self) {
+        self.canvas.end_clip();
+        self.clip = None;
     }
 
     /// An invisible button. `item` selects one of several controls with the same name.
@@ -114,14 +131,17 @@ impl Ui {
         if !self.accept {
             return false;
         }
-        self.controls.push(Control {
-            name: name.into(),
-            item: item.into(),
-            area,
-        });
-        let hover = self.hovers(area);
+        let visible = self.clip.map_or(area, |clip| area.common(&clip));
+        if visible.width >= area.width / 2.0 && visible.height >= area.height / 2.0 {
+            self.controls.push(Control {
+                name: name.into(),
+                item: item.into(),
+                area: visible,
+            });
+        }
+        let hover = self.hovers(visible);
         if hover {
-            self.point(area);
+            self.point(visible);
         }
         hover && self.input.clicked()
     }
@@ -185,8 +205,8 @@ impl Ui {
         area
     }
 
-    /// One of several choices. Returns true for a click.
-    pub fn choice(&mut self, name: &str, label: &str, area: Rect, chosen: bool) -> bool {
+    /// The box of a choice. Returns the color of its text.
+    pub fn choice_box(&mut self, area: Rect, chosen: bool) -> Color {
         let theme = &self.theme;
         let (border, fill, text) = if chosen {
             (theme.accent_border, theme.accent, theme.accent_text)
@@ -195,8 +215,14 @@ impl Ui {
         } else {
             (theme.border, theme.panel, theme.text)
         };
-        let pad = (self.border + FIELD_PAD) as f32;
         self.bordered(area, border, fill);
+        text
+    }
+
+    /// One of several choices. Returns true for a click.
+    pub fn choice(&mut self, name: &str, label: &str, area: Rect, chosen: bool) -> bool {
+        let text = self.choice_box(area, chosen);
+        let pad = (self.border + FIELD_PAD) as f32;
         let inner = Rect {
             x: area.x + pad,
             width: area.width - pad - self.border as f32,
@@ -223,7 +249,8 @@ impl Ui {
         area.x
     }
 
-    fn sunken(&mut self, area: Rect, active: bool) {
+    /// The box of a field or a list.
+    pub fn sunken(&mut self, area: Rect, active: bool) {
         let theme = &self.theme;
         let border = if active {
             theme.border_active
@@ -233,7 +260,7 @@ impl Ui {
         self.bordered(area, border, theme.input);
     }
 
-    fn thin_bar(&mut self, thumb: Rect) {
+    pub fn thin_bar(&mut self, thumb: Rect) {
         let width = BAR_WIDTH as f32;
         let area = Rect {
             x: thumb.right() - width,
@@ -375,12 +402,12 @@ impl Ui {
             self.fill(thumb, self.theme.border_active);
         }
         scroll.above = scroll.offset < limit;
-        self.canvas.begin_clip(view);
+        self.begin_clip(view);
         view
     }
 
     pub fn end_scroll(&mut self) {
-        self.canvas.end_clip();
+        self.end_clip();
     }
 
     /// Update and draw a field. With `follow`, the end stays visible until the user moves.

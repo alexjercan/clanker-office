@@ -1,5 +1,6 @@
 //! Settings of all floors: accounts, models, skills, prompts and voice.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread::JoinHandle;
@@ -35,6 +36,7 @@ struct State {
     skills: Arc<Vec<Skill>>,
     prompts: Arc<Vec<Prompt>>,
     content_problem: Option<String>,
+    harness_problems: BTreeMap<Harness, String>,
     voice: VoiceSettings,
     voice_warning: Option<String>,
     voice_check: VoiceCheck,
@@ -143,10 +145,16 @@ impl Inner {
             }
         }
         prompts.extend(custom.items);
+        let check = |harness| {
+            let error = launch::check(harness, &self.resources, &self.environment).err()?;
+            Some((harness, error.to_string()))
+        };
+        let harness_problems = Harness::ALL.into_iter().filter_map(check).collect();
         let mut state = lock(&self.state);
         state.skills = Arc::new(skills.items);
         state.prompts = Arc::new(prompts);
         state.content_problem = problem;
+        state.harness_problems = harness_problems;
     }
 
     async fn check_account(self: Arc<Self>, harness: Harness) {
@@ -214,6 +222,11 @@ impl SettingsApi for Settings {
                 self.inner.runtime.spawn(inner.check_account(view.harness));
             }
         }
+    }
+
+    fn harness_problem(&self, harness: Harness) -> Option<String> {
+        let state = lock(&self.inner.state);
+        state.harness_problems.get(&harness).cloned()
     }
 
     fn models(&self) -> Arc<ModelCatalog> {

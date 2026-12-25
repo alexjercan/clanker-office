@@ -13,15 +13,16 @@ workspace = true
 office-core.workspace = true
 office-engine.workspace = true
 office-harnesses.workspace = true
+office-machines.workspace = true
 office-sim.workspace = true
 office-mcp.workspace = true
 jiff.workspace = true
 pulldown-cmark.workspace = true
 raylib.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 tempfile.workspace = true
 
 [[bin]]

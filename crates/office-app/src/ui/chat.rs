@@ -6,6 +6,7 @@ use office_core::ids::AgentId;
 use office_core::question::{Answer, Question};
 
 use super::canvas::{Color, Rect};
+use super::cards::People;
 use super::editor::{Editor, Layout, Mode, PROMPT_ROWS, Shape, Text, append_dictation};
 use super::history::{History, Ink, MemoColors, WHEEL_ROWS};
 use super::scroll::Drag;
@@ -43,7 +44,7 @@ const NOT_CHOSEN: &str = "[ ] ";
 const CLEAR_COMMAND: &str = "/clear";
 const NEW_COMMAND: &str = "/new";
 const COMPACT_COMMAND: &str = "/compact";
-const SIDE_COMMAND: &str = "/btw";
+pub const SIDE_COMMAND: &str = "/btw";
 const SIDE_REFUSED: &str = "/btw is available only on the computer of the agent.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,8 +78,8 @@ pub struct Style {
     pub memo_in: MemoColors,
     pub memo_out: MemoColors,
     pub button: Button,
-    /// Take the command for a side question.
-    pub side_questions: bool,
+    /// The computer shows the work of the agent, and it takes the command for a side question.
+    pub work: bool,
 }
 
 /// What a chat reads and calls.
@@ -87,6 +88,17 @@ pub struct Context<'a> {
     pub floor: &'a dyn FloorApi,
     pub settings: &'a dyn SettingsApi,
     pub agent: &'a AgentView,
+    /// All agents of the floor.
+    pub agents: &'a [AgentView],
+}
+
+impl<'a> Context<'a> {
+    pub fn people(&self) -> People<'a> {
+        People {
+            agents: self.agents,
+            own: self.agent.summary.id,
+        }
+    }
 }
 
 /// The place for the text of a dictation.
@@ -399,7 +411,7 @@ impl Chat {
     pub fn begin(&mut self, ui: &mut Ui, context: &Context, style: &Style) {
         if let Some(view) = context.floor.transcript(self.agent, self.revision) {
             self.revision = Some(view.revision);
-            self.history.update(self.agent, &view.records);
+            self.history.update(self.agent, &view.records, style.work);
         }
         self.update_question(ui, context);
         if context.agent.has_unsent {
@@ -499,7 +511,7 @@ impl Chat {
         // With text after it, "/clear" is an ordinary prompt.
         let is_reset = |command| command_text(text, command) == Some("");
         let command = if let Some(question) = command_text(text, SIDE_COMMAND) {
-            if !style.side_questions {
+            if !style.work {
                 self.notice = Some(SIDE_REFUSED.into());
                 return;
             }
@@ -569,7 +581,11 @@ impl Chat {
         enabled: bool,
     ) {
         if history.height > 0.0 {
-            self.history.draw(ui, style, history, enabled);
+            let people = context.people();
+            let notice = self.history.draw(ui, style, people, history, enabled);
+            if let Some(notice) = notice {
+                self.notice = Some(notice.into());
+            }
         }
         if let Some(card) = self.card.take() {
             self.draw_question(ui, context, style, card, input, enabled);

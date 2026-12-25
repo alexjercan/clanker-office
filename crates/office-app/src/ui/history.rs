@@ -1,24 +1,31 @@
 //! The conversation of an agent as boxes that scroll.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
+use jiff::civil::Date;
 use office_core::ids::AgentId;
 use office_core::transcript::{Record, RecordBody, RecordId, ToolState};
 
 use super::canvas::{Color, Rect};
-use super::chat::Style;
+use super::cards::{self, CARD_GAP, CARET_COLUMNS, News, Painter, People};
+use super::chat::{SIDE_COMMAND, Style};
 use super::markdown::{self, Glyph, Rows, Style as TextStyle};
-use super::scroll::{Bar, Drag};
-use super::{GAP, Ui, columns};
+use super::scroll::Drag;
+use super::{GAP, Ui};
 use crate::input::Key;
+use crate::tool::{self, Body, Icon, Item, Line, Mark, Tool};
 
-/// Inside the border of a message.
-const TEXT_PAD: i32 = 4;
 const MESSAGE_WIDTH_PART: f32 = 0.9;
 pub const WHEEL_ROWS: i32 = 3;
-const CARET_COLUMNS: i32 = 2;
-const STATE_COLUMNS: i32 = 5;
-const QUEUED: &str = "Queued";
+/// A longer run of calls is one row until the user opens it.
+const GROUP_MIN: usize = 4;
+/// The bytes of one card. The Copy button takes all of the text.
+const DETAIL_LIMIT: usize = 32768;
+const DETAIL_CUT: &str = "\n(The rest of the output is not shown.)";
+/// The text columns of the smallest card of an agent. Two cards fit next to each other in a wide window.
+const ROSTER_COLUMNS: i32 = 40;
+const COPIED_SECONDS: f64 = 1.2;
 const EMPTY: &str = "No messages yet";
 
 /// The colors of a text.
@@ -41,112 +48,315 @@ pub struct MemoColors {
     pub text: Color,
 }
 
-/// A label in a small box.
-struct Tag {
-    label: &'static str,
-    fill: Color,
-    border: Color,
-    text: Color,
-}
-
-/// What the bubble shows of a record. It has no tool calls.
-enum Kind<'a> {
+/// How an entry looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
     Message {
-        text: &'a str,
         user: bool,
         queued: bool,
     },
+    /// Between two agents.
     Memo {
-        text: &'a str,
-        names: String,
-        state: ToolState,
         outgoing: bool,
     },
+    /// The rest are cards that open with a click.
+    Call,
+    Side,
+    Files,
 }
 
-fn kind(record: &Record) -> Option<Kind<'_>> {
-    let message =
-        |text: &'_ String, user, queued| (!text.trim().is_empty()).then_some((user, queued));
-    let (text, (user, queued)) = match &record.body {
-        RecordBody::User { text } => (text, message(text, true, false)?),
-        RecordBody::Queued { text } => (text, message(text, true, true)?),
-        RecordBody::Assistant { text } => (text, message(text, false, false)?),
-        RecordBody::PeerIn(memo) | RecordBody::PeerOut(memo) => {
-            return Some(Kind::Memo {
-                text: &memo.text,
-                names: format!("{} -> {}", memo.sender, memo.recipient),
-                state: memo.state,
-                outgoing: matches!(record.body, RecordBody::PeerOut(_)),
-            });
-        }
-        RecordBody::Btw { .. }
-        | RecordBody::Tool(_)
-        | RecordBody::Background { .. }
-        | RecordBody::Attach { .. }
-        | RecordBody::Preview { .. } => return None,
-    };
-    let text = text.trim();
-    Some(Kind::Message { text, user, queued })
+impl Kind {
+    pub const fn is_card(self) -> bool {
+        matches!(self, Self::Call | Self::Side | Self::Files)
+    }
 }
 
+/// A row that opens and closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RowKey {
+    /// The group that starts with this record.
+    Group(RecordId),
+    Card(RecordId),
+}
+
+/// One record.
 #[derive(Debug)]
-struct Entry {
-    record: Arc<Record>,
-    rows: Rows,
+pub struct Entry {
+    pub record: Arc<Record>,
+    pub kind: Kind,
+    pub state: ToolState,
+    /// The row of a card.
+    pub tool: Tool,
+    /// The facts of an open card. The text is in `rows`.
+    pub body: Body,
+    pub rows: Rows,
     /// The columns of a message box.
-    columns: i32,
+    pub columns: i32,
+    /// The cards of agents next to each other.
+    pub roster: usize,
     /// The width of the layout, or zero.
     width: i32,
+    /// The layout has the text.
+    pub shown: bool,
+    /// The number of calls in the group that starts here, or zero.
+    pub group: usize,
+    pub in_group: bool,
+    /// In a closed group.
+    pub hidden: bool,
 }
 
-#[derive(Debug, Default)]
-pub struct History {
-    agent: Option<AgentId>,
-    entries: Vec<Entry>,
-    /// Pixels from the end.
-    pub scroll: i32,
-    limit: i32,
-    content: i32,
-    drag: Drag,
+fn printer_title(count: usize) -> String {
+    if count == 1 {
+        "PRINTED FILE".into()
+    } else {
+        "PRINTED FILES".into()
+    }
 }
 
-fn text_pad(ui: &Ui) -> i32 {
-    TEXT_PAD + ui.border
+/// Literal text, broken at the last column. The first bytes are a command.
+fn plain(text: &str, columns: usize, is_patch: bool, command: usize) -> Rows {
+    let text = text.trim_end_matches(['\n', '\r']);
+    let mut rows = Rows::default();
+    if text.is_empty() {
+        return rows;
+    }
+    let (mut row, mut at) = (0, 0);
+    for line in text.split('\n') {
+        let line_style = match tool::line_kind(line) {
+            Line::Added => TextStyle::ADDED,
+            Line::Removed => TextStyle::REMOVED,
+            Line::Header => TextStyle::HUNK,
+            Line::Context => TextStyle::default(),
+        };
+        let mut column = 0;
+        for (i, c) in line.char_indices().filter(|(_, c)| *c != '\r') {
+            if column == columns {
+                row += 1;
+                column = 0;
+            }
+            let style = match () {
+                () if at + i < command => TextStyle::PROMPT,
+                () if is_patch => line_style,
+                () => TextStyle::default(),
+            };
+            rows.glyphs.push(Glyph {
+                c: if c < ' ' { ' ' } else { c },
+                row,
+                column,
+                style,
+            });
+            column += 1;
+        }
+        row += 1;
+        at += line.len() + 1;
+    }
+    rows.count = row;
+    rows
 }
 
-fn memo_head(ui: &Ui) -> i32 {
-    ui.line + 2 * ui.border
+/// Give the status of a to-do its color. In the text it is a run of code.
+fn color_statuses(glyphs: &mut [Glyph]) {
+    let is_code = |glyph: &Glyph| glyph.style.has(TextStyle::CODE);
+    for run in glyphs.chunk_by_mut(|a, b| is_code(a) && is_code(b) && a.row == b.row) {
+        if !is_code(&run[0]) {
+            continue;
+        }
+        let code: String = run.iter().map(|glyph| glyph.c).collect();
+        let style = match tool::status_mark(&code) {
+            Some(Mark::Ok) => TextStyle::OK,
+            Some(Mark::Run) => TextStyle::RUN,
+            Some(Mark::Error) => TextStyle::ERROR,
+            Some(Mark::Plain) | None => continue,
+        };
+        run.iter_mut().for_each(|glyph| glyph.style = style);
+    }
+}
+
+fn cut_details(text: &mut String) {
+    if text.len() > DETAIL_LIMIT {
+        text.truncate(text.floor_char_boundary(DETAIL_LIMIT));
+        text.push_str(DETAIL_CUT);
+    }
 }
 
 impl Entry {
-    fn head(&self, ui: &Ui) -> i32 {
-        let queued = matches!(self.record.body, RecordBody::Queued { .. });
-        if queued { ui.line } else { 0 }
-    }
-
-    fn height(&self, ui: &Ui) -> i32 {
-        let head = match self.record.body {
-            RecordBody::PeerIn(_) | RecordBody::PeerOut(_) => memo_head(ui),
-            _ => self.head(ui),
+    /// `None` if there is nothing to show. A bubble has no cards.
+    fn new(record: &Arc<Record>, work: bool) -> Option<Self> {
+        let message = |text: &str, user, queued| {
+            (!text.trim().is_empty()).then_some(Kind::Message { user, queued })
         };
-        self.rows.count as i32 * ui.line + head + 2 * text_pad(ui)
+        let mut row = Tool::default();
+        let mut body = Body::default();
+        let mut state = ToolState::Done;
+        let kind = match &record.body {
+            RecordBody::User { text } => message(text, true, false)?,
+            RecordBody::Queued { text } => message(text, true, true)?,
+            RecordBody::Assistant { text } => message(text, false, false)?,
+            RecordBody::PeerIn(memo) | RecordBody::PeerOut(memo) => {
+                state = memo.state;
+                let outgoing = matches!(record.body, RecordBody::PeerOut(_));
+                Kind::Memo { outgoing }
+            }
+            _ if !work => return None,
+            RecordBody::Tool(call) => {
+                row = Tool::of_call(call);
+                if tool::is_noise(&row, call.state) {
+                    return None;
+                }
+                state = call.state;
+                body.display = tool::timing(call.report.as_deref());
+                Kind::Call
+            }
+            RecordBody::Background {
+                job,
+                title,
+                state: end,
+                ..
+            } => {
+                row = Tool::of_job(*job, title);
+                state = *end;
+                Kind::Call
+            }
+            RecordBody::Btw {
+                question,
+                state: end,
+                ..
+            } => {
+                row = Tool::of_side_question(SIDE_COMMAND, question);
+                state = *end;
+                Kind::Side
+            }
+            RecordBody::Attach { paths } | RecordBody::Preview { paths } => {
+                row = Tool::of_files(paths);
+                Kind::Files
+            }
+        };
+        Some(Self {
+            record: record.clone(),
+            kind,
+            state,
+            tool: row,
+            body,
+            rows: Rows::default(),
+            columns: 1,
+            roster: 1,
+            width: 0,
+            shown: false,
+            group: 0,
+            in_group: false,
+            hidden: false,
+        })
     }
 
-    fn place(&mut self, ui: &Ui, width: i32) {
-        if self.width == width {
+    /// A closed card.
+    pub fn is_empty(&self) -> bool {
+        !self.shown || (self.rows.count == 0 && self.body.items.is_empty())
+    }
+
+    /// The text of a message or a memo.
+    fn text(&self) -> &str {
+        match &self.record.body {
+            RecordBody::User { text }
+            | RecordBody::Queued { text }
+            | RecordBody::Assistant { text } => text.trim(),
+            RecordBody::PeerIn(memo) | RecordBody::PeerOut(memo) => &memo.text,
+            _ => "",
+        }
+    }
+
+    /// The sender and the recipient of a memo.
+    pub fn names(&self) -> (&str, &str) {
+        match &self.record.body {
+            RecordBody::PeerIn(memo) | RecordBody::PeerOut(memo) => (&memo.sender, &memo.recipient),
+            _ => ("", ""),
+        }
+    }
+
+    /// The complete content of a card.
+    fn read(&self, people: &People) -> Body {
+        match &self.record.body {
+            RecordBody::Tool(call) => {
+                let name = |id| people.name(id).map(str::to_owned);
+                tool::body(call, &self.tool, &name)
+            }
+            RecordBody::Background {
+                job,
+                title,
+                detail,
+                state,
+            } => Body::of_job(*job, title, detail, *state),
+            RecordBody::Btw {
+                question, answer, ..
+            } => {
+                let answer = answer.as_ref();
+                let answer = answer.map_or_else(String::new, |text| format!("\n\n---\n\n{text}"));
+                Body {
+                    title: "SIDE QUESTION".into(),
+                    markdown: true,
+                    text: format!("{question}{answer}"),
+                    ..Body::default()
+                }
+            }
+            RecordBody::Attach { paths } | RecordBody::Preview { paths } => Body {
+                title: printer_title(paths.len()),
+                fact: self.tool.name.clone(),
+                items: paths.iter().map(|path| tool::file_item(path)).collect(),
+                ..Body::default()
+            },
+            _ => Body::default(),
+        }
+    }
+
+    /// The text for the clipboard.
+    pub fn copy_text(&self, people: &People) -> String {
+        if !self.kind.is_card() {
+            return self.text().to_owned();
+        }
+        let body = self.read(people);
+        let mut text = String::new();
+        for item in &body.items {
+            let (id, title, detail, pill) = match item {
+                Item::File { path, .. } => {
+                    text.push_str(&format!("{path}\n"));
+                    continue;
+                }
+                Item::Agent {
+                    id,
+                    name,
+                    detail,
+                    pill,
+                    ..
+                } => {
+                    let id = id.map_or(0, |id| i64::from(id.get()));
+                    (id, name, format!(", {detail}"), pill)
+                }
+                Item::Job { id, command, pill } => (*id, command, String::new(), pill),
+            };
+            text.push_str(&format!("#{id} {title}{detail} [{}]\n", pill.text));
+        }
+        text + &body.text
+    }
+
+    fn place(&mut self, ui: &Ui, work: bool, people: &People, width: i32, shown: bool) {
+        if self.width == width && self.shown == shown {
             return;
         }
-        self.width = width;
-        let inner = |width: i32| (width - 2 * text_pad(ui)) / ui.cell;
-        let message = inner((width as f32 * MESSAGE_WIDTH_PART) as i32).max(1);
-        let details = (inner(width) - CARET_COLUMNS - 1).max(1);
-        match kind(&self.record) {
-            Some(Kind::Memo { text, .. }) => {
-                self.rows = markdown::layout(text, details as usize);
-            }
-            Some(Kind::Message { text, queued, .. }) => {
-                self.rows = markdown::layout(text, message as usize);
-                self.columns = if queued { columns(QUEUED) } else { 1 };
+        (self.width, self.shown) = (width, shown);
+        self.rows = Rows::default();
+        self.body.items.clear();
+        if !shown {
+            return;
+        }
+        let pad = ui.text_pad();
+        let part = width as f32 * MESSAGE_WIDTH_PART;
+        let message = ((part - (2 * pad) as f32) as i32 / ui.cell).max(1);
+        let details = ((width - 2 * pad) / ui.cell - CARET_COLUMNS - 1).max(1);
+        match self.kind {
+            Kind::Memo { .. } => self.rows = markdown::layout(self.text(), details as usize),
+            Kind::Message { user, queued } => {
+                self.rows = markdown::layout(self.text(), message as usize);
+                let head = cards::head_columns(ui, self, (user, queued), work, people);
+                self.columns = head.min(message);
                 for glyph in &self.rows.glyphs {
                     let wide = TextStyle::CODE_ROW.with(TextStyle::RULE);
                     let used = if glyph.style.has(wide) {
@@ -157,14 +367,66 @@ impl Entry {
                     self.columns = self.columns.max(used);
                 }
             }
-            None => {}
+            Kind::Call | Kind::Side | Kind::Files => {
+                self.body = self.read(people);
+                let mut text = std::mem::take(&mut self.body.text);
+                cut_details(&mut text);
+                let two = 2 * (ROSTER_COLUMNS + ui.portrait_columns());
+                let is_roster = matches!(self.body.items.first(), Some(Item::Agent { .. }));
+                self.roster = if is_roster && details >= two { 2 } else { 1 };
+                if self.body.markdown {
+                    self.rows = markdown::layout(&text, details as usize);
+                    color_statuses(&mut self.rows.glyphs);
+                } else {
+                    let is_patch = self.body.display.diff.is_patch;
+                    self.rows = plain(&text, details as usize, is_patch, self.body.command);
+                }
+            }
         }
     }
 }
 
+#[derive(Debug, Default)]
+pub struct History {
+    agent: Option<AgentId>,
+    entries: Vec<Entry>,
+    /// The rows that the user opened. A card of files starts open, so there it means closed.
+    toggled: HashSet<RowKey>,
+    /// Keep the row of the last click in place.
+    keeps_row: bool,
+    /// The record of the last Copy button, and the end of its mark.
+    copied: Option<(RecordId, f64)>,
+    /// The times of an earlier day have a date.
+    day: Option<Date>,
+    /// Pixels from the end.
+    pub scroll: i32,
+    limit: i32,
+    content: i32,
+    drag: Drag,
+}
+
+/// Find the call that printed these files. A harness can report the call before or after the files, but in
+/// the same turn.
+fn printer_call(entries: &[Entry], files: usize) -> Option<usize> {
+    let is_turn = |i: &usize| !matches!(entries[*i].kind, Kind::Message { user: true, .. });
+    let is_call = |i: &usize| {
+        let entry = &entries[*i];
+        entry.kind == Kind::Call
+            && !entry.hidden
+            && entry.tool.icon == Icon::Printer
+            && entry.state != ToolState::Failed
+            && entry.tool.target == entries[files].tool.target
+    };
+    let before = (0..files).rev().take_while(is_turn).find(is_call);
+    before.or_else(|| {
+        let mut after = (files + 1..entries.len()).take_while(is_turn);
+        after.find(is_call)
+    })
+}
+
 impl History {
     /// Take the records. An entry that did not change keeps its layout.
-    pub fn update(&mut self, agent: AgentId, records: &[Arc<Record>]) {
+    pub fn update(&mut self, agent: AgentId, records: &[Arc<Record>], work: bool) {
         if self.agent != Some(agent) {
             *self = Self {
                 agent: Some(agent),
@@ -172,35 +434,104 @@ impl History {
             };
         }
         let mut old = std::mem::take(&mut self.entries).into_iter().peekable();
-        for record in records.iter().filter(|record| kind(record).is_some()) {
-            let before = |id: RecordId| move |entry: &Entry| entry.record.id < id;
-            while old.next_if(before(record.id)).is_some() {}
+        for record in records {
+            while old.next_if(|entry| entry.record.id < record.id).is_some() {}
             let same = old.next_if(|entry| entry.record == *record);
-            self.entries.push(same.unwrap_or_else(|| Entry {
-                record: record.clone(),
-                rows: Rows::default(),
-                columns: 1,
-                width: 0,
-            }));
+            self.entries
+                .extend(same.or_else(|| Entry::new(record, work)));
+        }
+        self.remove_printer_calls();
+        self.arrange_groups();
+    }
+
+    /// The card of the files says more than the card of the call, so remove the call.
+    fn remove_printer_calls(&mut self) {
+        self.entries
+            .iter_mut()
+            .for_each(|entry| entry.hidden = false);
+        for i in 0..self.entries.len() {
+            if self.entries[i].kind == Kind::Files
+                && let Some(call) = printer_call(&self.entries, i)
+            {
+                self.entries[call].hidden = true;
+            }
+        }
+        self.entries.retain(|entry| !entry.hidden);
+    }
+
+    /// Join long runs of calls into groups, and hide the calls of a closed group.
+    fn arrange_groups(&mut self) {
+        let same_run = |a: &Entry, b: &Entry| a.kind == Kind::Call && b.kind == Kind::Call;
+        for run in self.entries.chunk_by_mut(same_run) {
+            let count = run.len();
+            let is_group = count >= GROUP_MIN;
+            let is_open = self.toggled.contains(&RowKey::Group(run[0].record.id));
+            for entry in &mut *run {
+                entry.group = 0;
+                entry.in_group = is_group;
+                entry.hidden = is_group && !is_open;
+            }
+            if is_group {
+                run[0].group = count;
+            }
+        }
+    }
+
+    fn toggle(&mut self, row: RowKey) {
+        if !self.toggled.remove(&row) {
+            self.toggled.insert(row);
+        }
+        self.keeps_row = true;
+        self.arrange_groups();
+    }
+
+    /// The space above an entry. The cards of calls stay close to each other.
+    fn gap_above(&self, index: usize) -> i32 {
+        let entry = &self.entries[index];
+        if index == 0 || (entry.hidden && entry.group == 0) {
+            0
+        } else if entry.kind.is_card() && self.entries[index - 1].kind.is_card() {
+            CARD_GAP
+        } else {
+            GAP
         }
     }
 
     /// Place all entries in a width. Returns the height of all of them.
-    pub fn height(&mut self, ui: &Ui, width: i32) -> i32 {
-        let mut content = GAP * (self.entries.len() as i32 - 1).max(0);
-        for entry in &mut self.entries {
-            entry.place(ui, width);
-            content += entry.height(ui);
+    pub fn height(&mut self, ui: &Ui, work: bool, people: &People, width: i32) -> i32 {
+        let day = ui.clock.date();
+        if self.day != day {
+            self.day = day;
+            self.entries.iter_mut().for_each(|entry| entry.width = 0);
         }
-        // Keep the same text in view while the agent writes below it.
-        if self.scroll > 0 {
+        for entry in &mut self.entries {
+            let toggled = self.toggled.contains(&RowKey::Card(entry.record.id));
+            let is_open = toggled != (entry.kind == Kind::Files);
+            let shown = !entry.kind.is_card() || (!entry.hidden && is_open);
+            entry.place(ui, work, people, width, shown);
+        }
+        let entries = self.entries.iter().enumerate();
+        let content: i32 = entries
+            .map(|(i, entry)| ui.block_height(entry, work) + self.gap_above(i))
+            .sum();
+        // Keep the same text in view while the agent writes below it, and the row that the user opened.
+        let keeps_row = std::mem::take(&mut self.keeps_row);
+        if self.scroll > 0 || keeps_row {
             self.scroll = (self.scroll + content - self.content).max(0);
         }
         self.content = content;
         content
     }
 
-    pub fn draw(&mut self, ui: &mut Ui, style: &Style, area: Rect, enabled: bool) {
+    /// Returns a text for the user.
+    pub fn draw(
+        &mut self,
+        ui: &mut Ui,
+        style: &Style,
+        people: People,
+        area: Rect,
+        enabled: bool,
+    ) -> Option<&'static str> {
         let bar = 2 * ui.border;
         let height = area.height as i32;
         self.limit = (self.content - height).max(0);
@@ -239,243 +570,54 @@ impl History {
         if self.entries.is_empty() {
             let columns = area.width as i32 / ui.cell;
             ui.text(EMPTY, x, y, columns, style.ink.muted);
-            return;
+            return None;
         }
-        ui.canvas.begin_clip(area);
-        let view = Rect {
-            width: area.width - (2 * bar) as f32,
-            ..area
+        let elapsed = ui.clock.elapsed;
+        ui.begin_clip(area);
+        let mut painter = Painter {
+            ui,
+            style,
+            people,
+            view: Rect {
+                width: area.width - (2 * bar) as f32,
+                ..area
+            },
+            enabled,
+            copied: self
+                .copied
+                .filter(|(_, end)| elapsed < *end)
+                .map(|(record, _)| record),
+            news: News::default(),
         };
         let mut y = y - self.limit + self.scroll;
-        for entry in &self.entries {
-            let height = entry.height(ui);
+        for (i, entry) in self.entries.iter().enumerate() {
+            let height = painter.ui.block_height(entry, style.work);
             if y as f32 >= area.bottom() {
                 break;
             }
-            if (y + height) as f32 > area.y {
-                entry.draw(ui, style, view, y);
+            y += self.gap_above(i);
+            if height > 0 && (y + height) as f32 > area.y {
+                painter.entry(&self.entries[i..], y);
             }
-            y += height + GAP;
+            y += height;
         }
-        ui.canvas.end_clip();
-    }
-}
-
-impl Entry {
-    fn draw(&self, ui: &mut Ui, style: &Style, view: Rect, y: i32) {
-        match kind(&self.record) {
-            Some(Kind::Message { user, queued, .. }) => {
-                self.draw_message(ui, style, view, y, user, queued);
-            }
-            Some(Kind::Memo {
-                names,
-                state,
-                outgoing,
-                ..
-            }) => self.draw_memo(ui, style, view, y, (&names, state, outgoing)),
-            None => {}
+        let news = painter.news;
+        ui.end_clip();
+        if let Some(record) = news.copied {
+            self.copied = Some((record, elapsed + COPIED_SECONDS));
         }
+        if let Some(row) = news.toggled {
+            self.toggle(row);
+        }
+        news.notice
     }
 
-    fn draw_message(
-        &self,
-        ui: &mut Ui,
-        style: &Style,
-        view: Rect,
-        y: i32,
-        user: bool,
-        queued: bool,
-    ) {
-        let pad = text_pad(ui);
-        let width = self.columns * ui.cell + 2 * pad;
-        let x = if user {
-            view.right() as i32 - width
-        } else {
-            view.x as i32
-        };
-        let (border, fill, ink) = if user {
-            (style.user_border, style.user_fill, &style.user_ink)
-        } else {
-            (style.agent_border, style.agent_fill, &style.ink)
-        };
-        ui.bordered(Rect::at(x, y, width, self.height(ui)), border, fill);
-        let y = y + pad;
-        if queued {
-            ui.text(QUEUED, x + pad, y, self.columns, ink.text);
-        }
-        let y = y + self.head(ui);
-        ui.rows(&self.rows, ink, view, (x + pad, y), x + width - pad);
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
     }
 
-    /// A message between two agents. It is always open.
-    fn draw_memo(
-        &self,
-        ui: &mut Ui,
-        style: &Style,
-        view: Rect,
-        y: i32,
-        (names, state, outgoing): (&str, ToolState, bool),
-    ) {
-        let colors = if outgoing {
-            &style.memo_out
-        } else {
-            &style.memo_in
-        };
-        let (cell, line, b) = (ui.cell, ui.line, ui.border);
-        let (pad, head) = (text_pad(ui), memo_head(ui));
-        let (left, width) = (view.x as i32, view.width as i32);
-        ui.bordered(
-            Rect::at(left, y, width, self.height(ui)),
-            colors.border,
-            colors.fill,
-        );
-        ui.fill(
-            Rect::at(left + b, y + b, width - 2 * b, head - 2 * b),
-            colors.head,
-        );
-        ui.fill(
-            Rect::at(left + b, y + head - b, width - 2 * b, (b / 2).max(1)),
-            colors.border,
-        );
-        let (mut x, mut right) = (left + pad, left + width - pad);
-        let middle = y + head / 2;
-        let tag = Tag {
-            label: if outgoing { "SENT" } else { "MEMO" },
-            fill: colors.fill,
-            border: colors.border,
-            text: colors.text,
-        };
-        let used = columns(tag.label) + 2;
-        ui.tag(&tag, x, middle, used);
-        x += (used + 1) * cell;
-        // A delivered message needs no more words.
-        if state != ToolState::Done {
-            right -= STATE_COLUMNS * cell;
-            let tag = ui.state_tag(state);
-            ui.tag(&tag, right, middle, STATE_COLUMNS);
-            right -= cell;
-        }
-        if right > x {
-            ui.text(names, x, middle - line / 2, (right - x) / cell, colors.text);
-        }
-        let ink = Ink {
-            text: style.ink.text,
-            muted: style.ink.muted,
-            strong: colors.text,
-            link: colors.text,
-            code: colors.head,
-            rule: colors.border,
-        };
-        let at = (left + pad, y + head + TEXT_PAD);
-        ui.rows(&self.rows, &ink, view, at, left + width - pad);
-    }
-}
-
-impl Ui {
-    fn state_tag(&self, state: ToolState) -> Tag {
-        let theme = &self.theme;
-        let (label, fill, border, text) = match state {
-            ToolState::Running => ("RUN", theme.run, theme.run_border, theme.run_text),
-            ToolState::Done => ("OK", theme.ok, theme.ok_border, theme.ok_text),
-            ToolState::Failed => ("ERR", theme.err, theme.err_border, theme.err_text),
-            ToolState::Unfinished => ("OFF", theme.tool, theme.tool_border, theme.muted),
-        };
-        Tag {
-            label,
-            fill,
-            border,
-            text,
-        }
-    }
-
-    /// Text in the center of a small box. `middle` is the center of its height.
-    fn tag(&mut self, tag: &Tag, x: i32, middle: i32, columns: i32) {
-        let used = self::columns(tag.label);
-        let area = Rect::at(x, middle - self.line / 2, columns * self.cell, self.line);
-        self.fill(area, tag.border);
-        self.fill(area.shrink((self.border / 2).max(1) as f32), tag.fill);
-        let x = x + (columns - used) * self.cell / 2;
-        self.text(tag.label, x, area.y as i32, used, tag.text);
-    }
-
-    /// A scrollbar in pixels. All of the track takes the pointer, but the bar has the given width at its
-    /// right end.
-    #[expect(clippy::too_many_arguments, reason = "the bar has no state of its own")]
-    pub fn chat_bar(
-        &mut self,
-        style: &Style,
-        track: Rect,
-        width: i32,
-        content: i32,
-        enabled: bool,
-        drag: &mut Drag,
-        offset: &mut i32,
-    ) {
-        let bar = Bar {
-            track,
-            visible: track.height as i32,
-            content,
-            minimum: self.line,
-        };
-        let hover = enabled && track.contains(self.input.mouse());
-        let thumb = self.scroll_bar(&bar, hover, drag, offset);
-        let bar = Rect {
-            x: thumb.right() - width as f32,
-            width: width as f32,
-            ..thumb
-        };
-        self.fill(bar, style.thumb);
-    }
-
-    /// Draw the rows that are in the view. `right` is the end of the lines over the full width.
-    pub fn rows(&mut self, rows: &Rows, ink: &Ink, view: Rect, (x, y): (i32, i32), right: i32) {
-        let line = self.line;
-        // The rows are sorted, so skip those above the visible area.
-        let first = rows
-            .glyphs
-            .partition_point(|glyph| (y + (glyph.row as i32 + 1) * line) as f32 <= view.y);
-        for glyph in &rows.glyphs[first..] {
-            let y = y + glyph.row as i32 * line;
-            if y as f32 >= view.bottom() {
-                break;
-            }
-            let x = x + glyph.column as i32 * self.cell;
-            self.styled(glyph, ink, (x, y), right);
-        }
-    }
-
-    fn styled(&mut self, glyph: &Glyph, ink: &Ink, (x, y): (i32, i32), right: i32) {
-        let (cell, line, size, style) = (self.cell, self.line, self.size, glyph.style);
-        if style.has(TextStyle::CODE_ROW) {
-            self.fill(Rect::at(x, y, right - x, line), ink.code);
-            return;
-        }
-        if style.has(TextStyle::RULE) {
-            self.fill(Rect::at(x, y + line / 2, right - x, 1), ink.rule);
-            return;
-        }
-        let color = if style.has(TextStyle::LINK) {
-            ink.link
-        } else if style.has(TextStyle::DIM) {
-            ink.muted
-        } else if style.has(TextStyle::HEADING.with(TextStyle::EM)) {
-            ink.strong
-        } else {
-            ink.text
-        };
-        if style.has(TextStyle::CODE) {
-            self.fill(Rect::at(x, y, cell, line), ink.code);
-        }
-        let y = y + (line - size) / 2;
-        self.glyph(glyph.c, x, y, color);
-        if style.has(TextStyle::STRONG) {
-            self.glyph(glyph.c, x + 1, y, color);
-        }
-        if style.has(TextStyle::LINK) {
-            self.fill(Rect::at(x, y + size, cell, 1), color);
-        }
-        if style.has(TextStyle::STRIKE) {
-            self.fill(Rect::at(x, y + size / 2, cell, 1), color);
-        }
+    /// The largest scroll position.
+    pub fn limit(&self) -> i32 {
+        self.limit
     }
 }

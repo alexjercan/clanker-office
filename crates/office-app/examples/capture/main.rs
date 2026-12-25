@@ -6,6 +6,10 @@
 #[path = "../../tests/common/mod.rs"]
 mod common;
 mod compare;
+mod computer;
+mod dialogs;
+mod directory;
+mod phases;
 mod plan;
 mod scenes;
 
@@ -16,10 +20,11 @@ use std::time::Duration;
 
 use jiff::tz::TimeZone;
 use office_app::app::App;
-use office_app::input::{Event, Modifiers, Poll};
+use office_app::input::{Event, Key, Modifiers, Poll};
 use office_app::render::Renderer;
 use office_app::ui::canvas::Point;
-use office_app::ui::clock::Clock;
+use office_app::ui::clock::{Clock, Phases};
+use office_app::ui::controls::Control;
 use office_app::ui::{Screen, text_size};
 use office_core::agent::Desk;
 use office_core::api::FloorApi;
@@ -30,12 +35,15 @@ use office_sim::elevator::Elevator;
 use office_sim::map::{RoomMap, TILE, Tile, View, Zone, spot_tile};
 use office_sim::sim::{Errand, Leaver, LeaverStage, Place, Toast, Visit, Worker};
 use raylib::prelude::{
-    Color, Image, PixelFormat, RaylibDraw, RaylibHandle, RaylibTexture2D, RaylibTextureModeExt,
-    RaylibThread,
+    Color, Image, PixelFormat, RaylibDraw, RaylibHandle, RaylibScissorModeExt, RaylibThread,
+    Rectangle,
 };
 
-use crate::common::{FakeOffice, agent, agent_id};
+use crate::common::{agent, agent_id};
 use crate::compare::{Comparison, Reference};
+use crate::computer::{COMPUTER_SCENES, LARGE};
+use crate::dialogs::DIALOG_SCENES;
+use crate::directory::{DIRECTORY_SCENES, FIRST_START};
 use crate::plan::{first_plan, second_row};
 use crate::scenes::{NEW_SCENES, Pose, SCENES, Scene, Stage, Stand, Step};
 
@@ -43,14 +51,20 @@ const FIT: &str = "--fit";
 const BACKGROUND: Color = Color::new(0x18, 0x18, 0x18, 0xff);
 /// A pointer outside the window.
 const NO_POINTER: Point = Point { x: -1.0, y: -1.0 };
+/// The message bar of the host app of version 1 below the room.
+const HOST_BAR: i32 = 28;
 /// Long enough for errands, popups and desk visits, so that the last frame does not end them.
 const LONG: f32 = 60.0;
 /// The seconds of a frame between two inputs. All fades end in it.
 const SETTLE: f32 = 1.0;
+/// More pages than each conversation of the scenes has.
+const MAX_PAGES: usize = 20;
 const PICTURE_PAUSE: Duration = Duration::from_millis(5);
 /// The search for the time of a reference picture.
+const FIT_SECONDS: f64 = 16.0;
 const FIT_STEP: f64 = 0.05;
-const FIT_STEPS: u32 = 320;
+/// All animations repeat in this time.
+const PHASE_STEPS: u32 = 120;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Layout {
@@ -89,6 +103,9 @@ struct Shot<'a> {
     stage: Stage,
     app: App,
     layout: Layout,
+    /// The time of the last frame.
+    elapsed: f64,
+    phases: Phases,
 }
 
 fn standing_tile(stand: &Stand) -> (Tile, f32) {
@@ -107,26 +124,34 @@ fn standing_tile(stand: &Stand) -> (Tile, f32) {
 
 impl<'a> Shot<'a> {
     fn new(studio: &Studio, scene: &'a Scene, layout: Layout) -> Self {
-        let mut stage = Stage::new();
+        let mut stage = Stage::new(scene.name);
         (scene.build)(&mut stage);
         let themes = studio.themes.all();
         if let Some(theme) = themes.iter().find(|theme| scene.name.contains(&theme.id)) {
             stage.floor.set_theme(&theme.id);
+            stage.office.set_start_theme(&theme.id);
         }
         stage.floor.set_sounds(false);
-        let office = FakeOffice::new(std::slice::from_ref(&stage.floor));
         let mut app = App::new(
-            office,
+            stage.office.clone(),
             stage.settings.clone(),
             studio.themes.clone(),
-            PathBuf::from("/project"),
+            stage.start_folder.clone(),
         );
-        app.open(Path::new("/project"));
+        if !stage.is_start {
+            app.open(&stage.floor.view().path);
+        }
+        if let Some(path) = &stage.opens {
+            app.open(path);
+        }
+        let (elapsed, phases) = phases::find(scene.name).unwrap_or((scene.elapsed, scene.phases));
         Self {
+            elapsed,
             scene,
             stage,
             app,
             layout,
+            phases,
         }
     }
 
@@ -165,15 +190,21 @@ impl<'a> Shot<'a> {
                 worker.unpack_left = if pose == Pose::Unpack { LONG } else { 0.0 };
                 worker
             }
-            Pose::Seat => {
+            Pose::Seat | Pose::Rest => {
                 let mut worker = at_spot(Zone::Desks, desk, Place::Desk);
-                worker.desk_left = LONG;
+                worker.desk_left = if pose == Pose::Seat { LONG } else { SETTLE };
                 worker
             }
             Pose::Lounge => at_spot(Zone::Lounge, desk, Place::Lounge),
             Pose::Rack => {
                 let mut worker = at_spot(Zone::ServerRack, 0, Place::ServerRack);
-                worker.errands = vec![Errand::new(Place::ServerRack, Visit::Check, LONG)];
+                // A turn ends a check of the rack, but not a tool call.
+                let visit = if worker.info.turn.is_busy() {
+                    Visit::Tool
+                } else {
+                    Visit::Check
+                };
+                worker.errands = vec![Errand::new(Place::ServerRack, visit, LONG)];
                 worker.errands[0].spot = Some(0);
                 worker
             }
@@ -184,11 +215,11 @@ impl<'a> Shot<'a> {
                 worker
             }
             Pose::Sofa => at_spot(Zone::Sofa, desk, Place::Sofa),
-            Pose::Bay(number) => {
+            Pose::Bay(number, spot) => {
                 let bay = Bay::try_from(number).expect("the bay exists");
-                let mut worker = at_spot(Zone::Bay(bay), 0, Place::Machine(bay));
+                let mut worker = at_spot(Zone::Bay(bay), spot, Place::Machine(bay));
                 worker.errands = vec![Errand::new(Place::Machine(bay), Visit::Tool, LONG)];
-                worker.errands[0].spot = Some(0);
+                worker.errands[0].spot = Some(spot);
                 worker
             }
             Pose::Table(index) => {
@@ -264,13 +295,17 @@ impl<'a> Shot<'a> {
         layout.map(&self.stage.floor.view().machines.machines)
     }
 
+    fn stands(&self) -> &'static [Stand] {
+        self.stage.stands.unwrap_or(self.scene.stands)
+    }
+
     /// The same point of the same thing in this layout.
     fn point(&self, (x, y): (f32, f32)) -> Point {
-        if self.layout == Layout::First {
+        if self.layout == Layout::First || self.stage.is_window {
             return Point::new(x, y);
         }
         let (old, new) = (self.map(Layout::First), self.map(Layout::Second));
-        for stand in self.scene.stands {
+        for stand in self.stands() {
             let area = self.worker(Layout::First, &old, stand).area();
             let inside = x as i32 >= area.x
                 && y as i32 >= area.y
@@ -296,7 +331,9 @@ impl<'a> Shot<'a> {
     fn frame(&mut self, studio: &mut Studio, elapsed: f64, delta: f32) {
         // Only the last frame has no length.
         let before = self.stage.before.filter(|_| delta > 0.0);
-        self.place(before.unwrap_or(self.scene.stands));
+        if self.app.active().is_some() {
+            self.place(before.unwrap_or(self.stands()));
+        }
         let (width, height) = self.stage.size;
         let scale = View::fit(width, height).scale;
         let font = studio
@@ -313,6 +350,11 @@ impl<'a> Shot<'a> {
             delta,
             now: (self.stage.hour * 60 + self.stage.minute) * 60,
             zone: TimeZone::UTC,
+            phases: if delta > 0.0 {
+                Phases::default()
+            } else {
+                self.phases
+            },
         };
         self.app.ui.input.begin_frame();
         self.app.frame(&screen, clock);
@@ -335,6 +377,7 @@ impl<'a> Shot<'a> {
             ..Poll::default()
         });
         self.frame(studio, 0.0, SETTLE);
+        let mut button_down = false;
         for step in std::mem::take(&mut self.stage.steps) {
             let modifiers = Modifiers::default();
             match step {
@@ -351,8 +394,46 @@ impl<'a> Shot<'a> {
                         self.app.ui.input.push(Event::Text(c));
                     }
                 }
+                Step::Hold(x, y) => {
+                    button_down = true;
+                    self.app.ui.input.add(Poll {
+                        mouse: Point::new(x, y),
+                        button_down,
+                        click: true,
+                        ..Poll::default()
+                    });
+                }
+                Step::Release => {
+                    button_down = false;
+                    self.app.ui.input.add(Poll {
+                        mouse: self.app.ui.input.pointer(),
+                        ..Poll::default()
+                    });
+                }
+                Step::Press(name) => {
+                    // The last step can open a window, which comes with the next frame.
+                    self.frame(studio, 0.0, SETTLE);
+                    self.press(name);
+                }
+                Step::Reveal(name) => self.reveal(studio, name),
+                Step::Wheel(wheel) => self.app.ui.input.add(Poll {
+                    mouse: self.app.ui.input.pointer(),
+                    wheel,
+                    ..Poll::default()
+                }),
+                Step::NewLine => self.app.ui.input.push(Event::Key {
+                    key: Key::KEY_ENTER,
+                    modifiers: Modifiers {
+                        shift: true,
+                        ..Modifiers::default()
+                    },
+                }),
+                Step::Change(change) => change(&self.stage),
+                Step::Resize(width, height) => self.stage.size = (width, height),
+                Step::Type(c) => self.app.ui.input.push(Event::Text(c)),
                 Step::Point(x, y) => self.app.ui.input.add(Poll {
                     mouse: self.point((x, y)),
+                    button_down,
                     ..Poll::default()
                 }),
                 Step::Key(key) => self.app.ui.input.push(Event::Key { key, modifiers }),
@@ -366,6 +447,36 @@ impl<'a> Shot<'a> {
         self.frame(studio, 0.0, SETTLE);
     }
 
+    fn press(&mut self, name: &str) {
+        let controls = &self.app.ui.controls;
+        let Some(control) = controls.iter().find(|control| control.name == name) else {
+            let names: Vec<&String> = controls.iter().map(|control| &control.name).collect();
+            panic!("{}: no {name} in {names:?}", self.scene.name);
+        };
+        let at = control.area.center();
+        self.app.ui.input.add(Poll {
+            mouse: at,
+            ..Poll::default()
+        });
+        let modifiers = Modifiers::default();
+        self.app.ui.input.push(Event::Click { at, modifiers });
+    }
+
+    fn reveal(&mut self, studio: &mut Studio, name: &str) {
+        let modifiers = Modifiers::default();
+        for key in [Key::KEY_PAGE_DOWN, Key::KEY_PAGE_UP] {
+            for _ in 0..MAX_PAGES {
+                let is_visible = |control: &Control| control.name == name;
+                if key == Key::KEY_PAGE_UP && self.app.ui.controls.iter().any(is_visible) {
+                    return;
+                }
+                self.app.ui.input.push(Event::Key { key, modifiers });
+                self.frame(studio, 0.0, SETTLE);
+            }
+        }
+        panic!("{}: there is no row {name}", self.scene.name);
+    }
+
     fn draw(&mut self, studio: &mut Studio, elapsed: f64) -> Result<Image, Box<dyn Error>> {
         self.frame(studio, elapsed, 0.0);
         let Studio {
@@ -375,7 +486,9 @@ impl<'a> Shot<'a> {
             ..
         } = studio;
         let (width, height) = self.stage.size;
-        let mut target = window.load_render_texture(thread, width as u32, height as u32)?;
+        // Draw into the window as the host app did. The GPU rounds in another way in a texture, which is
+        // upside down.
+        resize(window, thread, width, height + HOST_BAR);
         renderer.prepare(window, thread, &self.app.ui.canvas);
         // Another thread reads the pictures of the project.
         while renderer.is_loading() {
@@ -385,13 +498,14 @@ impl<'a> Shot<'a> {
                 return Err(error.into());
             }
         }
-        let mut drawing = window.begin_texture_mode(thread, &mut target);
+        let mut drawing = window.begin_drawing(thread);
         drawing.clear_background(BACKGROUND);
         renderer.draw(&mut drawing, &self.app.ui.canvas);
+        // The end of a clip area sends all commands to the GPU.
+        drop(drawing.begin_scissor_mode(0, 0, width, height));
+        let mut image = drawing.load_image_from_screen(thread);
         drop(drawing);
-        let mut image = target.load_image()?;
-        image.flip_vertical();
-        // The window has no transparent pixels, but the texture has.
+        image.crop(Rectangle::new(0.0, 0.0, width as f32, height as f32));
         image.set_format(PixelFormat::PIXELFORMAT_UNCOMPRESSED_R8G8B8);
         Ok(image)
     }
@@ -407,25 +521,85 @@ fn save(image: &Image, path: &Path) -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// Search the time with the fewest different pixels.
+/// The X server changes the size some time later.
+fn resize(window: &mut RaylibHandle, thread: &RaylibThread, width: i32, height: i32) {
+    if (window.get_screen_width(), window.get_screen_height()) == (width, height) {
+        return;
+    }
+    window.set_window_size(width, height);
+    while (window.get_render_width(), window.get_render_height()) != (width, height) {
+        std::thread::sleep(PICTURE_PAUSE);
+        window.poll_input_events();
+    }
+    // The back buffer gets its size with the next swap.
+    drop(window.begin_drawing(thread));
+    window.swap_screen_buffer();
+}
+
+/// Search the phase of each animation, and then the time, with the fewest different pixels.
 fn fit(studio: &mut Studio, scene: &Scene, reference: &Reference) -> Result<(), Box<dyn Error>> {
-    let mut best = (usize::MAX, 0.0);
     let mut shot = Shot::new(studio, scene, Layout::First);
+    shot.phases = Phases::default();
     shot.prepare(studio);
-    for step in 0..FIT_STEPS {
-        let elapsed = f64::from(step) * FIT_STEP;
+    let mut count = |phases: Phases, elapsed| -> Result<usize, Box<dyn Error>> {
+        shot.phases = phases;
         let image = shot.draw(studio, elapsed)?;
-        let found = Comparison::new(&image, reference).pixels;
-        if found < best.0 {
-            best = (found, elapsed);
+        Ok(Comparison::new(&image, reference).pixels)
+    };
+    // Each animation has its own part of the picture, so that each phase has its own search.
+    let mut best = count(Phases::default(), 0.0)?;
+    let mut elapsed = 0.0;
+    let mut phases = Phases::default();
+    let parts: [fn(&mut Phases) -> &mut f64; 3] = [
+        |phases| &mut phases.caret,
+        |phases| &mut phases.people,
+        |phases| &mut phases.props,
+    ];
+    for part in parts {
+        for step in 1..PHASE_STEPS {
+            if best == 0 {
+                break;
+            }
+            let mut next = phases;
+            *part(&mut next) = f64::from(step) * FIT_STEP;
+            let found = count(next, 0.0)?;
+            if found < best {
+                (phases, best) = (next, found);
+            }
         }
     }
-    println!("{:32} {:.2} {}", scene.name, best.1, best.0);
+    // Other parts use the time itself.
+    for step in 1..(FIT_SECONDS / FIT_STEP) as u32 {
+        if best == 0 {
+            break;
+        }
+        let next = f64::from(step) * FIT_STEP;
+        let found = count(Phases::default(), next)?;
+        if found < best {
+            (phases, elapsed, best) = (Phases::default(), next, found);
+        }
+    }
+    let Phases {
+        caret,
+        people,
+        props,
+    } = phases;
+    println!(
+        "{:32} {elapsed:.2} {caret:.2} {people:.2} {props:.2} {best}",
+        scene.name
+    );
     Ok(())
 }
 
 fn all_scenes() -> impl Iterator<Item = &'static Scene> {
-    SCENES.iter().chain(NEW_SCENES)
+    let computer = COMPUTER_SCENES.iter().chain([&LARGE]);
+    let directory = DIRECTORY_SCENES.iter().chain([&FIRST_START]);
+    SCENES
+        .iter()
+        .chain(computer)
+        .chain(directory)
+        .chain(NEW_SCENES)
+        .chain(DIALOG_SCENES)
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -464,11 +638,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             continue;
         }
         let file = format!("{}.png", scene.name);
-        if NEW_SCENES.iter().any(|new| new.name == scene.name) {
+        let mut new_scenes = NEW_SCENES.iter().chain(DIALOG_SCENES);
+        if new_scenes.any(|new| new.name == scene.name) {
             if !is_fit {
                 let mut shot = Shot::new(&studio, scene, Layout::Second);
                 shot.prepare(&mut studio);
-                let image = shot.draw(&mut studio, scene.elapsed)?;
+                let image = {
+                    let elapsed = shot.elapsed;
+                    shot.draw(&mut studio, elapsed)?
+                };
                 save(&image, &output.join(Layout::Second.folder()).join(&file))?;
                 println!("{:32} has no reference", scene.name);
             }
@@ -483,7 +661,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         for layout in [Layout::First, Layout::Second] {
             let mut shot = Shot::new(&studio, scene, layout);
             shot.prepare(&mut studio);
-            let image = shot.draw(&mut studio, scene.elapsed)?;
+            let image = {
+                let elapsed = shot.elapsed;
+                shot.draw(&mut studio, elapsed)?
+            };
             let result = Comparison::new(&image, &reference);
             let folder = output.join(layout.folder());
             save(&image, &folder.join(&file))?;

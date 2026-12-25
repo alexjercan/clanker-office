@@ -269,9 +269,10 @@ impl Room {
     }
 }
 
-/// Sitting down and standing up move the image. An away employee is not in the room.
+/// Sitting down, standing up and the step to a console move the image. An away employee is not in the
+/// room.
 fn raised(worker: &Worker) -> bool {
-    worker.is_seated() || worker.is_on_sofa() || worker.is_away()
+    worker.is_seated() || worker.is_on_sofa() || worker.is_behind_machine() || worker.is_away()
 }
 
 fn beside(a: &Worker, b: &Worker) -> bool {

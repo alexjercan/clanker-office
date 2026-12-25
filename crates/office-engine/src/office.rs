@@ -1,17 +1,20 @@
 //! All floors of the app: open, close, and the limit of live floors.
 
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use office_core::agent::ProcessState;
 use office_core::api::{
-    CloseResult, FloorApi, FloorEntry, OfficeApi, OpenAnswer, OpenId, OpenState,
+    CloseResult, FloorApi, FloorEntry, FolderContents, OfficeApi, OpenAnswer, OpenId, OpenState,
 };
 use office_core::ids::{AgentId, FloorId};
 use office_core::recent::{RecentFile, RecentFloors};
 use office_core::resources::Resources;
+use office_core::settings::FloorSettings;
 use office_core::state::{Folders, StateFolder};
 use office_harnesses::environment::Environment;
 use office_mcp::browser::bridge::{
@@ -30,6 +33,8 @@ pub const FLOOR_LIMIT: usize = 8;
 /// An idle agent sleeps after this time.
 pub const IDLE_SLEEP: Duration = Duration::from_secs(10 * 60);
 pub const IDLE_SLEEP_VARIABLE: &str = "OFFICE_IDLE_SLEEP_SECS";
+const READ_FAILED: &str = "Could not read the recent offices.";
+const SAVE_FAILED: &str = "Could not save the recent offices.";
 const CAPTURE_FOLDER: &str = "captures";
 
 pub struct OfficeOptions {
@@ -66,6 +71,7 @@ struct Opening {
 #[derive(Default)]
 struct Registry {
     recent: RecentFloors,
+    start_settings: FloorSettings,
     /// The newest visit first.
     live: Vec<Arc<Shared>>,
     /// These floors still save their state.
@@ -96,7 +102,7 @@ pub struct Office {
 }
 
 impl Office {
-    /// It reads only the small list of known projects.
+    /// It reads only small files: the known projects, and the settings of the newest one.
     pub fn start(options: OfficeOptions) -> Self {
         let OfficeOptions {
             folders,
@@ -109,8 +115,16 @@ impl Office {
         let recent = RecentFile::new(folders.clone());
         let mut registry = Registry::default();
         match recent.load() {
-            Ok(list) => registry.recent = list,
-            Err(error) => registry.notices.push(error),
+            Ok(list) => {
+                let newest = list.floors().first();
+                match newest.map(|newest| read_settings(&folders, &newest.path)) {
+                    Some(Ok(settings)) => registry.start_settings = settings,
+                    Some(Err(error)) => registry.notices.push(error),
+                    None => {}
+                }
+                registry.recent = list;
+            }
+            Err(error) => registry.notices.push(format!("{READ_FAILED}\n{error}")),
         }
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| {
             let office = me.clone();
@@ -364,7 +378,35 @@ async fn blocking<T: Send + 'static>(
         .unwrap_or_else(|error| Err(error.to_string()))
 }
 
+/// The settings of a project that is not open.
+fn read_settings(folders: &Folders, project: &Path) -> Result<FloorSettings, String> {
+    let folder = StateFolder::open(folders.floor(project)).map_err(|error| error.to_string())?;
+    folder.map_or_else(
+        || Ok(FloorSettings::default()),
+        |folder| FloorSettings::load(&folder),
+    )
+}
+
+/// The subfolders that are not hidden.
+fn read_folder(folder: &Path) -> std::io::Result<FolderContents> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        // A link to a folder is a folder too.
+        if !name.as_encoded_bytes().starts_with(b".") && entry.path().is_dir() {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(FolderContents::Folders(names))
+}
+
 impl OfficeApi for Office {
+    fn start_settings(&self) -> FloorSettings {
+        lock(&self.inner.registry).start_settings.clone()
+    }
+
     fn floors(&self) -> Vec<FloorEntry> {
         let registry = lock(&self.inner.registry);
         let entry = |known: &office_core::recent::RecentFloor| FloorEntry {
@@ -462,9 +504,23 @@ impl OfficeApi for Office {
             let recent = office.recent.clone();
             match blocking(move || recent.remove(floor)).await {
                 Ok(list) => lock(&office.registry).recent = list,
-                Err(error) => office.notice(error),
+                Err(error) => office.notice(format!("{SAVE_FAILED}\n{error}")),
             }
         });
+    }
+
+    fn list_folder(&self, folder: &Path) -> Receiver<FolderContents> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let folder = folder.to_owned();
+        self.inner.common.runtime.spawn_blocking(move || {
+            let contents = read_folder(&folder).unwrap_or_else(|error| match error.kind() {
+                ErrorKind::NotFound | ErrorKind::NotADirectory => FolderContents::Missing,
+                _ => FolderContents::Failed(format!("{}: {error}", folder.display())),
+            });
+            // The user can be in another folder already.
+            let _ = sender.send(contents);
+        });
+        receiver
     }
 
     fn drain_notices(&self) -> Vec<String> {

@@ -11,6 +11,7 @@ use raylib::prelude::{
 };
 
 use crate::app::App;
+use crate::desktop::Desktop;
 use crate::input::{Key, Modifiers, Poll};
 use crate::render::{RenderError, Renderer};
 use crate::sound::{Device, Sounds};
@@ -123,6 +124,7 @@ pub fn run(
     let mut renderer = Renderer::load(window, thread, resources)?;
     let device = Device::default();
     let mut sounds = Sounds::new(&device, resources);
+    let desktop = Desktop::default();
     let start = Instant::now();
     let mut last = start;
     let mut title = String::new();
@@ -146,6 +148,7 @@ pub fn run(
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |time| time.as_secs() as i64),
             zone: TimeZone::system(),
+            ..Clock::default()
         };
         last = now;
         app.ui.input.begin_frame();
@@ -157,11 +160,19 @@ pub fn run(
             }
         }
         let cues = app.frame(&screen, clock);
-        sounds.play(window, &cues);
+        if let Some(problem) = sounds.play(window, &cues) {
+            app.notice(problem);
+        }
         if let Some(text) = app.ui.copied.take()
             && let Err(error) = window.set_clipboard_text(&text)
         {
             app.notice(format!("Could not copy: {error}"));
+        }
+        if let Some(path) = app.ui.opened.take() {
+            desktop.open(&path);
+        }
+        for problem in desktop.problems() {
+            app.notice(problem);
         }
         let new_title = app.title();
         if new_title != title {

@@ -43,6 +43,8 @@ pub const STEP_LIMIT: f32 = 0.1;
 const SEATED_RISE: i32 = 10;
 /// An employee on the sofa is above the tile in front of it, in room pixels.
 const SOFA_RISE: i32 = 34;
+/// So far down that the console of a machine covers only the feet.
+const MACHINE_DROP: i32 = 6;
 pub const ERRAND_LIMIT: usize = 4;
 /// The popup of an agent that works again.
 const RETURNED: &str = "Returned";
@@ -215,6 +217,11 @@ impl Worker {
         self.arrived && self.place == Place::Sofa
     }
 
+    /// It stands at the console of a bay and looks at the user.
+    pub fn is_behind_machine(&self) -> bool {
+        self.arrived && matches!(self.place, Place::Machine(_)) && self.facing == Facing::Down
+    }
+
     pub fn is_walking(&self) -> bool {
         self.offset > 0.0
     }
@@ -278,6 +285,8 @@ impl Worker {
             SEATED_RISE
         } else if self.is_on_sofa() {
             SOFA_RISE
+        } else if self.is_behind_machine() {
+            -MACHINE_DROP
         } else {
             0
         };

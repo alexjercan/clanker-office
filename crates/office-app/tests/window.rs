@@ -8,6 +8,7 @@ mod world;
 
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
@@ -15,6 +16,7 @@ use std::time::Duration;
 use office_core::harness::Harness;
 use office_core::ids::AgentId;
 
+use serde_json::json;
 use world::{World, until};
 
 const WIDTH: usize = 960;
@@ -23,6 +25,21 @@ const TITLE: &str = "project - Office";
 const BOSS: (u32, u32) = (784, 178);
 /// A free place of the room.
 const FLOOR: (u32, u32) = (400, 420);
+/// Opens the Building Directory.
+const ELEVATOR: (u32, u32) = (512, 32);
+/// Opens the form for a new agent.
+const DESK_3: (u32, u32) = (400, 145);
+const FORM_NAME: (u32, u32) = (300, 118);
+const FORM_HIRE: (u32, u32) = (804, 449);
+/// The message box of the computer.
+const COMPOSER: (u32, u32) = (400, 440);
+const SECOND_RECENT: (u32, u32) = (280, 188);
+const ENTER_OFFICE: (u32, u32) = (826, 447);
+const APPROVE: (u32, u32) = (721, 447);
+/// The first reply in a computer, and an empty place in the same rows.
+const REPLY: (usize, usize) = (150, 185);
+const NO_REPLY: (usize, usize) = (400, 185);
+const REPLY_SIZE: (usize, usize) = (100, 50);
 /// The rug of the lounge.
 const RUG: (usize, usize) = (850, 335);
 /// The color of the bubble.
@@ -131,6 +148,35 @@ impl Screen {
         });
     }
 
+    /// The pixels of an area, for a comparison.
+    fn area(&self, (x, y): (usize, usize), (width, height): (usize, usize)) -> Vec<[u8; 3]> {
+        let picture = self.picture();
+        let rows = (y..y + height).map(|row| &picture[row * WIDTH + x..][..width]);
+        rows.flatten().copied().collect()
+    }
+
+    fn wait_room(&self) {
+        until("the room is there", || {
+            let [red, green, _] = self.picture()[RUG.1 * WIDTH + RUG.0];
+            (red > green.saturating_add(40)).then_some(())
+        });
+    }
+
+    fn wait_reply(&self) {
+        until("the computer shows the reply", || {
+            let is_there = self.area(REPLY, REPLY_SIZE) != self.area(NO_REPLY, REPLY_SIZE);
+            is_there.then_some(())
+        });
+    }
+
+    /// A window covers the room with a shade.
+    fn wait_window(&self) {
+        until("a window opens", || {
+            let [red, green, _] = self.picture()[RUG.1 * WIDTH + RUG.0];
+            (red <= green.saturating_add(40)).then_some(())
+        });
+    }
+
     fn save(&self, name: &str) {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/captures/window");
         fs::create_dir_all(folder).unwrap();
@@ -155,6 +201,7 @@ fn start(world: &World, screen: &Screen) -> Running {
     let mut command = Command::new(env!("CARGO_BIN_EXE_office"));
     command
         .arg(world.project())
+        .current_dir(world.project())
         .env_clear()
         .env("PATH", world.path("bin"))
         .env("HOME", world.path("home"))
@@ -181,31 +228,165 @@ fn start(world: &World, screen: &Screen) -> Running {
     Running(command.spawn().unwrap())
 }
 
+/// A project without sounds, with or without a boss.
+fn prepare(world: &World, project: &Path, has_boss: bool) -> Option<AgentId> {
+    let floor = world.open_at(project);
+    let mut settings = floor.api.settings();
+    settings.sounds = false;
+    floor.api.save_settings(settings);
+    let boss = has_boss.then(|| floor.hire("Boss", Harness::Pi, None));
+    assert!(boss.is_none_or(|boss| boss.get() == 1));
+    boss
+}
+
+/// The saved conversation of the first agent.
+fn transcript(world: &World, project: &Path) -> String {
+    let file = world.state(project).join("transcripts/agent-1.jsonl");
+    fs::read_to_string(file).unwrap_or_default()
+}
+
+fn wait_transcript(world: &World, project: &Path, text: &str) {
+    until("the text is in the transcript", || {
+        transcript(world, project).contains(text).then_some(())
+    });
+}
+
+#[test]
+fn a_new_agent_answers_in_its_computer() {
+    let mut world = World::new();
+    fs::create_dir(world.path("home")).unwrap();
+    let project = world.project();
+    prepare(&world, &project, false);
+    world.shutdown();
+    let mut screen = Screen::new();
+    let _app = start(&world, &screen);
+    screen.find_window(TITLE);
+    screen.wait_room();
+
+    screen.click(DESK_3);
+    screen.wait_window();
+    screen.click(FORM_NAME);
+    screen.write("Ada");
+    screen.save("hire");
+    screen.click(FORM_HIRE);
+    screen.wait_room();
+    screen.key("3");
+    screen.wait_window();
+    screen.click(COMPOSER);
+    screen.write("Hello Ada");
+    screen.key("Return");
+    wait_transcript(&world, &project, "Echo: Hello Ada");
+    screen.wait_reply();
+    screen.save("hire-reply");
+}
+
+#[test]
+fn an_agent_works_while_the_user_is_on_another_floor() {
+    let mut world = World::new();
+    fs::create_dir(world.path("home")).unwrap();
+    let (alpha, beta) = (world.project(), world.add_project("beta"));
+    prepare(&world, &beta, false);
+    prepare(&world, &alpha, true);
+    world.shutdown();
+    let mut screen = Screen::new();
+    let _app = start(&world, &screen);
+    screen.find_window(TITLE);
+    screen.wait_room();
+    screen.click(BOSS);
+    screen.wait_bubble(true);
+    screen.write("gate");
+    screen.key("Return");
+    wait_transcript(&world, &alpha, "gate");
+    screen.key("Escape");
+    screen.wait_bubble(false);
+
+    let change_floor = |screen: &mut Screen, title: &str, name: &str| {
+        screen.click(ELEVATOR);
+        screen.wait_window();
+        sleep(Duration::from_millis(300));
+        screen.click(SECOND_RECENT);
+        sleep(Duration::from_millis(300));
+        screen.save(name);
+        screen.click(ENTER_OFFICE);
+        screen.find_window(title);
+        screen.wait_room();
+    };
+    change_floor(&mut screen, "beta - Office", "elevator-beta");
+    screen.save("beta");
+    assert!(!transcript(&world, &alpha).contains("Echo: gate"));
+    fs::write(world.path("fake/gate"), "").unwrap();
+    wait_transcript(&world, &alpha, "Echo: gate");
+
+    change_floor(&mut screen, TITLE, "elevator-project");
+    screen.key("1");
+    screen.wait_window();
+    screen.wait_reply();
+    screen.save("result");
+}
+
+#[test]
+fn a_machine_starts_after_approve_and_gives_its_tools() {
+    let mut world = World::new();
+    fs::create_dir(world.path("home")).unwrap();
+    let project = world.project();
+    prepare(&world, &project, true);
+    world.shutdown();
+    // The program says when it starts.
+    let source = concat!(
+        "import pathlib\npathlib.Path('started').touch()\n",
+        include_str!("../../office-machines/tests/fixtures/machine.py")
+    );
+    fs::write(project.join("machine.py"), source).unwrap();
+    fs::create_dir(project.join(".office")).unwrap();
+    let machines = json!({"version": 1, "machines": [
+        {"id": "tests", "command": "python3", "args": ["machine.py"]}
+    ]});
+    fs::write(project.join(".office/machines.json"), machines.to_string()).unwrap();
+
+    let mut screen = Screen::new();
+    let _app = start(&world, &screen);
+    screen.find_window(TITLE);
+    // The window opens by itself. Its buttons need a moment.
+    sleep(QUIET);
+    screen.save("approval");
+    assert!(!project.join("started").exists(), "no start before Approve");
+    screen.click(APPROVE);
+    until("the machine starts", || {
+        project.join("started").exists().then_some(())
+    });
+    screen.wait_room();
+    screen.click(BOSS);
+    screen.wait_bubble(true);
+    screen.write("Hello");
+    screen.key("Return");
+    wait_transcript(&world, &project, "Echo: Hello");
+    until("the tool is in the list", || {
+        let list = world.mcp(Harness::Pi).rpc("tools/list", json!({}));
+        let tools = list["tools"].as_array().unwrap();
+        let mut names = tools.iter().map(|tool| tool["name"].as_str().unwrap());
+        names.any(|name| name.ends_with("echo")).then_some(())
+    });
+    screen.save("machine");
+}
+
 #[test]
 fn a_message_in_the_bubble_gets_a_reply() {
     let mut world = World::new();
     fs::create_dir(world.path("home")).unwrap();
-    let floor = world.open();
-    let boss = floor.hire("Boss", Harness::Pi, None);
-    assert_eq!(boss, AgentId::new(1).unwrap());
-    let mut settings = floor.api.settings();
-    settings.sounds = false;
-    floor.api.save_settings(settings);
-    drop(floor);
+    let boss = prepare(&world, &world.project(), true).unwrap();
     world.shutdown();
 
     let mut screen = Screen::new();
     let mut app = start(&world, &screen);
     screen.find_window(TITLE);
-    until("the room is there", || {
-        let [red, green, _] = screen.picture()[RUG.1 * WIDTH + RUG.0];
-        (red > green.saturating_add(40)).then_some(())
-    });
+    screen.wait_room();
 
     screen.click(BOSS);
     screen.wait_bubble(true);
     // The first click outside closes the bubble. The next one on the agent opens it with the draft.
     screen.write("Hello ");
+    // This key makes a picture in the current folder in a normal Raylib program.
+    screen.key("F12");
     screen.click(FLOOR);
     screen.wait_bubble(false);
     screen.click(BOSS);
@@ -236,6 +417,8 @@ fn a_message_in_the_bubble_gets_a_reply() {
     let stopped = Command::new("kill").arg(process.to_string()).status();
     assert!(stopped.unwrap().success());
     assert!(app.0.wait().unwrap().success());
+    let files = fs::read_dir(world.project()).unwrap().count();
+    assert_eq!(files, 0, "the app wrote into the project");
 
     world.start();
     let floor = world.open();

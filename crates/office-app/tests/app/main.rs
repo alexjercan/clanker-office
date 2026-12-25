@@ -1,253 +1,28 @@
 //! The complete user interface on fixture data, without a window. The canvas tells what the user sees.
 
+mod building;
+#[path = "../common/mod.rs"]
 mod common;
+mod computer;
+mod desktop;
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use jiff::tz::TimeZone;
-use office_app::app::App;
-use office_app::input::{Event, Key, Modifiers, Poll};
-use office_app::ui::Screen;
-use office_app::ui::canvas::{Draw, Point, Rect};
-use office_app::ui::clock::Clock;
+use office_app::assets::Sheet;
+use office_app::input::Key;
+use office_app::ui::canvas::{Draw, Picture, Point};
 use office_core::agent::{Away, AwayReason, ProcessState, TurnState};
-use office_core::api::{Command, FloorApi, OfficeApi, OpenAnswer, OpenState};
+use office_core::api::{Command, FloorApi};
 use office_core::event::Activity;
 use office_core::ids::QuestionId;
+use office_core::machine::{Bay, MachinesView, Skin, Sprite};
 use office_core::question::{Answer, Question, QuestionItem};
-use office_core::resources::Resources;
-use office_core::theme::Themes;
 use office_core::todo::TodoStatus;
-use office_sim::sim::{Place, Worker};
+use office_sim::map::spot_tile;
+use office_sim::sim::{Errand, Place, Visit, Worker};
 
-use common::{
-    FakeFloor, FakeOffice, FakeSettings, agent, agent_id, assistant, floor_id, todos, user,
-};
-
-const PROJECT: &str = "/projects/alpha";
-const CELL: f32 = 8.0;
-const FRAME: f32 = 1.0 / 60.0;
-const HELD: Modifiers = Modifiers {
-    shift: false,
-    control: true,
-    alt: false,
-    logo: false,
-};
-/// A place of the room without a prop.
-const FLOOR: Point = Point { x: 400.0, y: 420.0 };
-const WHITEBOARD: Point = Point { x: 320.0, y: 32.0 };
-const ELEVATOR: Point = Point { x: 512.0, y: 32.0 };
-
-struct Desktop {
-    app: App,
-    office: Arc<FakeOffice>,
-    settings: Arc<FakeSettings>,
-    elapsed: f64,
-}
-
-impl Desktop {
-    fn closed(floors: &[Arc<FakeFloor>]) -> Self {
-        let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
-        let themes = Themes::load(&Resources::at(root).unwrap()).unwrap();
-        let (office, settings) = (FakeOffice::new(floors), FakeSettings::new());
-        let app = App::new(office.clone(), settings.clone(), themes, PROJECT.into());
-        Self {
-            app,
-            office,
-            settings,
-            elapsed: 0.0,
-        }
-    }
-
-    /// Open the project of the first floor.
-    fn new(floors: &[Arc<FakeFloor>]) -> Self {
-        let mut desktop = Self::closed(floors);
-        desktop.app.open(&floors[0].view().path);
-        desktop.frame();
-        desktop.point(FLOOR);
-        desktop
-    }
-
-    fn advance(&mut self, delta: f32) {
-        self.elapsed += f64::from(delta);
-        let screen = Screen {
-            width: 960,
-            height: 512,
-            scale: 1,
-            cell: CELL as i32,
-        };
-        let clock = Clock {
-            elapsed: self.elapsed,
-            delta,
-            now: 43_200,
-            zone: TimeZone::UTC,
-        };
-        self.app.ui.input.begin_frame();
-        self.app.frame(&screen, clock);
-    }
-
-    /// Draw frames until the app used all input. The last one shows the result.
-    fn frame(&mut self) {
-        self.advance(FRAME);
-        while self.app.ui.input.has_news() {
-            self.advance(FRAME);
-        }
-        self.advance(FRAME);
-    }
-
-    fn wait(&mut self, seconds: f32) {
-        for _ in 0..(seconds / FRAME) as u32 {
-            self.advance(FRAME);
-        }
-    }
-
-    fn point(&mut self, mouse: Point) {
-        self.app.ui.input.add(Poll {
-            mouse,
-            ..Poll::default()
-        });
-        self.frame();
-    }
-
-    fn click_at(&mut self, at: Point) {
-        self.point(at);
-        let modifiers = Modifiers::default();
-        self.app.ui.input.push(Event::Click { at, modifiers });
-        self.frame();
-    }
-
-    fn click(&mut self, label: &str) {
-        let area = self
-            .find(label)
-            .unwrap_or_else(|| panic!("no {label} in:\n{}", self.text()));
-        self.click_at(area.center());
-    }
-
-    fn key(&mut self, key: Key) {
-        self.key_with(key, Modifiers::default());
-    }
-
-    fn key_with(&mut self, key: Key, modifiers: Modifiers) {
-        self.app.ui.input.push(Event::Key { key, modifiers });
-        self.frame();
-    }
-
-    fn write(&mut self, text: &str) {
-        for c in text.chars() {
-            self.app.ui.input.push(Event::Text(c));
-        }
-        self.frame();
-    }
-
-    fn send(&mut self, text: &str) {
-        self.write(text);
-        self.key(Key::KEY_ENTER);
-    }
-
-    fn text(&self) -> String {
-        self.app.ui.canvas.text()
-    }
-
-    fn shows(&self, text: &str) -> bool {
-        self.find(text).is_some()
-    }
-
-    fn sees(&self, texts: &[&str]) {
-        for text in texts {
-            assert!(self.shows(text), "no {text:?} in:\n{}", self.text());
-        }
-    }
-
-    /// The last place of a text on one row. The last drawn text is in front.
-    fn find(&self, wanted: &str) -> Option<Rect> {
-        let glyphs: Vec<(char, Point)> = self
-            .app
-            .ui
-            .canvas
-            .commands
-            .iter()
-            .filter_map(|command| match command {
-                Draw::Glyph { glyph, at, .. } => Some((*glyph, *at)),
-                _ => None,
-            })
-            .collect();
-        // Spaces have no glyph, so compare the columns.
-        let wanted: Vec<(usize, char)> = wanted
-            .chars()
-            .enumerate()
-            .filter(|(_, c)| *c != ' ')
-            .collect();
-        let start = (0..glyphs.len()).rev().find(|&start| {
-            let first = glyphs[start].1;
-            let mut found = glyphs[start..].iter().filter(|(glyph, _)| *glyph != ' ');
-            wanted.iter().all(|(column, c)| {
-                found.next().is_some_and(|(glyph, at)| {
-                    let column = (column - wanted[0].0) as f32 * CELL;
-                    glyph == c && at.y == first.y && (at.x - first.x - column).abs() < 1.0
-                })
-            })
-        })?;
-        let at = glyphs[start].1;
-        let columns = wanted.last()?.0 + 1;
-        Some(Rect {
-            x: at.x,
-            y: at.y,
-            width: columns as f32 * CELL,
-            height: 2.0 * CELL,
-        })
-    }
-
-    fn worker(&self, floor: u32, agent: u32) -> &Worker {
-        let sim = self.app.sim(floor_id(floor)).unwrap();
-        sim.worker(agent_id(agent)).unwrap()
-    }
-
-    fn click_worker(&mut self, agent: u32) {
-        let floor = self.app.active().unwrap().get();
-        let area = self.worker(floor, agent).area();
-        self.click_at(Point {
-            x: (area.x + 16) as f32,
-            y: (area.y + 20) as f32,
-        });
-    }
-
-    fn draft(&self) -> &str {
-        &self.app.bubble().expect("the bubble is open").chat.draft
-    }
-
-    fn problem(&self) -> Option<&str> {
-        self.app.bubble().unwrap().chat.notice.as_deref()
-    }
-}
-
-fn floor(id: u32, path: &str, names: &[&str]) -> Arc<FakeFloor> {
-    let floor = FakeFloor::new(id, path);
-    floor.change(|view| {
-        for (i, name) in names.iter().enumerate() {
-            view.agents.push(agent(i as u32 + 1, name, i as u8 + 1));
-        }
-    });
-    floor
-}
-
-fn alpha() -> Arc<FakeFloor> {
-    floor(1, PROJECT, &["Boss", "Helper"])
-}
-
-fn prompt(text: &str) -> Command {
-    Command::Prompt {
-        agent: agent_id(1),
-        text: text.into(),
-    }
-}
-
-fn reply(text: &str) -> Activity {
-    Activity::Reply {
-        text: text.into(),
-        direct: true,
-    }
-}
+use common::{agent_id, assistant, floor_id, machine, todos, user};
+use desktop::{Desktop, ELEVATOR, FLOOR, FRAME, HELD, WHITEBOARD, alpha, floor, prompt, reply};
 
 #[test]
 fn two_live_floors_with_equal_agents_do_not_mix() {
@@ -295,28 +70,6 @@ fn two_live_floors_with_equal_agents_do_not_mix() {
     assert_eq!(second.take_commands(), [prompt("For floor two")]);
     assert!(first.take_commands().is_empty());
     assert_eq!(first.draft(agent_id(1)), "For floor one");
-}
-
-#[test]
-fn the_elevator_opens_the_list_of_floors() {
-    let second = floor(2, "/projects/beta", &["Mira"]);
-    let mut desktop = Desktop::new(&[alpha(), second.clone()]);
-    desktop.click_at(ELEVATOR);
-    desktop.sees(&["F1  /projects/alpha", "F2  /projects/beta"]);
-    // The list is in front of the room.
-    desktop.click_at(FLOOR);
-    desktop.click("Visit");
-    assert_eq!(desktop.app.active(), Some(floor_id(2)));
-
-    // A floor that works needs a second click.
-    second.change_agent(1, |agent| agent.summary.turn = TurnState::Active);
-    desktop.click_at(ELEVATOR);
-    desktop.click("Close");
-    assert_eq!(desktop.office.floors().len(), 2);
-    desktop.click("Stop its agents and close");
-    desktop.frame();
-    assert_eq!(desktop.app.active(), Some(floor_id(1)));
-    desktop.sees(&["Boss"]);
 }
 
 #[test]
@@ -603,44 +356,6 @@ fn an_away_agent_has_a_sign_and_no_bubble() {
 }
 
 #[test]
-fn a_project_that_is_not_ready_says_why() {
-    let mut desktop = Desktop::closed(&[]);
-    desktop.app.open(Path::new(PROJECT));
-    desktop.frame();
-    desktop.sees(&[PROJECT, "Opening..."]);
-
-    desktop.office.set_opening(OpenState::OffersImport);
-    desktop.frame();
-    desktop.click("Import");
-    desktop.click("Start empty");
-    desktop.office.set_opening(OpenState::Damaged {
-        error: "floor.json: line 3".into(),
-        repair: vec!["Remove agent #4".into()],
-    });
-    desktop.frame();
-    desktop.sees(&["floor.json: line 3", "- Remove agent #4"]);
-    desktop.click("Repair");
-    desktop.office.set_opening(OpenState::TooManyFloors);
-    desktop.frame();
-    desktop.click("Try again");
-    assert_eq!(
-        desktop.office.answers(),
-        [
-            OpenAnswer::Import,
-            OpenAnswer::StartEmpty,
-            OpenAnswer::Repair,
-            OpenAnswer::Retry,
-        ]
-    );
-    let error = "The folder is locked.";
-    desktop.office.set_opening(OpenState::Failed(error.into()));
-    desktop.frame();
-    desktop.sees(&["Could not open the project.", error]);
-    desktop.click("Cancel");
-    desktop.sees(&["Floors: none yet", "Open"]);
-}
-
-#[test]
 fn a_quiet_office_needs_no_fast_frames() {
     let floor = alpha();
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
@@ -653,4 +368,57 @@ fn a_quiet_office_needs_no_fast_frames() {
     floor.change_agent(1, |agent| agent.summary.turn = TurnState::Active);
     desktop.wait(7.0);
     assert!(desktop.app.is_moving());
+}
+
+#[test]
+fn an_employee_is_between_the_two_rows_of_a_machine() {
+    let floor = alpha();
+    let bay = Bay::all().next().unwrap();
+    let sprite = Sprite::Skin(Skin::Terminal);
+    floor.change(|view| {
+        view.machines = Arc::new(MachinesView {
+            machines: vec![machine(bay, sprite)],
+            problem: None,
+        });
+    });
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    let sim = desktop.app.sim_mut().unwrap();
+    let info = sim.worker(agent_id(1)).unwrap().info.clone();
+    let spot = bay.spots()[1];
+    let tile = spot_tile(spot);
+    let mut worker = Worker::standing(info, tile, spot.facing, Place::Machine(bay));
+    worker.arrived = true;
+    worker.errands = vec![Errand::new(Place::Machine(bay), Visit::Tool, 60.0)];
+    worker.errands[0].spot = Some(1);
+    let area = worker.area();
+    sim.scene_mut().0[0] = Some(worker);
+    desktop.advance(FRAME);
+
+    let commands = &desktop.app.ui.canvas.commands;
+    let sheet = |command: &Draw| match command {
+        Draw::Image {
+            picture: Picture::Sheet(sheet),
+            target,
+            ..
+        } => Some((*sheet, target.y)),
+        _ => None,
+    };
+    // Each draw of the machine has the clip of its row before it.
+    let rows: Vec<(usize, f32)> = commands
+        .windows(2)
+        .enumerate()
+        .filter_map(|(i, pair)| match (&pair[0], sheet(&pair[1])) {
+            (Draw::Clip(Some(row)), Some((Sheet::Terminal, _))) => Some((i, row.y)),
+            _ => None,
+        })
+        .collect();
+    let employee = commands.iter().position(
+        |command| matches!(sheet(command), Some((Sheet::Employee(_), y)) if y == area.y as f32),
+    );
+    let (upper, lower) = (rows[0], rows[1]);
+    assert_eq!(rows.len(), 2);
+    assert!(upper.0 < employee.unwrap() && employee.unwrap() < lower.0);
+    assert_eq!((upper.1, lower.1), (416.0, 448.0));
+    // The console covers only the feet.
+    assert_eq!(area.bottom() - lower.1 as i32, 6);
 }

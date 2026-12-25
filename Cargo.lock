@@ -741,6 +741,7 @@ dependencies = [
  "office-core",
  "office-engine",
  "office-harnesses",
+ "office-machines",
  "office-mcp",
  "office-sim",
  "pulldown-cmark",

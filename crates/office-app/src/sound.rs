@@ -17,21 +17,22 @@ const PITCH_UNIT: f32 = 1000.0;
 
 /// The audio device. It opens for the first floor with sounds.
 #[derive(Default)]
-pub struct Device(OnceCell<Option<RaylibAudio>>);
+pub struct Device(OnceCell<Result<RaylibAudio, String>>);
 
 impl Device {
-    fn open(&self) -> Option<&RaylibAudio> {
+    fn open(&self) -> Result<&RaylibAudio, String> {
         let audio = self.0.get_or_init(|| {
-            RaylibAudio::init_audio_device()
-                .inspect_err(|error| {
-                    eprintln!(
-                        "office: Could not open the audio device. There are no sounds. {error}"
-                    );
-                })
-                .ok()
+            RaylibAudio::init_audio_device().map_err(|error| {
+                format!("Could not open the audio device. There are no sounds. {error}")
+            })
         });
-        audio.as_ref()
+        audio.as_ref().map_err(Clone::clone)
     }
+}
+
+/// One text for all files, so that the user reads only one notice.
+fn missing_files(errors: &[String]) -> Option<String> {
+    (!errors.is_empty()).then(|| format!("Could not load all sounds.\n{}", errors.join("\n")))
 }
 
 /// The same sound starts again only after its cooldown.
@@ -68,33 +69,37 @@ impl<'a> Sounds<'a> {
         }
     }
 
-    fn load(&self) -> HashMap<Cue, Sound<'a>> {
-        let mut sounds = HashMap::new();
-        let Some(device) = self.device.open() else {
-            return sounds;
+    /// Returns the sounds that work, and a text for the user if some do not work.
+    fn load(&self) -> (HashMap<Cue, Sound<'a>>, Option<String>) {
+        let device = match self.device.open() {
+            Ok(device) => device,
+            Err(error) => return (HashMap::new(), Some(error)),
         };
         device.set_master_volume(VOLUME);
+        let mut sounds = HashMap::new();
+        let mut errors = Vec::new();
         for cue in Cue::ALL {
             let path = self.folder.join(cue.file()).with_extension(EXTENSION);
             match device.new_sound(&path.to_string_lossy()) {
                 Ok(sound) => {
                     sounds.insert(*cue, sound);
                 }
-                Err(error) => eprintln!(
-                    "office: Could not load the sound {}: {error}",
-                    path.display()
-                ),
+                Err(error) => errors.push(format!("{}: {error}", path.display())),
             }
         }
-        sounds
+        (sounds, missing_files(&errors))
     }
 
-    pub fn play(&mut self, window: &RaylibHandle, cues: &[Cue]) {
+    /// Returns a problem with the device or the files for the user. It comes only one time.
+    pub fn play(&mut self, window: &RaylibHandle, cues: &[Cue]) -> Option<String> {
         if cues.is_empty() {
-            return;
+            return None;
         }
+        let mut problem = None;
         if self.loaded.is_none() {
-            self.loaded = Some(self.load());
+            let (sounds, error) = self.load();
+            self.loaded = Some(sounds);
+            problem = error;
         }
         let now = Instant::now();
         for cue in cues {
@@ -106,12 +111,20 @@ impl<'a> Sounds<'a> {
             sound.set_pitch(1.0 + jitter as f32 / PITCH_UNIT);
             sound.play();
         }
+        problem
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_missing_files_give_one_notice() {
+        assert_eq!(missing_files(&[]), None);
+        let text = missing_files(&["a.wav: gone".into(), "b.wav: gone".into()]).unwrap();
+        assert_eq!(text, "Could not load all sounds.\na.wav: gone\nb.wav: gone");
+    }
 
     #[test]
     fn each_sound_has_its_own_cooldown() {

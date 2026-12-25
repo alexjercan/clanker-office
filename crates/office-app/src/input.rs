@@ -68,6 +68,20 @@ pub struct Poll {
     pub modifiers: Modifiers,
 }
 
+/// No area contains it.
+const NOWHERE: Point = Point {
+    x: f32::NEG_INFINITY,
+    y: f32::NEG_INFINITY,
+};
+
+/// See `Input::take_pointer`.
+#[derive(Debug)]
+pub struct HiddenPointer {
+    mouse: Point,
+    click: Option<Point>,
+    wheel: f32,
+}
+
 #[derive(Debug, Default)]
 pub struct Input {
     queue: VecDeque<Event>,
@@ -80,6 +94,8 @@ pub struct Input {
     /// What this frame gets.
     frame: Frame,
     presses: u32,
+    /// No text field is open, so each key is a command.
+    pub keys_are_commands: bool,
 }
 
 #[derive(Debug, Default)]
@@ -162,7 +178,7 @@ impl Input {
                     false
                 }
                 Event::Key { key, modifiers } => {
-                    let typing = types_text(key, modifiers);
+                    let typing = !self.keys_are_commands && types_text(key, modifiers);
                     if if typing {
                         frame.keys.contains(&key)
                     } else {
@@ -172,6 +188,13 @@ impl Input {
                     }
                     frame.keys.push(key);
                     frame.modifiers = Some(modifiers);
+                    // The character of the key belongs to the same frame.
+                    let types = types_text(key, modifiers);
+                    let next = self.queue.get(1).copied();
+                    if let (true, true, Some(Event::Text(c))) = (!typing, types, next) {
+                        self.queue.pop_front();
+                        frame.text.push_back(c);
+                    }
                     !typing
                 }
                 Event::Click { at, modifiers } => {
@@ -258,6 +281,21 @@ impl Input {
 
     pub fn pointer(&self) -> Point {
         self.mouse
+    }
+
+    /// The pointer is over something in front, so the windows behind it do not see it.
+    pub fn take_pointer(&mut self) -> HiddenPointer {
+        HiddenPointer {
+            mouse: std::mem::replace(&mut self.mouse, NOWHERE),
+            click: self.frame.click.take(),
+            wheel: std::mem::take(&mut self.frame.wheel),
+        }
+    }
+
+    pub fn give_pointer(&mut self, pointer: HiddenPointer) {
+        self.mouse = pointer.mouse;
+        self.frame.click = pointer.click;
+        self.frame.wheel = pointer.wheel;
     }
 
     pub fn button_down(&self) -> bool {

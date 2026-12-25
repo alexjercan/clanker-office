@@ -1,6 +1,7 @@
 //! The time of one frame. All of it comes from the caller, so that a test or a capture can repeat it.
 
 use jiff::Timestamp;
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
 const SHORT_TIME: &str = "%H:%M";
@@ -17,6 +18,15 @@ pub enum TimeFormat {
     Full,
 }
 
+/// Seconds that some animations are ahead of the others. The app does not use it. The capture tool needs
+/// it, because a reference picture has the state of each animation at another time.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Phases {
+    pub caret: f64,
+    pub people: f64,
+    pub props: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct Clock {
     /// Seconds since the start of the app.
@@ -26,6 +36,7 @@ pub struct Clock {
     /// Unix time in seconds.
     pub now: i64,
     pub zone: TimeZone,
+    pub phases: Phases,
 }
 
 impl Default for Clock {
@@ -35,6 +46,7 @@ impl Default for Clock {
             delta: 0.0,
             now: 0,
             zone: TimeZone::UTC,
+            phases: Phases::default(),
         }
     }
 }
@@ -53,6 +65,11 @@ impl Clock {
     fn local(&self, at: i64) -> Option<jiff::Zoned> {
         let time = Timestamp::from_second(at).ok()?;
         Some(time.to_zoned(self.zone.clone()))
+    }
+
+    /// The day of today.
+    pub fn date(&self) -> Option<Date> {
+        Some(self.local(self.now)?.date())
     }
 
     /// Local time of Unix seconds. Empty without a time.

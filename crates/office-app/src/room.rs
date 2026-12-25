@@ -143,9 +143,22 @@ impl Ui {
 }
 
 impl Room<'_> {
-    fn frame(&self, rate: i32, offset: i32, frames: i32) -> i32 {
-        let step = (self.ui.clock.elapsed * f64::from(rate)).floor() as i64;
+    fn step(seconds: f64, rate: i32, offset: i32, frames: i32) -> i32 {
+        let step = (seconds * f64::from(rate)).floor() as i64;
         (step + i64::from(offset)).rem_euclid(i64::from(frames)) as i32
+    }
+
+    /// The frame of an employee.
+    fn frame(&self, rate: i32, offset: i32, frames: i32) -> i32 {
+        let clock = &self.ui.clock;
+        Self::step(clock.elapsed + clock.phases.people, rate, offset, frames)
+    }
+
+    /// The frame of a prop that moves.
+    fn prop_frame(&self, offset: i32, frames: i32) -> i32 {
+        let clock = &self.ui.clock;
+        let seconds = clock.elapsed + clock.phases.props;
+        Self::step(seconds, PROP_FRAME_RATE, offset, frames)
     }
 
     /// Draw a part of a sheet at a position in room pixels.
@@ -251,7 +264,7 @@ impl Room<'_> {
     /// Frame 0 of a machine is idle. The others show work.
     fn work_frame(&self, uses: Place, frames: i32) -> i32 {
         if self.sim.anyone_uses(uses) {
-            1 + self.frame(PROP_FRAME_RATE, 0, frames - 1)
+            1 + self.prop_frame(0, frames - 1)
         } else {
             0
         }
@@ -292,7 +305,7 @@ impl Room<'_> {
                     .is_some_and(Worker::is_seated);
                 let frame = if seated {
                     let frames = Sheet::Desk.info().frames;
-                    1 + self.frame(PROP_FRAME_RATE, number, frames - 1)
+                    1 + self.prop_frame(number, frames - 1)
                 } else {
                     0
                 };
@@ -331,7 +344,7 @@ impl Room<'_> {
                         .workers()
                         .any(|worker| worker.info.background_active > 0);
                 let frame = if works {
-                    self.frame(PROP_FRAME_RATE, 0, Sheet::ServerRack.info().frames)
+                    self.prop_frame(0, Sheet::ServerRack.info().frames)
                 } else {
                     0
                 };
@@ -343,7 +356,7 @@ impl Room<'_> {
             }
             PropKind::WaterDispenser => {
                 let frames = Sheet::WaterDispenser.info().frames;
-                let frame = self.frame(PROP_FRAME_RATE, 0, frames);
+                let frame = self.prop_frame(0, frames);
                 (Sheet::WaterDispenser, frame)
             }
             PropKind::Elevator => (Sheet::Elevator, i32::from(sim.elevator.frame())),
@@ -450,15 +463,24 @@ impl Room<'_> {
     fn people_and_props(&mut self, light: &Light) {
         enum Item<'a> {
             Prop(&'a Prop),
+            /// A row of a machine, from 0. An employee at the machine is between its rows.
+            MachineRow(&'a Prop, i32),
             Chair(usize),
             Worker(&'a Worker),
             Leaver(&'a Leaver),
         }
         let sim = self.sim;
-        let props = sim.map().props().iter();
-        let mut items: Vec<_> = props
-            .map(|prop| (prop.sprite.bottom() * TILE, Item::Prop(prop)))
-            .collect();
+        let mut items = Vec::new();
+        for prop in sim.map().props() {
+            if matches!(prop.kind, PropKind::Machine(..)) {
+                items.extend((0..prop.sprite.height).map(|row| {
+                    let bottom = (prop.sprite.y + row + 1) * TILE;
+                    (bottom, Item::MachineRow(prop, row))
+                }));
+            } else {
+                items.push((prop.sprite.bottom() * TILE, Item::Prop(prop)));
+            }
+        }
         for (desk, seat) in sim.map().spots(Zone::Desks).iter().enumerate() {
             if !sim.at_desk(desk).is_some_and(Worker::is_seated) {
                 let bottom = (spot_tile(*seat).y + 1) * TILE;
@@ -474,6 +496,14 @@ impl Room<'_> {
         for (_, item) in items {
             match item {
                 Item::Prop(prop) => self.prop(prop, light),
+                Item::MachineRow(prop, row) => {
+                    let mut area = prop.sprite.pixels();
+                    area.y += row * TILE;
+                    area.height = TILE;
+                    self.ui.canvas.begin_clip(self.view.screen(area).into());
+                    self.prop(prop, light);
+                    self.ui.canvas.end_clip();
+                }
                 Item::Chair(desk) => self.chair(desk),
                 Item::Worker(worker) => self.worker(worker),
                 Item::Leaver(leaver) => self.leaver(leaver),
@@ -641,7 +671,8 @@ impl Room<'_> {
             };
             let mut rise = BADGE_RISE;
             if matches!(badge, Badge::Question | Badge::Error) {
-                let pulse = (self.ui.clock.elapsed * BADGE_PULSE_RATE).sin();
+                let clock = &self.ui.clock;
+                let pulse = ((clock.elapsed + clock.phases.people) * BADGE_PULSE_RATE).sin();
                 rise += (BADGE_PULSE * pulse).round() as i32;
             }
             let frame = first + self.frame(rate, 0, frames);

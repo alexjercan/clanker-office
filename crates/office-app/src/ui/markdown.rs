@@ -28,6 +28,16 @@ impl Style {
     pub const RULE: Self = Self(1 << 7);
     /// Not a character: the background of a row of code.
     pub const CODE_ROW: Self = Self(1 << 8);
+    /// A line of a patch.
+    pub const ADDED: Self = Self(1 << 9);
+    pub const REMOVED: Self = Self(1 << 10);
+    pub const HUNK: Self = Self(1 << 11);
+    /// The command of a terminal.
+    pub const PROMPT: Self = Self(1 << 12);
+    /// The status of a to-do.
+    pub const OK: Self = Self(1 << 13);
+    pub const RUN: Self = Self(1 << 14);
+    pub const ERROR: Self = Self(1 << 15);
 
     pub const fn has(self, other: Self) -> bool {
         self.0 & other.0 != 0

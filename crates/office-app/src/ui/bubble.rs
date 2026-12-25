@@ -77,7 +77,7 @@ const STYLE: Style = Style {
         text: rgb(0x5b, 0x21, 0xb6),
     },
     button: chat_button,
-    side_questions: false,
+    work: false,
 };
 
 const FIELD: FieldColors = FieldColors {
@@ -171,10 +171,12 @@ impl Bubble {
             return false;
         }
         let theme = std::mem::replace(&mut ui.field, FIELD);
+        let view = place.floor.view();
         let context = Context {
             floor: place.floor,
             settings: place.settings,
             agent,
+            agents: &view.agents,
         };
         self.chat.begin(ui, &context, &STYLE);
 
@@ -189,7 +191,10 @@ impl Bubble {
         let notice = notice_text
             .as_ref()
             .map_or(0, |text| ui.text_height(text, inner, None) + GAP);
-        let content = self.chat.history.height(ui, inner);
+        let content = self
+            .chat
+            .history
+            .height(ui, false, &context.people(), inner);
 
         // The history takes the space that is left at the employee. A long question can cover the
         // employee.

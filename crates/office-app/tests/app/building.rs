@@ -1,0 +1,434 @@
+//! The Building Directory, the windows at the start of a project, the approval of machines, and the notices.
+
+use std::path::Path;
+
+use office_app::input::{Event, Key, Modifiers, Poll};
+use office_app::ui::canvas::{Color, Draw, Point};
+use office_core::agent::TurnState;
+use office_core::api::{Command, MachineChange, OfficeApi, OpenAnswer, OpenState};
+use office_core::ids::QuestionId;
+use office_core::machine::{
+    ApprovedFile, Bay, MachineApproval, MachineStatus, MachineView, MachinesView, SecretVariable,
+    Skin, Sprite,
+};
+use office_core::question::{Question, QuestionItem};
+
+use crate::common::{FakeFloor, machine};
+use crate::desktop::{Desktop, ELEVATOR, FLOOR, PROJECT, alpha, floor};
+
+const BETA: &str = "/projects/beta";
+const ENTER: &str = "Enter Office \u{2192}";
+
+fn question(floor: &FakeFloor) {
+    let id = QuestionId::new(1).unwrap();
+    let items = vec![QuestionItem {
+        text: "Which wall?".into(),
+        options: vec!["North".into()],
+        allow_multiple: false,
+        allow_freeform: false,
+    }];
+    floor.change_agent(1, |agent| agent.question = Some(Question { id, items }));
+}
+
+impl Desktop {
+    fn open_door(&mut self) {
+        self.click_at(ELEVATOR);
+        assert!(self.app.directory().is_some());
+        self.sees(&["Building Directory - Switch Office"]);
+    }
+
+    fn active_floor(&self) -> Option<u32> {
+        self.app.active().map(|floor| floor.get())
+    }
+
+    /// The lamp of a floor that is not chosen in the list.
+    fn has_lamp(&self, name: &str) -> bool {
+        let led: Color = self.app.ui.theme.led;
+        let row = self.control("Recent", name).unwrap();
+        let mut commands = self.app.ui.canvas.commands.iter();
+        commands.any(|command| {
+            matches!(command, Draw::Fill { area, color }
+                if *color == led && row.contains(area.center()))
+        })
+    }
+}
+
+#[test]
+fn the_elevator_opens_the_directory() {
+    let second = floor(2, BETA, &["Mira"]);
+    let mut desktop = Desktop::new(&[alpha(), second]);
+    desktop.office.add_closed(5, "/projects/gamma");
+    desktop.office.set_folder(PROJECT, &[]);
+    desktop.office.set_folder(BETA, &[]);
+    desktop.open_door();
+    desktop.sees(&["F1", PROJECT, "F2", BETA, "F5", "/projects/gamma"]);
+    // Each of these closes the window, and the room does not get the click.
+    desktop.key(Key::KEY_ESCAPE);
+    assert!(desktop.app.directory().is_none());
+    desktop.open_door();
+    desktop.press("X", "");
+    assert!(desktop.app.directory().is_none());
+    desktop.open_door();
+    desktop.press(ENTER, "");
+    assert!(desktop.app.directory().is_none());
+    assert_eq!(desktop.active_floor(), Some(1));
+
+    desktop.open_door();
+    desktop.press("Recent", "beta");
+    desktop.press(ENTER, "");
+    assert_eq!(desktop.active_floor(), Some(2));
+    assert!(desktop.app.directory().is_none());
+    desktop.sees(&["Mira"]);
+}
+
+#[test]
+fn a_floor_shows_its_work_and_its_question() {
+    let (first, second) = (alpha(), floor(2, BETA, &["Mira", "Otto"]));
+    let mut desktop = Desktop::new(&[first.clone(), second.clone()]);
+    desktop.open_door();
+    assert!(!desktop.has_lamp("beta"));
+    second.change_agent(1, |agent| agent.summary.turn = TurnState::Active);
+    desktop.frame();
+    assert!(desktop.has_lamp("beta"));
+    second.change_agent(1, |agent| agent.summary.turn = TurnState::Idle);
+    second.change_agent(2, |agent| agent.summary.background_active = 1);
+    desktop.frame();
+    assert!(desktop.has_lamp("beta"));
+    assert!(!desktop.shows("?"));
+    question(&first);
+    desktop.frame();
+    desktop.sees(&["?"]);
+}
+
+#[test]
+fn the_folder_browser_opens_a_new_project() {
+    let mut desktop = Desktop::new(&[alpha()]);
+    let office = desktop.office.clone();
+    office.set_folder("/", &["projects"]);
+    office.set_folder("/projects", &["alpha", "delta"]);
+    office.set_folder("/projects/delta", &[]);
+    office.set_folder(PROJECT, &["src"]);
+    desktop.open_door();
+    assert_eq!(desktop.items("Folder"), ["src"]);
+    desktop.press("Up", "");
+    assert_eq!(desktop.items("Folder"), ["alpha", "delta"]);
+    desktop.press("Folder", "delta");
+    desktop.sees(&["No subfolders"]);
+    assert_eq!(
+        desktop.app.directory().unwrap().path(),
+        Path::new("/projects/delta")
+    );
+
+    // The errors are in the window, and the office stays.
+    for (path, problem) in [
+        ("projects", "The path must start at the root folder."),
+        ("/projects/gone", "This folder does not exist."),
+    ] {
+        desktop.fill("Path", path);
+        desktop.key(Key::KEY_ENTER);
+        desktop.sees(&[problem]);
+        assert_eq!(office.opened(), [Path::new(PROJECT)]);
+    }
+    desktop.fill("Path", "/projects/delta");
+    office.set_opening(OpenState::OffersImport);
+    desktop.key(Key::KEY_ENTER);
+    desktop.sees(&["Import the office of version 1?", "/projects/delta"]);
+    desktop.press("Import", "");
+    assert_eq!(office.answers(), [OpenAnswer::Import]);
+    office.add_floor(&floor(7, "/projects/delta", &["Dora"]));
+    desktop.frame();
+    assert_eq!(desktop.active_floor(), Some(7));
+    assert!(desktop.app.directory().is_none());
+}
+
+#[test]
+fn a_long_list_follows_the_keys() {
+    let mut desktop = Desktop::new(&[alpha()]);
+    for i in 0..30 {
+        desktop
+            .office
+            .add_closed(40 - i, &format!("/projects/team-{i:02}"));
+    }
+    desktop.open_door();
+    assert!(!desktop.shows("team-20"));
+    for _ in 0..21 {
+        desktop.key(Key::KEY_DOWN);
+    }
+    desktop.sees(&["F20", "team-20"]);
+    assert!(!desktop.shows(PROJECT));
+
+    // The bar beside the list moves it too.
+    let rows = desktop.control("Recent", "team-20").unwrap();
+    let bar = rows.right() + 5.0;
+    let drag = |y, click| Poll {
+        mouse: Point::new(bar, y),
+        click,
+        button_down: true,
+        ..Poll::default()
+    };
+    desktop.app.ui.input.add(drag(330.0, true));
+    desktop.frame();
+    desktop.app.ui.input.add(drag(20.0, false));
+    desktop.frame();
+    desktop.sees(&[PROJECT, "F40"]);
+}
+
+#[test]
+fn evict_asks_first_and_names_the_work() {
+    let (first, second) = (alpha(), floor(2, BETA, &["Mira", "Otto"]));
+    let mut desktop = Desktop::new(&[first, second.clone()]);
+    desktop.office.add_closed(3, "/projects/gamma");
+    desktop.open_door();
+
+    // A project that is not open only leaves the list.
+    desktop.press("Recent", "gamma");
+    desktop.press("Evict...", "");
+    desktop.sees(&["Evict gamma?"]);
+    desktop.press("Keep", "");
+    assert_eq!(desktop.items("Recent").len(), 3);
+    desktop.press("Evict...", "");
+    desktop.press("Yes, evict", "");
+    assert_eq!(desktop.items("Recent"), ["alpha", "beta"]);
+
+    second.change_agent(1, |agent| agent.summary.turn = TurnState::Active);
+    second.change_agent(2, |agent| agent.summary.turn = TurnState::Active);
+    second.change_agent(2, |agent| agent.summary.background_active = 1);
+    desktop.press("Recent", "beta");
+    desktop.press("Evict...", "");
+    desktop.sees(&["2 agents work and 1 job runs. Evict beta?"]);
+    assert_eq!(desktop.office.floors().len(), 2);
+    desktop.press("Yes, evict", "");
+    assert_eq!(desktop.items("Recent"), ["alpha"]);
+    assert_eq!(desktop.active_floor(), Some(1));
+}
+
+#[test]
+fn work_that_starts_after_the_question_asks_again() {
+    let (first, second) = (alpha(), floor(2, BETA, &["Mira"]));
+    let mut desktop = Desktop::new(&[first, second.clone()]);
+    desktop.open_door();
+    desktop.press("Recent", "beta");
+    desktop.press("Evict...", "");
+    desktop.sees(&["Evict beta?"]);
+    let confirm = desktop.control("Yes, evict", "").unwrap();
+    // The click and the news come with one frame.
+    second.change_agent(1, |agent| agent.summary.turn = TurnState::Active);
+    let (at, modifiers) = (confirm.center(), Modifiers::default());
+    desktop.app.ui.input.push(Event::Click { at, modifiers });
+    desktop.frame();
+    assert_eq!(desktop.office.floors().len(), 2);
+    desktop.sees(&["1 agent works. Evict beta?"]);
+    desktop.press("Yes, evict", "");
+    assert_eq!(desktop.office.floors().len(), 1);
+}
+
+#[test]
+fn evict_of_the_active_floor_goes_to_another_one() {
+    let mut desktop = Desktop::new(&[alpha(), floor(2, BETA, &["Mira"])]);
+    desktop.open_door();
+    desktop.press("Evict...", "");
+    desktop.press("Yes, evict", "");
+    assert_eq!(desktop.active_floor(), Some(2));
+    assert!(desktop.app.directory().is_some());
+    // The last one leaves the form of the start.
+    desktop.press("Recent", "beta");
+    desktop.press("Evict...", "");
+    desktop.press("Yes, evict", "");
+    desktop.frame();
+    assert_eq!(desktop.active_floor(), None);
+    desktop.sees(&["Building Directory", "No recent offices yet."]);
+    assert!(!desktop.shows("Switch Office"));
+    assert!(desktop.control("X", "").is_none());
+    desktop.key(Key::KEY_ESCAPE);
+    assert!(desktop.app.directory().is_some());
+}
+
+#[test]
+fn a_project_that_is_not_ready_says_why() {
+    let mut desktop = Desktop::closed(&[]);
+    desktop.app.open(Path::new(PROJECT));
+    desktop.frame();
+    // Most projects open at once.
+    assert!(!desktop.shows("Opening the office..."));
+    desktop.wait(0.5);
+    desktop.sees(&["Opening the office...", PROJECT]);
+
+    let office = desktop.office.clone();
+    office.set_opening(OpenState::OffersImport);
+    desktop.frame();
+    desktop.press("Import", "");
+    desktop.press("Start empty", "");
+    office.set_opening(OpenState::Damaged {
+        error: "floor.json: line 3".into(),
+        repair: vec!["Remove agent #4".into()],
+    });
+    desktop.frame();
+    desktop.sees(&["floor.json: line 3", "- Remove agent #4"]);
+    desktop.press("Repair", "");
+    desktop.press("Retry", "");
+    office.set_opening(OpenState::TooManyFloors);
+    desktop.frame();
+    desktop.sees(&["Too many floors are open"]);
+    desktop.press("Retry", "");
+    office.set_opening(OpenState::Failed("The folder is locked.".into()));
+    desktop.frame();
+    desktop.sees(&["Could not open the office", "The folder is locked."]);
+    desktop.press("Retry", "");
+    assert_eq!(
+        office.answers(),
+        [
+            OpenAnswer::Import,
+            OpenAnswer::StartEmpty,
+            OpenAnswer::Repair,
+            OpenAnswer::Retry,
+            OpenAnswer::Retry,
+            OpenAnswer::Retry,
+        ]
+    );
+    desktop.press("Back", "");
+    desktop.sees(&["Building Directory", "No recent offices yet."]);
+}
+
+/// A machine that wants to start a program.
+fn toaster(hash: &str, last: &str) -> MachineView {
+    let mut machine = machine(Bay::all().next().unwrap(), Sprite::Skin(Skin::Terminal));
+    machine.name = "Toaster".into();
+    machine.status = MachineStatus::NeedsApproval;
+    let mut args = vec!["tools/toaster.py".to_owned()];
+    args.extend((0..40).map(|i| format!("--slot={i}")));
+    args.push(last.into());
+    machine.approval = Some(MachineApproval {
+        hash: hash.into(),
+        project: PROJECT.into(),
+        command: "python3".into(),
+        args,
+        env: vec![("MODE".into(), "crispy\tbread".into())],
+        secrets: vec!["TOASTER_KEY".into()],
+        files: vec![ApprovedFile {
+            path: "tools/toaster.py".into(),
+            sha256: "ab".repeat(32),
+        }],
+        note: Some("The command can use more files."),
+        changed: false,
+    });
+    machine.secrets = vec![SecretVariable {
+        name: "TOASTER_KEY".into(),
+        is_set: true,
+    }];
+    machine
+}
+
+fn install(floor: &FakeFloor, machine: MachineView) {
+    floor.change(|view| {
+        view.machines = MachinesView {
+            machines: vec![machine],
+            problem: None,
+        }
+        .into();
+    });
+}
+
+fn change(floor: &FakeFloor) -> Vec<MachineChange> {
+    let commands = floor.take_commands().into_iter();
+    commands
+        .map(|command| match command {
+            Command::Machine { change, .. } => change,
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_machine_starts_only_after_approve() {
+    let floor = alpha();
+    install(&floor, toaster("one", "--last"));
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.sees(&["Start the machine \"Toaster\"?", "\"python3\""]);
+    // The window came by itself, so an early click does nothing.
+    desktop.click("Approve");
+    assert!(floor.take_commands().is_empty());
+    // Nothing is cut. The rest comes with the wheel or the keys.
+    let mut seen = desktop.text();
+    for _ in 0..20 {
+        desktop.key(Key::KEY_PAGE_DOWN);
+        seen.push_str(&desktop.text());
+    }
+    for text in [
+        "--slot=0",
+        "--slot=39",
+        "--last",
+        "MODE=\"crispy\\tbread\"",
+        "TOASTER_KEY",
+        &"ab".repeat(32),
+        "The command can use more files.",
+        PROJECT,
+    ] {
+        assert!(
+            seen.replace(' ', "").contains(&text.replace(' ', "")),
+            "{text}:\n{seen}"
+        );
+    }
+    desktop.wait(0.5);
+    assert!(floor.take_commands().is_empty());
+    desktop.press("Approve", "");
+    let hash = "one".into();
+    assert_eq!(change(&floor), [MachineChange::Approve { hash }]);
+    assert!(desktop.app.approval().is_none());
+}
+
+#[test]
+fn an_approval_can_wait_or_be_refused() {
+    let floor = alpha();
+    install(&floor, toaster("one", "--last"));
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.wait(1.0);
+    desktop.press("Later", "");
+    desktop.wait(1.0);
+    assert!(desktop.app.approval().is_none() && floor.take_commands().is_empty());
+
+    // A click on the machine asks again.
+    let bay = Bay::all().next().unwrap().footprint();
+    let tile = |column: u8| f32::from(column) * 32.0 + 16.0;
+    let at = Point::new(tile(bay.x), tile(bay.y));
+    desktop.click_at(at);
+    assert!(desktop.app.approval().is_some());
+    desktop.wait(1.0);
+    floor.fail_next("The program changed. Read the approval again.");
+    desktop.press("Refuse", "");
+    desktop.sees(&["The program changed. Read the approval again."]);
+    floor.take_commands();
+    desktop.press("Refuse", "");
+    assert_eq!(change(&floor), [MachineChange::Refuse]);
+    assert!(desktop.app.approval().is_none());
+
+    // Another program is another question.
+    install(&floor, toaster("two", "--other"));
+    desktop.wait(1.0);
+    desktop.press("Approve", "");
+    let hash = "two".into();
+    assert_eq!(change(&floor), [MachineChange::Approve { hash }]);
+}
+
+#[test]
+fn notices_come_one_after_the_other() {
+    let floor = alpha();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    floor.notice("The disk is full.");
+    floor.notice("The network is down.");
+    floor.notice("The disk is full.");
+    desktop.frame();
+    desktop.sees(&["OFFICE NOTICE 1/2", "The disk is full."]);
+    desktop.press("Copy", "");
+    let copied = desktop.copied.clone().unwrap();
+    assert!(copied.ends_with("The disk is full."), "{copied}");
+
+    // A window behind the box works, but not below the box.
+    desktop.key(Key::KEY_THREE);
+    assert!(desktop.app.computer().is_some());
+    desktop.press("Dismiss", "");
+    desktop.sees(&["OFFICE NOTICE", "The network is down."]);
+    assert!(desktop.app.computer().is_some());
+    desktop.press("Dismiss", "");
+    assert!(!desktop.shows("OFFICE NOTICE"));
+    desktop.click_at(FLOOR);
+}

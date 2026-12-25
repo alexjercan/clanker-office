@@ -4,21 +4,22 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use office_core::account::AccountView;
 use office_core::agent::{AgentSummary, Avatar, Desk, ProcessState, TurnState};
 use office_core::api::{
     AgentView, CloseResult, Command, DictationEvent, DictationState, FloorApi, FloorEntry,
-    FloorView, FloorWork, OfficeApi, OpenAnswer, OpenId, OpenState, Outcome, SettingsApi,
-    VoiceCheck, VoiceView,
+    FloorView, FloorWork, FolderContents, OfficeApi, OpenAnswer, OpenId, OpenState, Outcome,
+    SettingsApi, VoiceCheck, VoiceView,
 };
 use office_core::content::{Prompt, Skill};
 use office_core::event::{Activity, AgentEvent, EventBatch};
 use office_core::harness::{AgentConfig, ContextUsage, Harness, Thinking};
 use office_core::ids::{AgentId, FloorId, JobId, TodoId};
 use office_core::job::JobOutput;
-use office_core::machine::MachinesView;
+use office_core::machine::{Bay, Inspector, MachineStatus, MachineView, MachinesView, Sprite};
 use office_core::models::{Model, ModelCatalog};
 use office_core::settings::{FloorSettings, VoiceSettings};
 use office_core::todo::{TodoFile, TodoRecord, TodoStatus, TodoTree};
@@ -72,6 +73,23 @@ pub fn agent(id: u32, name: &str, desk: u8) -> AgentView {
         files: Vec::new(),
         opening_queued: false,
         has_unsent: false,
+    }
+}
+
+/// A machine that works, without tools.
+pub fn machine(bay: Bay, sprite: Sprite) -> MachineView {
+    MachineView {
+        id: format!("machine-{bay}").parse().unwrap(),
+        name: format!("Machine {bay}"),
+        sprite,
+        footprint: bay.footprint(),
+        spots: bay.spots().to_vec(),
+        inspector: Inspector::Generic,
+        status: MachineStatus::Ready,
+        tools: Vec::new(),
+        calls: Vec::new(),
+        approval: None,
+        secrets: Vec::new(),
     }
 }
 
@@ -303,6 +321,9 @@ struct OfficeState {
     opened: Vec<PathBuf>,
     answers: Vec<OpenAnswer>,
     notices: Vec<String>,
+    /// The subfolders of a folder. A folder that is not here does not exist.
+    folders: BTreeMap<PathBuf, Vec<String>>,
+    start_settings: FloorSettings,
 }
 
 /// `open` finds the floors of the list at once.
@@ -320,6 +341,33 @@ impl FakeOffice {
         lock(&self.0).opening = Some(state);
     }
 
+    pub fn set_start_theme(&self, theme: &str) {
+        lock(&self.0).start_settings.theme = Some(theme.into());
+    }
+
+    /// Open the window without a floor.
+    pub fn close_all(&self) {
+        lock(&self.0).floors.clear();
+    }
+
+    pub fn add_floor(&self, floor: &Arc<FakeFloor>) {
+        lock(&self.0).floors.push(floor.clone());
+    }
+
+    /// Add a known project that is not open.
+    pub fn add_closed(&self, floor: u32, path: &str) {
+        lock(&self.0).closed.push((floor_id(floor), path.into()));
+    }
+
+    pub fn set_folder(&self, path: &str, names: &[&str]) {
+        let names = names.iter().map(|name| (*name).to_owned()).collect();
+        lock(&self.0).folders.insert(path.into(), names);
+    }
+
+    pub fn opened(&self) -> Vec<PathBuf> {
+        lock(&self.0).opened.clone()
+    }
+
     pub fn answers(&self) -> Vec<OpenAnswer> {
         lock(&self.0).answers.clone()
     }
@@ -329,12 +377,25 @@ impl FakeOffice {
         let busy = |agent: &&AgentView| agent.summary.turn.is_busy();
         FloorWork {
             working_agents: view.agents.iter().filter(busy).count() as u32,
-            ..FloorWork::default()
+            background_jobs: view
+                .agents
+                .iter()
+                .map(|agent| agent.summary.background_active)
+                .sum(),
+            questions: view
+                .agents
+                .iter()
+                .filter(|agent| agent.question.is_some())
+                .count() as u32,
         }
     }
 }
 
 impl OfficeApi for FakeOffice {
+    fn start_settings(&self) -> FloorSettings {
+        lock(&self.0).start_settings.clone()
+    }
+
     fn floors(&self) -> Vec<FloorEntry> {
         let state = lock(&self.0);
         let live = state.floors.iter().map(|floor| FloorEntry {
@@ -395,6 +456,16 @@ impl OfficeApi for FakeOffice {
         lock(&self.0).closed.retain(|(other, _)| *other != floor);
     }
 
+    fn list_folder(&self, folder: &Path) -> Receiver<FolderContents> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let contents = match lock(&self.0).folders.get(folder) {
+            Some(names) => FolderContents::Folders(names.iter().map(Into::into).collect()),
+            None => FolderContents::Missing,
+        };
+        sender.send(contents).unwrap();
+        receiver
+    }
+
     fn drain_notices(&self) -> Vec<String> {
         std::mem::take(&mut lock(&self.0).notices)
     }
@@ -406,14 +477,56 @@ struct SettingsState {
     events: Vec<DictationEvent>,
     /// The next start fails with this error.
     error: Option<String>,
+    problems: BTreeMap<Harness, String>,
+    models: Arc<ModelCatalog>,
+    models_warning: Option<String>,
+    skills: Arc<Vec<Skill>>,
+    prompts: Arc<Vec<Prompt>>,
+    content_problem: Option<String>,
 }
 
 #[derive(Default)]
 pub struct FakeSettings(Mutex<SettingsState>);
 
 impl FakeSettings {
+    /// The CLIs of all harnesses exist.
     pub fn new() -> Arc<Self> {
-        Arc::default()
+        let settings = Self::default();
+        lock(&settings.0).models = Arc::new(ModelCatalog::defaults());
+        Arc::new(settings)
+    }
+
+    pub fn set_problem(&self, harness: Harness, problem: &str) {
+        lock(&self.0).problems.insert(harness, problem.into());
+    }
+
+    pub fn set_models(&self, models: ModelCatalog) {
+        lock(&self.0).models = Arc::new(models);
+    }
+
+    pub fn set_models_warning(&self, warning: Option<&str>) {
+        lock(&self.0).models_warning = warning.map(Into::into);
+    }
+
+    pub fn set_skills(&self, ids: &[&str]) {
+        let skill = |id: &&str| Skill {
+            id: id.parse().unwrap(),
+            description: String::new(),
+            text: String::new(),
+        };
+        lock(&self.0).skills = Arc::new(ids.iter().map(skill).collect());
+    }
+
+    pub fn set_prompts(&self, prompts: &[(&str, &str)]) {
+        let prompt = |(name, text): &(&str, &str)| Prompt {
+            name: (*name).into(),
+            text: (*text).into(),
+        };
+        lock(&self.0).prompts = Arc::new(prompts.iter().map(prompt).collect());
+    }
+
+    pub fn set_content_problem(&self, problem: Option<&str>) {
+        lock(&self.0).content_problem = problem.map(Into::into);
     }
 
     /// The service sends text.
@@ -442,12 +555,16 @@ impl SettingsApi for FakeSettings {
 
     fn refresh_accounts(&self) {}
 
+    fn harness_problem(&self, harness: Harness) -> Option<String> {
+        lock(&self.0).problems.get(&harness).cloned()
+    }
+
     fn models(&self) -> Arc<ModelCatalog> {
-        Arc::new(ModelCatalog::defaults())
+        lock(&self.0).models.clone()
     }
 
     fn models_warning(&self) -> Option<String> {
-        None
+        lock(&self.0).models_warning.clone()
     }
 
     fn add_model(&self, _: Harness, _: Model) -> Result<(), String> {
@@ -459,15 +576,15 @@ impl SettingsApi for FakeSettings {
     }
 
     fn skills(&self) -> Arc<Vec<Skill>> {
-        Arc::default()
+        lock(&self.0).skills.clone()
     }
 
     fn prompts(&self) -> Arc<Vec<Prompt>> {
-        Arc::default()
+        lock(&self.0).prompts.clone()
     }
 
     fn content_problem(&self) -> Option<String> {
-        None
+        lock(&self.0).content_problem.clone()
     }
 
     fn refresh_content(&self) {}
@@ -510,7 +627,9 @@ impl SettingsApi for FakeSettings {
     }
 
     fn cancel_dictation(&self) {
-        *lock(&self.0) = SettingsState::default();
+        let mut state = lock(&self.0);
+        state.dictation = DictationState::default();
+        state.events.clear();
     }
 
     fn dictation(&self) -> DictationState {

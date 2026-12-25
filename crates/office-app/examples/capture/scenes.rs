@@ -1,23 +1,26 @@
 //! The scenes with the names of their reference pictures. To add a scene, add one line to `SCENES` and,
 //! if no other scene has the same state, one function that fills the `Stage`.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use office_app::input::Key;
+use office_app::ui::clock::Phases;
 use office_core::agent::{Avatar, Away, AwayReason, ProcessState, TurnState};
 use office_core::harness::{AgentConfig, Harness};
 use office_core::ids::{JobId, QuestionId};
 use office_core::job::{JobState, JobView};
 use office_core::machine::Facing::{self, Down, Left, Right, Up};
-use office_core::machine::{
-    Bay, Inspector, MachineStatus, MachineView, MachinesView, Skin, Sprite,
-};
+use office_core::machine::{Bay, MachinesView, Skin, Sprite};
 use office_core::question::{Question, QuestionItem};
 use office_core::todo::TodoStatus;
 
 use serde_json::json;
 
-use crate::common::{FakeFloor, FakeSettings, TEST_MODEL, agent, agent_id, assistant, todos, user};
+use crate::common::{
+    FakeFloor, FakeOffice, FakeSettings, TEST_MODEL, agent, agent_id, assistant, machine, todos,
+    user,
+};
 
 /// What an employee does.
 #[derive(Clone, Copy, PartialEq)]
@@ -32,12 +35,14 @@ pub enum Pose {
     Packs,
     Leaves,
     Seat,
+    /// At the desk after a turn.
+    Rest,
     Lounge,
     Rack,
     /// The seat of its desk number on the sofa.
     Sofa,
-    /// It uses the machine in this bay.
-    Bay(u8),
+    /// It uses the machine in this bay, at this spot.
+    Bay(u8, usize),
     /// It writes at a spot of the whiteboard.
     Board(usize),
     /// At a spot of the coffee table.
@@ -50,7 +55,7 @@ pub enum Pose {
 #[derive(Clone, Copy)]
 pub struct Stand(pub u32, pub Pose, pub i32, pub i32, pub Facing);
 
-const fn walk(id: u32, x: i32, y: i32, facing: Facing) -> Stand {
+pub const fn walk(id: u32, x: i32, y: i32, facing: Facing) -> Stand {
     Stand(id, Pose::Walk, x, y, facing)
 }
 
@@ -58,19 +63,28 @@ const fn carry(id: u32, x: i32, y: i32, facing: Facing) -> Stand {
     Stand(id, Pose::Carry, x, y, facing)
 }
 
-const fn at(id: u32, pose: Pose) -> Stand {
+pub const fn at(id: u32, pose: Pose) -> Stand {
     Stand(id, pose, 0, 0, Up)
 }
 
-const fn lounge(id: u32) -> Stand {
+pub const fn lounge(id: u32) -> Stand {
     at(id, Pose::Lounge)
 }
 
-const fn seat(id: u32) -> Stand {
+pub const fn rest(id: u32) -> Stand {
+    at(id, Pose::Rest)
+}
+
+pub const fn rack(id: u32) -> Stand {
+    at(id, Pose::Rack)
+}
+
+pub const fn seat(id: u32) -> Stand {
     at(id, Pose::Seat)
 }
 
 /// Input before the last frame, at the time zero. The caret blinks from this time.
+#[derive(Clone, Copy)]
 pub enum Step {
     Click(f32, f32),
     /// Move the pointer.
@@ -79,10 +93,26 @@ pub enum Step {
     Text(&'static str),
     /// The dictation service sends text.
     Hear(&'static str),
+    /// Rows of the wheel.
+    Wheel(f32),
+    /// Press the button and hold it. A `Point` moves it.
+    Hold(f32, f32),
+    Release,
+    /// Click the first visible control with a name.
+    Press(&'static str),
+    /// Scroll up from the newest message until a row is visible.
+    Reveal(&'static str),
+    Type(char),
+    /// Shift and Enter.
+    NewLine,
+    /// The office changes.
+    Change(fn(&Stage)),
+    Resize(i32, i32),
 }
 
 /// The fixture data of one scene.
 pub struct Stage {
+    pub name: &'static str,
     pub floor: Arc<FakeFloor>,
     pub settings: Arc<FakeSettings>,
     pub size: (i32, i32),
@@ -95,12 +125,29 @@ pub struct Stage {
     /// The employees before the last frame, if they moved.
     pub before: Option<&'static [Stand]>,
     pub fired: Vec<(u32, &'static str, u8)>,
+    /// All input is for a window, which has the same place in both layouts.
+    pub is_window: bool,
+    /// In place of the employees of the scene, if a theme differs.
+    pub stands: Option<&'static [Stand]>,
+    pub office: Arc<FakeOffice>,
+    /// The folder of the user at the start of the app.
+    pub start_folder: PathBuf,
+    /// The project that does not open.
+    pub opens: Option<PathBuf>,
+    /// The app starts without a project.
+    pub is_start: bool,
 }
 
 impl Stage {
-    pub fn new() -> Self {
+    pub fn new(name: &'static str) -> Self {
+        let floor = FakeFloor::new(1, "/project");
         Self {
-            floor: FakeFloor::new(1, "/project"),
+            name,
+            office: FakeOffice::new(std::slice::from_ref(&floor)),
+            floor,
+            start_folder: PathBuf::from("/project"),
+            opens: None,
+            is_start: false,
             settings: FakeSettings::new(),
             size: (960, 512),
             hour: 12,
@@ -110,15 +157,17 @@ impl Stage {
             toasts: Vec::new(),
             before: None,
             fired: Vec::new(),
+            is_window: false,
+            stands: None,
         }
     }
 
-    fn hire(&self, id: u32, name: &str, desk: u8) {
+    pub fn hire(&self, id: u32, name: &str, desk: u8) {
         self.floor
             .change(|view| view.agents.push(agent(id, name, desk)));
     }
 
-    fn report(&self, id: u32, parent: u32) {
+    pub fn report(&self, id: u32, parent: u32) {
         self.floor
             .change_agent(id, |agent| agent.summary.parent = Some(agent_id(parent)));
         self.floor.change_agent(id, |agent| {
@@ -126,12 +175,12 @@ impl Stage {
         });
     }
 
-    fn turn(&self, id: u32) {
+    pub fn turn(&self, id: u32) {
         self.floor
             .change_agent(id, |agent| agent.summary.turn = TurnState::Active);
     }
 
-    fn job(&self, id: u32, state: JobState, seconds: u64, argv: &[&str]) {
+    pub fn job(&self, id: u32, state: JobState, seconds: u64, argv: &[&str]) {
         self.floor.change_agent(id, |agent| {
             agent.summary.background_active = 1;
             agent.jobs.push(JobView {
@@ -148,7 +197,7 @@ impl Stage {
         });
     }
 
-    fn away(&self, id: u32, reason: AwayReason, status: &str) {
+    pub fn away(&self, id: u32, reason: AwayReason, status: &str) {
         self.floor.change_agent(id, |agent| {
             agent.summary.away = Some(Away {
                 reason,
@@ -190,9 +239,21 @@ pub struct Scene {
     pub elapsed: f64,
     pub build: fn(&mut Stage),
     pub stands: &'static [Stand],
+    pub phases: Phases,
 }
 
-const fn scene(
+impl Scene {
+    const fn phases(mut self, caret: f64, people: f64, props: f64) -> Self {
+        self.phases = Phases {
+            caret,
+            people,
+            props,
+        };
+        self
+    }
+}
+
+pub const fn scene(
     name: &'static str,
     elapsed: f64,
     build: fn(&mut Stage),
@@ -203,6 +264,11 @@ const fn scene(
         elapsed,
         build,
         stands,
+        phases: Phases {
+            caret: 0.0,
+            people: 0.0,
+            props: 0.0,
+        },
     }
 }
 
@@ -242,10 +308,11 @@ pub const SCENES: &[Scene] = &[
         1.35,
         bubble_markdown,
         &[seat(1), lounge(2), lounge(3), lounge(4), lounge(5)],
-    ),
+    )
+    .phases(0.15, 0.0, 0.0),
     scene("bubble-memo", 0.0, bubble_memo, MARK),
     scene("bubble-memo-up", 2.5, bubble_memo_up, MARK),
-    scene("bubble-phosphor-green", 1.7, bubble, CLEO_SEAT),
+    scene("bubble-phosphor-green", 1.7, bubble_job, CLEO_SEAT),
     scene(
         "bubble-question",
         0.65,
@@ -265,8 +332,8 @@ pub const SCENES: &[Scene] = &[
         &[seat(1)],
     ),
     scene("bubble-recording", 1.0, bubble_recording, &[lounge(1)]),
-    scene("bubble-retro-90s", 1.7, bubble, CLEO_SEAT),
-    scene("bubble-steer", 1.5, bubble_steer, HELPER),
+    scene("bubble-retro-90s", 3.7, bubble_job, CLEO_SEAT).phases(0.0, 1.3, 0.0),
+    scene("bubble-steer", 1.5, bubble_steer, HELPER).phases(0.5, 0.0, 0.0),
     scene("bubble-stop", 3.0, bubble_stop, HELPER),
     scene("bubble-warm-amber", 1.5, bubble, CLEO_SEAT),
     scene("hover-boss", 0.0, hover_boss, &[lounge(1), lounge(2)]),
@@ -381,7 +448,7 @@ pub const SCENES: &[Scene] = &[
         hover_whiteboard,
         &[walk(1, 288, 132, Down), lounge(2), at(3, Pose::Board(1))],
     ),
-    scene("large-room", 0.35, large_room, &[seat(1)]),
+    scene("large-room", 0.35, large_room, &[rest(1)]),
     scene("light-clock-tooltip", 0.0, light_clock, &[lounge(1)]),
     scene("light-fade", 0.35, light_fade, &[walk(1, 119, 256, Right)]),
     scene(
@@ -431,16 +498,16 @@ pub const SCENES: &[Scene] = &[
     ),
     scene(
         "room-day-warm-amber",
-        0.15,
+        0.0,
         ada_bob_cleo,
         &[
             at(1, Pose::Unpack),
             at(2, Pose::Unpack),
-            carry(3, 288, 269, Down),
+            carry(3, 288, 268, Down),
         ],
     ),
     scene("room-error-badge", 3.95, room_error, &[seat(1)]),
-    scene("room-error-tooltip", 0.1, room_error_tooltip, &[seat(1)]),
+    scene("room-error-tooltip", 0.1, room_error_tooltip, &[rest(1)]),
     scene(
         "room-evening-phosphor-green",
         0.15,
@@ -471,7 +538,7 @@ pub const SCENES: &[Scene] = &[
             walk(3, 290, 352, Right),
         ],
     ),
-    scene("room-fired-box", 1.65, room_fired, FIRED_BOX),
+    scene("room-fired-box", 1.65, room_fired, FIRED_BOX).phases(0.35, 0.0, 0.0),
     scene("room-fired-packs", 1.5, room_fired, FIRED_PACKS),
     scene("room-hierarchy", 0.7, room_hierarchy, TREE),
     scene(
@@ -529,8 +596,14 @@ pub const SCENES: &[Scene] = &[
             seat(5),
         ],
     ),
-    scene("room-question-phosphor-green", 6.5, room_question, ADA_SEAT),
-    scene("room-question-retro-90s", 5.85, room_question, ADA_SEAT),
+    scene(
+        "room-question-phosphor-green",
+        6.5,
+        room_question_job,
+        ADA_SEAT,
+    )
+    .phases(0.0, 0.0, 0.5),
+    scene("room-question-retro-90s", 15.9, room_question_job, ADA_SEAT),
     scene("room-question-warm-amber", 0.1, room_question, ADA_SEAT),
     scene(
         "room-team",
@@ -542,7 +615,7 @@ pub const SCENES: &[Scene] = &[
         "toast",
         1.7,
         toast,
-        &[seat(1), lounge(2), lounge(3), lounge(4), lounge(5)],
+        &[rest(1), lounge(2), lounge(3), lounge(4), lounge(5)],
     ),
     scene(
         "toast-crowd",
@@ -558,14 +631,14 @@ pub const SCENES: &[Scene] = &[
     ),
     scene(
         "toast-peer",
-        0.35,
+        2.6,
         toast_peer,
         &[
             Stand(1, Pose::Visits(2), 704, 288, Down),
             walk(2, 704, 320, Up),
-            seat(3),
+            rest(3),
             lounge(4),
-            seat(5),
+            rest(5),
         ],
     ),
 ];
@@ -576,7 +649,11 @@ pub const NEW_SCENES: &[Scene] = &[
         "v2-bays",
         0.5,
         bays,
-        &[at(1, Pose::Bay(2)), lounge(2), lounge(3)],
+        &[
+            at(1, Pose::Bay(1, 0)),
+            at(2, Pose::Bay(2, 0)),
+            at(3, Pose::Bay(2, 1)),
+        ],
     ),
     scene(
         "v2-sleep",
@@ -586,7 +663,7 @@ pub const NEW_SCENES: &[Scene] = &[
     ),
 ];
 
-const CLEO_SEAT: &[Stand] = &[seat(1), lounge(2), seat(3)];
+const CLEO_SEAT: &[Stand] = &[seat(1), lounge(2), rest(3)];
 const ADA_SEAT: &[Stand] = &[seat(1), lounge(2), lounge(3)];
 const HELPER: &[Stand] = &[lounge(1), seat(2)];
 const NEW: &[Stand] = &[
@@ -769,7 +846,7 @@ fn mark(stage: &mut Stage) {
     stage.open(BOSS.0, BOSS.1);
 }
 
-const MEMO: &str = "To-do #1 is **done**.\n\n- No files changed.\n- `make test` passed.";
+pub const MEMO: &str = "To-do #1 is **done**.\n\n- No files changed.\n- `make test` passed.";
 
 fn bubble_memo(stage: &mut Stage) {
     mark(stage);
@@ -810,6 +887,12 @@ fn bubble(stage: &mut Stage) {
         ],
     );
     stage.open(240.0, 358.0);
+}
+
+/// The job of an earlier test still runs.
+fn bubble_job(stage: &mut Stage) {
+    bubble(stage);
+    stage.job(1, JobState::Running, 1000, &["sleep", "60"]);
 }
 
 fn bubble_question(stage: &mut Stage) {
@@ -964,7 +1047,6 @@ fn hover_table(stage: &mut Stage) {
 
 fn large_room(stage: &mut Stage) {
     ada(stage);
-    stage.turn(1);
     stage.size = (1920, 1052);
 }
 
@@ -1057,6 +1139,12 @@ fn room_question(stage: &mut Stage) {
     stage.ask(1, "Which color?", &[]);
 }
 
+/// The agent still has the job of an earlier test.
+fn room_question_job(stage: &mut Stage) {
+    room_question(stage);
+    stage.job(1, JobState::Running, 1000, &["sleep", "60"]);
+}
+
 fn room_peer_visit(stage: &mut Stage) {
     team(stage);
     for id in 3..=5 {
@@ -1101,8 +1189,6 @@ fn toast_crowd(stage: &mut Stage) {
 
 fn toast_peer(stage: &mut Stage) {
     team(stage);
-    stage.turn(3);
-    stage.turn(5);
     let text = "-> claude: Please verify the build, the tests, and the documents";
     stage.toasts.push((1, text.into()));
     const BEFORE: &[Stand] = &[
@@ -1128,19 +1214,7 @@ fn bays(stage: &mut Stage) {
     ];
     let machines = Bay::all()
         .zip(sprites)
-        .map(|(bay, sprite)| MachineView {
-            id: format!("machine-{bay}").parse().unwrap(),
-            name: format!("Machine {bay}"),
-            sprite,
-            footprint: bay.footprint(),
-            spots: bay.spots().to_vec(),
-            inspector: Inspector::Generic,
-            status: MachineStatus::Ready,
-            tools: Vec::new(),
-            calls: Vec::new(),
-            approval: None,
-            secrets: Vec::new(),
-        })
+        .map(|(bay, sprite)| machine(bay, sprite))
         .collect();
     stage.floor.change(|view| {
         view.machines = Arc::new(MachinesView {
@@ -1148,7 +1222,6 @@ fn bays(stage: &mut Stage) {
             problem: None,
         });
     });
-    stage.pointer = Some((90.0, 450.0));
 }
 
 fn sleepers(stage: &mut Stage) {

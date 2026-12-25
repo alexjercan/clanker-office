@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use common::{Mcp, World, until};
 use office_core::agent::AgentState;
-use office_core::api::{CloseResult, Command, FloorWork, OfficeApi, OpenAnswer, OpenState};
+use office_core::api::{
+    CloseResult, Command, FloorWork, FolderContents, OfficeApi, OpenAnswer, OpenState,
+};
 use office_core::harness::Harness;
 use office_core::transcript::RecordBody;
 use office_engine::FLOOR_LIMIT;
@@ -251,6 +253,59 @@ fn a_browser_comment_wakes_the_pinned_agent_of_its_floor() {
     assert_eq!(fs::read_dir(captures).unwrap().count(), 1);
     drop(browser);
     world.runtime.block_on(relay).unwrap();
+}
+
+#[test]
+fn the_directory_lists_the_subfolders() {
+    let world = World::new();
+    let list = |path: PathBuf| {
+        let contents = world.office().list_folder(&path);
+        contents.recv_timeout(common::LIMIT).unwrap()
+    };
+    let folder = world.add_project("tree");
+    for name in ["src", "docs", ".git"] {
+        fs::create_dir(folder.join(name)).unwrap();
+    }
+    fs::write(folder.join("notes.txt"), "").unwrap();
+    std::os::unix::fs::symlink(folder.join("src"), folder.join("link")).unwrap();
+    let names = ["docs", "link", "src"].map(OsString::from).to_vec();
+    assert_eq!(list(folder.clone()), FolderContents::Folders(names));
+    assert_eq!(list(folder.join("gone")), FolderContents::Missing);
+    assert_eq!(list(folder.join("notes.txt")), FolderContents::Missing);
+    // A link to itself cannot be read, for each user.
+    let ring = folder.join("ring");
+    std::os::unix::fs::symlink(&ring, &ring).unwrap();
+    let contents = list(ring.clone());
+    let FolderContents::Failed(error) = contents else {
+        panic!("{contents:?}");
+    };
+    assert!(error.starts_with(&ring.display().to_string()), "{error}");
+}
+
+#[test]
+fn the_start_has_the_theme_of_the_newest_project() {
+    let mut world = World::new();
+    assert_eq!(
+        world.office().start_settings(),
+        office_core::settings::FloorSettings::default()
+    );
+    let floor = world.open();
+    let mut settings = floor.api.settings();
+    settings.sounds = !settings.sounds;
+    floor.api.save_settings(settings.clone());
+    let file = floor.state_folder().join("sounds");
+    drop(floor);
+    world.restart();
+    assert_eq!(world.office().start_settings(), settings);
+    assert!(world.office().drain_notices().is_empty());
+
+    // Damaged settings give a notice, and the start screen still works.
+    world.shutdown();
+    assert!(file.exists());
+    fs::write(&file, "maybe").unwrap();
+    world.start();
+    world.office().start_settings();
+    assert_eq!(world.office().drain_notices().len(), 1);
 }
 
 #[test]

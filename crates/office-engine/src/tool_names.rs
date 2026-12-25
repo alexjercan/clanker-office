@@ -49,6 +49,10 @@ pub fn is_clanker(name: &str) -> bool {
         })
 }
 
+pub fn is_todo(name: &str) -> bool {
+    TODO_TOOLS.contains(&plain(name).unwrap_or(name))
+}
+
 pub fn is_send_message(name: &str) -> bool {
     plain(name).unwrap_or(name) == tools::SEND_MESSAGE
 }

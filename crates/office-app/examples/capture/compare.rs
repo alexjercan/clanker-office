@@ -7,6 +7,7 @@ use raylib::prelude::{Color, Image, Rectangle, Vector2};
 
 /// The elevator of version 2 replaces the door of version 1.
 const DOOR: [i32; 4] = [480, 0, 64, 64];
+const ROOM: [i32; 2] = [960, 512];
 const GAP: i32 = 8;
 const GAP_COLOR: Color = Color::new(0xff, 0x00, 0xff, 0xff);
 const DIFFERENT: Color = Color::new(0xff, 0x00, 0x00, 0xff);
@@ -47,9 +48,12 @@ impl Comparison {
     pub fn new(image: &Image, reference: &Reference) -> Self {
         let (width, height) = (image.width, image.height);
         assert!(width == reference.image.width && height <= reference.image.height);
-        // Large pictures have the room at a larger scale and below a border.
-        let scale = width / 960;
-        let top = (height - 512 * scale) / 2;
+        // Large pictures have the room at a larger scale. Small ones show only its middle.
+        let scale = (width / ROOM[0]).max(1);
+        let [left, top] = [
+            (width - ROOM[0] * scale) / 2,
+            (height - ROOM[1] * scale) / 2,
+        ];
         let pixels = image.get_image_data();
         let mut result = Self {
             pixels: 0,
@@ -64,7 +68,7 @@ impl Comparison {
                     continue;
                 }
                 result.map[index] = true;
-                let (room_x, room_y) = (x / scale, (y - top) / scale);
+                let (room_x, room_y) = ((x - left) / scale, (y - top) / scale);
                 if room_x >= DOOR[0]
                     && room_y >= DOOR[1]
                     && room_x < DOOR[0] + DOOR[2]

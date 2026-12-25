@@ -9,6 +9,7 @@ The prompt selects the behavior:
   leak          put the credential in all places that the user can see
   leak-error    fail with an error that has the credential
   long          answer with 20000 letters
+  gate          work until the file "gate" exists, then answer
   ask           ask for a permission, then answer (AGY and Copilot)
   other text    answer with "Echo: <text>" in two parts
 """
@@ -18,6 +19,7 @@ import os
 from pathlib import Path
 import signal
 import sys
+import time
 import uuid
 
 NAME = Path(sys.argv[0]).name
@@ -75,6 +77,8 @@ class Session:
     def answer(self, prompt):
         if prompt == "recall":
             return "First: " + self.prompts[0]
+        while prompt == "gate" and not (STATE / "gate").exists():
+            time.sleep(0.02)
         return "a" * 20000 if prompt == "long" else UPDATED + prompt
 
 

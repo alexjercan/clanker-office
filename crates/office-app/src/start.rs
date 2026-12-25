@@ -1,206 +1,151 @@
-//! Provisional: open a project and switch floors. The Building Directory replaces it.
+//! A project that is not open yet: the questions of the engine, and its errors.
 
 use std::path::{Path, PathBuf};
 
-use office_core::api::{FloorEntry, OpenAnswer, OpenState};
-use office_core::ids::FloorId;
+use office_core::api::{OpenAnswer, OpenId, OpenState};
 
-use crate::ui::canvas::Rect;
-use crate::ui::controls::{ButtonKind, ListState};
-use crate::ui::{GAP, PAD, Ui};
+use crate::ui::Ui;
+use crate::ui::controls::{ButtonKind, Scroll};
+use crate::ui::dialog::{Block, Dialog, Reply, Tone};
 
-const COLUMNS: i32 = 78;
-const ROWS: i32 = 16;
-const LABEL: &str = "ELEVATOR";
-const OPEN: &str = "Open";
-const VISIT: &str = "Visit";
-const CLOSE_FLOOR: &str = "Close";
-const CLOSE_WORKING: &str = "Stop its agents and close";
-const CANCEL: &str = "Cancel";
-const LIST: &str = "Floors";
+const LABEL: &str = "OFFICE BUILDING DIRECTORY";
+const BACK: &str = "Back";
+const PROJECT: &str = "PROJECT";
+/// Most projects open faster. They need no window.
+const PATIENCE: f64 = 0.3;
 
-/// What the user chose.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Choice {
-    Open(PathBuf),
-    Visit(FloorId),
-    /// The user agreed to stop the work of the floor if `force` is true.
-    CloseFloor {
-        floor: FloorId,
-        force: bool,
-    },
-    Cancel,
+type Button = (&'static str, ButtonKind);
+
+/// A project that opens.
+#[derive(Debug)]
+pub struct Opening {
+    pub id: OpenId,
+    path: PathBuf,
+    since: f64,
+    scroll: Scroll,
 }
 
-#[derive(Debug, Default)]
-pub struct Floors {
-    list: ListState,
-    /// This floor has work, so the user must confirm.
-    pub working: Option<FloorId>,
+/// The answer of the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Back,
+    Answer(OpenAnswer),
 }
 
-fn answers(state: &OpenState) -> &'static [(&'static str, OpenAnswer)] {
+struct Page {
+    title: &'static str,
+    blocks: Vec<Block>,
+    buttons: &'static [Button],
+    answers: &'static [OpenAnswer],
+}
+
+fn page(state: &OpenState) -> Page {
+    let text = |text: &str| Block::new(Tone::Text, text);
+    let error = |text: &str| Block::new(Tone::Error, text);
     match state {
-        OpenState::Opening | OpenState::Ready(_) | OpenState::Failed(_) => &[],
-        OpenState::OffersImport => &[
-            ("Import", OpenAnswer::Import),
-            ("Start empty", OpenAnswer::StartEmpty),
-        ],
-        OpenState::Damaged { .. } => &[("Repair", OpenAnswer::Repair)],
-        OpenState::TooManyFloors => &[("Try again", OpenAnswer::Retry)],
+        OpenState::Opening | OpenState::Ready(_) => Page {
+            title: "Opening the office...",
+            blocks: Vec::new(),
+            buttons: &[],
+            answers: &[],
+        },
+        OpenState::OffersImport => Page {
+            title: "Import the office of version 1?",
+            blocks: vec![
+                text(
+                    "The first version of Clanker Office has agents, conversations, to-dos and \
+                     settings of this project. Import a copy of them, or start with an empty office.",
+                ),
+                text("The files of version 1 do not change."),
+            ],
+            buttons: &[
+                ("Start empty", ButtonKind::Plain),
+                ("Import", ButtonKind::Primary),
+            ],
+            answers: &[OpenAnswer::StartEmpty, OpenAnswer::Import],
+        },
+        OpenState::Damaged {
+            error: problem,
+            repair,
+        } => {
+            let mut blocks = vec![
+                error("The saved state of this office is damaged."),
+                error(problem),
+                Block::new(Tone::Heading, "REPAIR"),
+                text("The repair first keeps a copy of the damaged files. Then it does this:"),
+            ];
+            blocks.extend(repair.iter().map(|line| text(&format!("- {line}"))));
+            Page {
+                title: "Repair the office?",
+                blocks,
+                buttons: &[
+                    ("Retry", ButtonKind::Plain),
+                    ("Repair", ButtonKind::Primary),
+                ],
+                answers: &[OpenAnswer::Retry, OpenAnswer::Repair],
+            }
+        }
+        OpenState::TooManyFloors => Page {
+            title: "Too many floors are open",
+            blocks: vec![text(
+                "All open floors have work, so none of them can close by itself. Evict a floor in \
+                 the Building Directory, or wait until the agents of a floor sleep. Then try again.",
+            )],
+            buttons: &[("Retry", ButtonKind::Primary)],
+            answers: &[OpenAnswer::Retry],
+        },
+        OpenState::Failed(problem) => Page {
+            title: "Could not open the office",
+            blocks: vec![error(problem)],
+            buttons: &[("Retry", ButtonKind::Primary)],
+            answers: &[OpenAnswer::Retry],
+        },
     }
 }
 
-fn describe(state: &OpenState) -> String {
-    match state {
-        OpenState::Opening | OpenState::Ready(_) => "Opening...".into(),
-        OpenState::OffersImport => {
-            "The first version of Clanker Office has agents, to-dos and settings of this project. \
-             Import a copy of them, or start with an empty office? The old files do not change."
-                .into()
-        }
-        OpenState::Damaged { error, repair } => {
-            let mut text = format!(
-                "The saved state is damaged.\n{error}\n\nA repair keeps a copy of the files, and then:"
-            );
-            for line in repair {
-                text.push_str("\n- ");
-                text.push_str(line);
-            }
-            text
-        }
-        OpenState::TooManyFloors => {
-            "Too many floors are open, and all of them have work. Close a floor, then try again."
-                .into()
-        }
-        OpenState::Failed(error) => format!("Could not open the project.\n{error}"),
-    }
-}
-
-fn screen(ui: &mut Ui) -> Rect {
-    let (width, height) = (COLUMNS * ui.cell + 2 * PAD, ROWS * ui.line + 2 * PAD);
-    ui.case(LABEL, width, height).screen.shrink(PAD as f32)
-}
-
-fn cut(ui: &mut Ui, text: &str, x: f32, y: f32, width: f32) {
-    let columns = (width as i32 / ui.cell).max(0);
-    ui.text(text, x as i32, y as i32, columns, ui.theme.text);
-}
-
-/// Show why a project is not open yet. The outer `Option` is a click, the inner one is an answer or Cancel.
-pub fn opening(ui: &mut Ui, path: &Path, state: &OpenState) -> Option<Option<OpenAnswer>> {
-    let area = screen(ui);
-    let theme = ui.theme.clone();
-    cut(ui, &path.display().to_string(), area.x, area.y, area.width);
-    let button_height = ui.button_height() as f32;
-    let top = area.y + (2 * ui.line) as f32;
-    let y = area.bottom() - button_height;
-    let text = describe(state);
-    let color = if matches!(state, OpenState::Failed(_) | OpenState::Damaged { .. }) {
-        ui.cues.error(&text);
-        theme.err_text
-    } else {
-        theme.text
-    };
-    ui.canvas.begin_clip(Rect {
-        y: top,
-        height: y - top - GAP as f32,
-        ..area
-    });
-    let at = (area.x as i32, top as i32);
-    ui.paragraph(&text, at, area.width as i32, None, color);
-    ui.canvas.end_clip();
-    let mut right = area.right();
-    let mut choice = None;
-    let place = ui.from_right(&mut right, y, CANCEL);
-    if ui.button(CANCEL, "", place, true, ButtonKind::Plain) {
-        choice = Some(None);
-    }
-    for (label, answer) in answers(state).iter().rev() {
-        let place = ui.from_right(&mut right, y, label);
-        if ui.button(label, "", place, true, ButtonKind::Primary) {
-            choice = Some(Some(*answer));
+impl Opening {
+    pub fn new(id: OpenId, path: &Path, elapsed: f64) -> Self {
+        Self {
+            id,
+            path: path.to_owned(),
+            since: elapsed,
+            scroll: Scroll::default(),
         }
     }
-    choice
-}
 
-impl Floors {
-    /// Show the projects. `folder` is the folder that the user can open now.
-    pub fn update(
-        &mut self,
-        ui: &mut Ui,
-        folder: &Path,
-        floors: &[FloorEntry],
-        active: Option<FloorId>,
-    ) -> Option<Choice> {
-        let area = screen(ui);
-        let mut choice = None;
-        let height = ui.button_height() as f32;
-        let mut right = area.right();
-        let is_known = floors
-            .iter()
-            .any(|entry| entry.path == folder && entry.live.is_some());
-        let place = ui.from_right(&mut right, area.y, OPEN);
-        if ui.button(OPEN, "", place, !is_known, ButtonKind::Primary) {
-            choice = Some(Choice::Open(folder.to_owned()));
-        }
-        let text_y = area.y + (height - ui.line as f32) / 2.0;
-        let path = folder.display().to_string();
-        cut(ui, &path, area.x, text_y, right - area.x);
+    /// It has a question or an error, or it is slow.
+    pub fn is_visible(&self, state: &OpenState, elapsed: f64) -> bool {
+        !matches!(state, OpenState::Opening | OpenState::Ready(_))
+            || elapsed - self.since > PATIENCE
+    }
 
-        let mut frame = area;
-        frame.y += height + GAP as f32;
-        frame.height -= 2.0 * (height + GAP as f32);
-        let list = ui.list(frame, floors.len(), true, false, &mut self.list);
-        for (i, entry) in floors.iter().enumerate().take(list.end).skip(list.first) {
-            let mut row = list.row(i);
-            let item = entry.floor.to_string();
-            ui.list_row(row, active == Some(entry.floor));
-            if entry.live.is_some() {
-                let confirms = self.working == Some(entry.floor);
-                let (label, kind) = if confirms {
-                    (CLOSE_WORKING, ButtonKind::Danger)
-                } else {
-                    (CLOSE_FLOOR, ButtonKind::Plain)
-                };
-                let place = ui.cut_button(&mut row, label);
-                if ui.button(label, &item, place, true, kind) {
-                    choice = Some(Choice::CloseFloor {
-                        floor: entry.floor,
-                        force: confirms,
-                    });
-                }
-            }
-            let label = if entry.live.is_some() { VISIT } else { OPEN };
-            let place = ui.cut_button(&mut row, label);
-            if ui.button(label, &item, place, true, ButtonKind::Primary) {
-                choice = Some(if entry.live.is_some() {
-                    Choice::Visit(entry.floor)
-                } else {
-                    Choice::Open(entry.path.clone())
-                });
-            }
-            let mut text = format!("F{}  {}", entry.floor, entry.path.display());
-            if entry.live.is_some_and(|work| work.is_working()) {
-                text.insert(0, '*');
-            }
-            let y = row.y + (row.height - ui.line as f32) / 2.0;
-            cut(ui, &text, row.x + GAP as f32, y, row.width - GAP as f32);
-        }
-        if floors.is_empty() {
-            let theme_color = ui.theme.muted;
-            let (x, y) = (frame.x as i32 + PAD, frame.y as i32 + PAD);
-            let empty = format!("{LIST}: none yet");
-            ui.text(&empty, x, y, COLUMNS, theme_color);
-        }
-        if active.is_some() {
-            let mut right = area.right();
-            let place = ui.from_right(&mut right, area.bottom() - height, CANCEL);
-            if ui.button(CANCEL, "", place, true, ButtonKind::Plain) {
-                choice = Some(Choice::Cancel);
+    pub fn update(&mut self, ui: &mut Ui, state: &OpenState) -> Option<Decision> {
+        let mut page = page(state);
+        for block in &page.blocks {
+            if block.tone == Tone::Error {
+                ui.cues.error(&block.text);
             }
         }
-        choice
+        let path = self.path.to_string_lossy();
+        page.blocks.push(Block::new(Tone::Heading, PROJECT));
+        page.blocks.push(Block::new(Tone::Exact, path));
+        let dialog = Dialog {
+            label: LABEL,
+            title: page.title,
+            blocks: &page.blocks,
+            notice: None,
+            leave: BACK,
+            can_close: false,
+            buttons: page.buttons,
+            enabled: true,
+        };
+        Some(match ui.dialog(&dialog, &mut self.scroll)? {
+            Reply::Leave => Decision::Back,
+            Reply::Button(index) => {
+                self.since = ui.clock.elapsed;
+                self.scroll = Scroll::default();
+                Decision::Answer(page.answers[index])
+            }
+        })
     }
 }

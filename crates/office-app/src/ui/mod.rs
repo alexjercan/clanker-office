@@ -1,18 +1,27 @@
 //! The text, the boxes and the controls that all windows share. They write draw commands and read the
 //! input of the frame.
 
+pub mod approval;
 pub mod bubble;
 pub mod canvas;
+pub mod cards;
 pub mod chat;
 pub mod clock;
+pub mod computer;
 pub mod controls;
+pub mod dialog;
+pub mod directory;
 pub mod editor;
+pub mod form;
 pub mod history;
 pub mod markdown;
+pub mod notice;
 pub mod paper;
 pub mod scroll;
 pub mod toast;
 pub mod tooltip;
+
+use std::path::PathBuf;
 
 use office_core::theme::ThemeColors;
 use office_sim::cues::WindowCues;
@@ -114,12 +123,16 @@ pub struct Ui {
     pub fade_step: f32,
     /// The controls take the input of this frame.
     pub accept: bool,
+    /// The visible part of the controls that follow.
+    clip: Option<Rect>,
     /// The visible controls that accept a click, for tests.
     pub controls: Vec<Control>,
     /// The text of the clipboard, if `Input::wants_paste` is true.
     pub clipboard: Option<String>,
     /// The text that the frame copied to the clipboard.
     pub copied: Option<String>,
+    /// The file that the desktop must open in its default application.
+    pub opened: Option<PathBuf>,
 }
 
 impl Ui {
@@ -128,7 +141,9 @@ impl Ui {
         self.canvas.clear();
         self.controls.clear();
         self.copied = None;
+        self.opened = None;
         self.accept = true;
+        self.clip = None;
         self.width = screen.width;
         self.height = screen.height;
         self.size = text_size(screen.scale);
@@ -206,7 +221,6 @@ impl Ui {
     /// Dim the room and draw a CRT computer in the center. The screen has the given size, or less in a
     /// small window. The label is on the case below the screen.
     pub fn case(&mut self, label: &str, width: i32, height: i32) -> Case {
-        let theme = self.theme.clone();
         let (b, line) = (self.border, self.line);
         let rim = CASE_RIM * b;
         let chin = line + 2 * b;
@@ -218,15 +232,31 @@ impl Ui {
             width + 2 * rim,
             height + 2 * rim + chin,
         );
+        self.fill(
+            Rect::at(0, 0, self.width, self.height),
+            BLACK.fade(CASE_DIM),
+        );
+        self.case_at(label, outer)
+    }
+
+    /// The width and the height that a case adds to its screen.
+    pub fn case_frame(&self) -> (i32, i32) {
+        let rim = 2 * CASE_RIM * self.border;
+        (rim, rim + self.line + 2 * self.border)
+    }
+
+    /// A CRT computer that covers an area.
+    pub fn case_at(&mut self, label: &str, outer: Rect) -> Case {
+        let theme = self.theme.clone();
+        let (b, line) = (self.border, self.line);
+        let rim = CASE_RIM * b;
+        let chin = line + 2 * b;
+        let width = outer.width as i32 - 2 * rim;
         let screen = Rect::new(
             outer.x + rim as f32,
             outer.y + rim as f32,
             width as f32,
-            height as f32,
-        );
-        self.fill(
-            Rect::at(0, 0, self.width, self.height),
-            BLACK.fade(CASE_DIM),
+            outer.height - (2 * rim + chin) as f32,
         );
         self.panel(outer, theme.casing_shadow);
         self.bevel(

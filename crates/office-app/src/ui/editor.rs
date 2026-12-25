@@ -406,7 +406,7 @@ impl Editor {
         let place = ((rect.x, y as i32), rect.width as i32);
         let mouse = ui.input.mouse();
         let enabled = mode.enabled;
-        let hover = enabled && rect.contains(mouse);
+        let hover = enabled && rect.contains(mouse) && ui.is_visible(mouse);
         let pressed = ui.input.clicked();
         let scrolls = enabled && layout.last_top() > 0;
         // The bar is thin, so the last cell of each row takes the press.
@@ -547,7 +547,8 @@ impl Editor {
             .mix(colors.selection_strong, self.highlight);
         let color = if enabled { colors.text } else { colors.muted };
         let caret_row = self.row(layout);
-        let blink = (ui.clock.elapsed - self.blink_start).rem_euclid(CARET_PERIOD);
+        let blink = ui.clock.elapsed + ui.clock.phases.caret - self.blink_start;
+        let blink = blink.rem_euclid(CARET_PERIOD);
         let show_caret = enabled && self.focused && blink < CARET_PERIOD / 2.0;
         let first = self.top.min(layout.last_top());
         let visible = layout.rows.iter().enumerate().skip(first);

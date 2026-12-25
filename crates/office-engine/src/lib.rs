@@ -12,7 +12,7 @@ mod side;
 mod state;
 mod store;
 mod text;
-mod tool_names;
+pub mod tool_names;
 mod turn;
 mod work;
 

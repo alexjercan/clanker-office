@@ -1,7 +1,9 @@
 //! What the user interface needs from the engine. A fixture can implement these traits for screenshots.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 
 use crate::account::AccountView;
 use crate::agent::{AgentSummary, Avatar, Desk};
@@ -264,6 +266,16 @@ impl FloorWork {
     }
 }
 
+/// What the folder browser shows of a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FolderContents {
+    /// There is no such folder.
+    Missing,
+    /// The names of the visible subfolders, in order.
+    Folders(Vec<OsString>),
+    Failed(String),
+}
+
 /// A known project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FloorEntry {
@@ -285,6 +297,8 @@ pub enum CloseResult {
 
 /// All floors of the app. No function waits for a disk or a process.
 pub trait OfficeApi: Send + Sync {
+    /// The settings of the newest project at the start of the app. The first screen uses them.
+    fn start_settings(&self) -> FloorSettings;
     /// The projects of the elevator, newest first.
     fn floors(&self) -> Vec<FloorEntry>;
     fn floor(&self, floor: FloorId) -> Option<Arc<dyn FloorApi>>;
@@ -296,6 +310,9 @@ pub trait OfficeApi: Send + Sync {
     fn close(&self, floor: FloorId, force: bool) -> CloseResult;
     /// Remove a project from the list. Its saved state stays. A live floor also stays.
     fn forget(&self, floor: FloorId);
+
+    /// Read a folder without a wait. The answer arrives later.
+    fn list_folder(&self, folder: &Path) -> Receiver<FolderContents>;
 
     /// Errors and warnings that are not of one floor.
     fn drain_notices(&self) -> Vec<String>;
@@ -345,6 +362,9 @@ pub trait SettingsApi: Send + Sync {
     /// Start the account probes again.
     fn refresh_accounts(&self);
 
+    /// Why this harness cannot start, such as a missing CLI.
+    fn harness_problem(&self, harness: Harness) -> Option<String>;
+
     fn models(&self) -> Arc<ModelCatalog>;
     /// Why the model catalog is not usable.
     fn models_warning(&self) -> Option<String>;
@@ -356,7 +376,7 @@ pub trait SettingsApi: Send + Sync {
     fn prompts(&self) -> Arc<Vec<Prompt>>;
     /// The first problem with the files of skills and prompts.
     fn content_problem(&self) -> Option<String>;
-    /// Read the files of skills and prompts again.
+    /// Read the files of skills and prompts again, and look for the CLIs of the harnesses.
     fn refresh_content(&self);
 
     fn voice(&self) -> VoiceView;
