@@ -58,6 +58,7 @@ cues! {
     ServerBeep "server_beep" 150,
     TicketPrint "ticket_print" 150,
     MailDrop "mail_drop" 150,
+    WorkStamp "work_stamp" 150,
     WaterGlug "water_glug" 150,
     CoffeeGather "coffee_gather" 150,
     ClockTick "clock_tick" 150,

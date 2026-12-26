@@ -127,6 +127,12 @@ SOUNDS = {
         noise(0.03, at=0.3, low=900, gain=0.9), tone("sine", (240, 180), 0.12, at=0.3, decay=5, gain=0.7),
         tone("triangle", (620, 930), 0.07, at=0.66, decay=1.5, gain=0.35),
         tone("sine", 1568, 0.25, at=0.72, decay=6, fm=(3, 0.4), gain=0.45)]),
+    # A rubber stamp hits the paper on a desk, then its handle clicks back.
+    "work_stamp": (0.15, [
+        noise(0.012, attack=0.001, low=3200, gain=0.8),
+        tone("sine", (190, 70), 0.14, attack=0.001, decay=6),
+        noise(0.05, attack=0.001, decay=6, low=800, gain=0.9),
+        noise(0.02, at=0.15, band=1900, resonance=2, gain=1.2)]),
     "server_beep": (0.075, [
         tone("sine", 1865, 0.05, decay=0.5), tone("sine", 1865, 0.05, at=0.09, decay=0.5),
         tone("sine", 2489, 0.09, at=0.18, decay=2)]),

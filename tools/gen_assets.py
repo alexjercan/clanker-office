@@ -792,6 +792,19 @@ def letter(width, height):
     return c
 
 
+def folder():
+    """The closed folder with work for review that an employee carries."""
+    c = Canvas(16, 12)
+    c.rect(2, 1, 5, 2, YELLOW_DARK)
+    c.rect(1, 2, 14, 9, YELLOW_DARK)
+    c.rect(3, 2, 11, 2, WHITE)  # The paper looks out behind the front.
+    c.rect(1, 4, 14, 6, YELLOW)
+    c.rect(1, 4, 14, 1, YELLOW_LIGHT)
+    c.rect(5, 6, 6, 2, PAPER)
+    c.outline()
+    return c
+
+
 def letter_pile(count):
     """The letters behind the window of the mailbox."""
     c = Canvas(32, 11)
@@ -1235,6 +1248,7 @@ def assets():
         "mailbox.png": sheet([mailbox(False), mailbox(True)]),
         "letter.png": letter(22, 14),
         "letter_small.png": letter(14, 10),
+        "folder_small.png": folder(),
         "letter_pile.png": sheet([letter_pile(count) for count in range(6)]),
         "server_rack.png": sheet([server_rack(frame) for frame in range(4)]),
         "printer.png": sheet([printer(frame) for frame in range(3)]),
