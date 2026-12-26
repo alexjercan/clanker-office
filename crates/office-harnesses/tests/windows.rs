@@ -67,6 +67,7 @@ fn family() {
 #[ignore = "another test starts it as its own process"]
 fn echo() {
     let mut text = String::new();
+    fs::write(test_folder().join("ready"), "").unwrap();
     stdin().read_to_string(&mut text).unwrap();
     // The end of the input is a request to end. The program has time for its last work.
     fs::write(test_folder().join("end"), &text).unwrap();
@@ -138,6 +139,8 @@ async fn a_stop_lets_the_program_do_its_last_work() {
     let folder = tempfile::tempdir().unwrap();
     let launch = helper("echo", folder.path(), "");
     let process = Process::start(&launch, folder.path(), ErrorOutput::Discard).unwrap();
+    // The time of the stop is for the last work, not for the start of the program.
+    wait_file(&folder.path().join("ready"));
     process.stop().await;
     assert!(folder.path().join("end").exists());
 }

@@ -2,7 +2,7 @@
 //! No function does I/O or waits while it holds the lock.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -13,17 +13,20 @@ use office_core::api::{
 };
 use office_core::content::{Content, Skill, SkillId};
 use office_core::event::{Activity, EventBatch};
-use office_core::floor::{FILE_RETENTION_SECONDS, PresentedFile, job_log_file};
+use office_core::floor::job_log_file;
 use office_core::harness::Harness;
 use office_core::host::{AgentEdit, AgentEntry, FloorHost, PresentKind, TicketResult};
-use office_core::ids::{AgentId, FloorId, JobId, MessageId, QuestionId, TicketId, TodoId};
+use office_core::ids::{AgentId, FileId, FloorId, JobId, MessageId, QuestionId, TicketId, TodoId};
 use office_core::job::{JobOutput, JobView};
 use office_core::machine::MachinesView;
+use office_core::printer::{FileData, FileOwner, FileView, NewFile, PrinterView};
 use office_core::question::QuestionItem;
 use office_core::resources::Resources;
 use office_core::settings::FloorSettings;
 use office_core::state::{Folders, StateFolder, StateLock, resolve};
-use office_core::ticket::{TicketError, TicketForm, TicketList, TicketSource};
+use office_core::ticket::{
+    AttachmentData, NewAttachment, TicketError, TicketForm, TicketList, TicketSource,
+};
 use office_core::time;
 use office_core::todo::{TodoChange, TodoTree};
 use office_core::transcript::TranscriptView;
@@ -39,12 +42,12 @@ use tokio::runtime::Handle;
 use tokio::sync::{Notify, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
+use crate::files::{self, Copied, Origin};
 use crate::jobs;
 use crate::saver::Saver;
 use crate::state::{Effect, ProbeKey, SideRequest, StartRequest, State};
 use crate::store::Opened;
 use crate::text;
-use crate::ticket_files;
 
 const TICK: Duration = Duration::from_millis(250);
 /// Many events of a fast harness make one step.
@@ -54,12 +57,10 @@ const SAVE_RETRY: Duration = Duration::from_secs(1);
 const SAVE_WAIT: Duration = Duration::from_secs(30);
 /// The last save tries again some times before the floor gives up.
 const LAST_SAVES: usize = 3;
-const FILE_CHECK: Duration = Duration::from_secs(1);
+
 /// The end of all processes and tasks at the close.
 const CLOSE_TIME: Duration = Duration::from_secs(10);
 const PATH_LIMIT: usize = 16;
-const TEMPORARY_FOLDER: &str = "/tmp";
-const TEMPORARY_VARIABLE: &str = "TMPDIR";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -88,6 +89,8 @@ pub(crate) struct Shared {
     pub id: FloorId,
     pub project: PathBuf,
     pub folder: StateFolder,
+    /// The copies of the printer.
+    copies: StateFolder,
     pub environment: Environment,
     common: Common,
     content: Content,
@@ -151,6 +154,7 @@ impl Shared {
                 me: me.clone(),
                 id,
                 folder: saver.folder.clone(),
+                copies: saver.copies.clone(),
                 environment: common.environment.clone(),
                 content: Content::new(&common.folders, &common.resources),
                 machines: Arc::new(machines),
@@ -346,13 +350,9 @@ impl Shared {
     async fn tick(self: Arc<Self>) {
         let closed = self.closed();
         tokio::pin!(closed);
-        let mut next_files = Instant::now();
         loop {
             self.change(State::step);
-            if Instant::now() >= next_files {
-                next_files = Instant::now() + FILE_CHECK;
-                self.expire_files().await;
-            }
+
             tokio::time::sleep(TICK_PAUSE).await;
             tokio::select! {
                 () = self.tick.notified() => {}
@@ -376,33 +376,6 @@ impl Shared {
                 changed = tools.changed() => if changed.is_err() { return },
                 () = &mut closed => return,
             }
-        }
-    }
-
-    /// Old files and lost temporary files leave the printer list.
-    async fn expire_files(&self) {
-        let files = self.lock().presented_files();
-        if files.is_empty() {
-            return;
-        }
-        let project = self.project.clone();
-        let mut temporary = vec![PathBuf::from(TEMPORARY_FOLDER)];
-        temporary.extend(self.environment.get(TEMPORARY_VARIABLE).map(PathBuf::from));
-        let changes = tokio::task::spawn_blocking(move || {
-            let now = time::now();
-            files
-                .into_iter()
-                .filter_map(|(agent, file)| {
-                    let at = file_time(&file, now, &project, &temporary);
-                    (at != Some(file.at)).then_some((agent, file, at))
-                })
-                .collect::<Vec<_>>()
-        })
-        .await;
-        if let Ok(changes) = changes
-            && !changes.is_empty()
-        {
-            self.with(|state| state.update_files(changes));
         }
     }
 
@@ -605,7 +578,7 @@ impl Shared {
     }
 }
 
-// The functions for tickets wait for the disk. They must not run in the thread of the user interface.
+// The functions for tickets and files wait for the disk. They must not run in the thread of the user interface.
 impl Shared {
     /// Make a ticket, and wait until it is on the disk.
     /// The same comment of the browser gives the same ticket again.
@@ -629,20 +602,16 @@ impl Shared {
                 return Ok(known);
             }
         };
-        let floor = self.folder.path();
         let mut copies = Vec::new();
-        // An app that crashed can have left files there.
-        let result = ticket_files::remove_all(floor, id)
-            .map_err(|error| error.to_string())
-            .and_then(|()| {
-                ticket_files::copy(floor, id, &form.attach, &mut copies, || self.is_closing())
-            })
+        let result = self
+            .attach(&form, &source.owner(), &mut copies)
             .and_then(|()| {
                 self.change_ticket(|state| {
                     // The same comment can arrive two times at the same moment.
                     let ticket = known(state).unwrap_or(id);
                     if ticket == id {
-                        state.create_ticket(id, form, copies.clone(), source.clone())?;
+                        let files = attached(state, &form, &copies);
+                        state.create_ticket(id, form, files, source.clone())?;
                     }
                     Ok((ticket, state.new_mark()))
                 })
@@ -651,7 +620,7 @@ impl Shared {
                 self.wait_saved(mark, text::TICKETS_NOT_SAVED)?;
                 Ok(ticket)
             });
-        self.drop_unused(id, &copies);
+        self.drop_unused(&copies);
         // Now another ticket can have the number, if this one does not exist.
         self.lock().reserved_tickets.remove(&id);
         result
@@ -661,17 +630,79 @@ impl Shared {
     fn edit_ticket(&self, id: TicketId, form: TicketForm) -> Result<TicketId, String> {
         self.change_ticket(|state| state.tickets.check(Some(id), &form))?;
         let mut copies = Vec::new();
-        let floor = self.folder.path();
-        let result = ticket_files::copy(floor, id, &form.attach, &mut copies, || self.is_closing())
+        let result = self
+            .attach(&form, &FileOwner::User, &mut copies)
             .and_then(|()| {
                 self.change_ticket(|state| {
-                    state.edit_ticket(id, form, copies.clone())?;
+                    let files = attached(state, &form, &copies);
+                    state.edit_ticket(id, form, files)?;
                     Ok(state.new_mark())
                 })
             })
             .and_then(|mark| self.wait_saved(mark, text::TICKETS_NOT_SAVED));
-        self.drop_unused(id, &copies);
+        self.drop_unused(&copies);
         result.map(|()| id)
+    }
+
+    /// Copy the new files of a ticket to the printer.
+    fn attach(
+        &self,
+        form: &TicketForm,
+        owner: &FileOwner,
+        copies: &mut Vec<Copied>,
+    ) -> Result<(), String> {
+        for file in &form.attach {
+            if let AttachmentData::New(data) = &file.data {
+                let copied = self.copy_file(&file.name, data, owner);
+                copies.push(copied.map_err(|error| text::not_attached(&file.name, &error))?);
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy one file to the printer. Nobody sees it before `State::add_files`.
+    fn copy_file(&self, name: &str, data: &FileData, owner: &FileOwner) -> Result<Copied, String> {
+        let id = self.with(State::reserve_file);
+        let origin = Origin {
+            id: id.map_err(|error| error.to_string())?,
+            owner,
+            at: time::now(),
+        };
+        let file = files::copy(&self.copies, name, data, origin, || self.is_closing())
+            .map_err(|error| error.to_string())?;
+        let twin = self.lock().files.twin(&file).map(Arc::clone);
+        let lost = twin.filter(|twin| !self.copies.file(&twin.copy_name()).is_file());
+        Ok(Copied {
+            file,
+            lost: lost.map(|twin| twin.id),
+        })
+    }
+
+    /// Put files into the printer, and wait until the index is on the disk. After an error nothing changed.
+    fn add_files(&self, new: Vec<NewFile>, owner: &FileOwner) -> Result<Vec<FileId>, String> {
+        let mut copies = Vec::new();
+        let result = new
+            .iter()
+            .try_for_each(|file| {
+                let copied = self.copy_file(&file.name, &file.data, owner);
+                copies.push(copied.map_err(|error| text::not_added(&file.name, &error))?);
+                Ok(())
+            })
+            .and_then(|()| {
+                self.with(|state| {
+                    // The last save is over or runs now, so nobody would wait for this change.
+                    if state.closing {
+                        return Err(text::NOT_OPEN.to_owned());
+                    }
+                    Ok((state.add_files(&copies), state.new_mark()))
+                })
+            })
+            .and_then(|(ids, mark)| {
+                self.wait_saved(mark, text::FILES_NOT_SAVED)?;
+                Ok(ids)
+            });
+        self.drop_unused(&copies);
+        result
     }
 
     fn is_closing(&self) -> bool {
@@ -687,39 +718,55 @@ impl Shared {
             if state.closing {
                 return Err(text::NOT_OPEN.to_owned());
             }
-            change(state).map_err(|error| error.to_string())
+            let files = Arc::clone(&state.files);
+            change(state).map_err(|error| {
+                // The files of a refused ticket do not stay.
+                state.files = files;
+                error.to_string()
+            })
         })
     }
 
-    /// Remove the copies that no ticket has.
-    fn drop_unused(&self, id: TicketId, copies: &[String]) {
-        let ticket = self.lock().tickets.get(id).map(Arc::clone);
-        let floor = self.folder.path();
-        let removed = match ticket {
-            None => ticket_files::remove_all(floor, id),
-            Some(ticket) => {
-                let used = |file: &&String| ticket.attachments.iter().any(|a| a.file == **file);
-                let unused: Vec<String> = copies.iter().filter(|f| !used(f)).cloned().collect();
-                ticket_files::remove(floor, id, &unused)
+    /// Remove the copies without an entry.
+    fn drop_unused(&self, copies: &[Copied]) {
+        for Copied { file, .. } in copies {
+            let is_used = self.lock().files.get(file.id).is_some();
+            if !is_used && let Err(error) = self.copies.remove(&file.copy_name()) {
+                self.lock().notice(error.to_string());
             }
-        };
-        if let Err(error) = removed {
-            self.lock().notice(error.to_string());
         }
+    }
+
+    /// Run work that waits for the disk on another thread.
+    fn answer_later<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Self) -> Result<T, String> + Send + 'static,
+    ) -> Receiver<Result<T, String>> {
+        let (sender, receiver) = mpsc::channel();
+        let Some(me) = self.me.upgrade() else {
+            return receiver;
+        };
+        self.spawn(async move {
+            let floor = Arc::clone(&me);
+            let result = tokio::task::spawn_blocking(move || work(&floor)).await;
+            let result = result.unwrap_or_else(|error| Err(error.to_string()));
+            // The window can be closed already. Then the error is a notice.
+            if let Err(mpsc::SendError(Err(error))) = sender.send(result) {
+                me.lock().notice(error);
+            }
+        });
+        receiver
     }
 }
 
-/// The time for the list. `None`: the file leaves the list.
-fn file_time(file: &PresentedFile, now: i64, project: &Path, temporary: &[PathBuf]) -> Option<i64> {
-    // The clock moved back.
-    let at = file.at.min(now);
-    let lost = !file.path.starts_with(project)
-        && temporary.iter().any(|folder| file.path.starts_with(folder))
-        && file
-            .path
-            .symlink_metadata()
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-    (now - at < FILE_RETENTION_SECONDS && !lost).then_some(at)
+/// Put the new files of a ticket into the index. The result has the file of each new attachment.
+fn attached(state: &mut State, form: &TicketForm, copies: &[Copied]) -> Vec<FileId> {
+    let mut new = state.add_files(copies).into_iter();
+    let file = |file: &NewAttachment| match file.data {
+        AttachmentData::Printer(id) => Some(id),
+        AttachmentData::New(_) => new.next(),
+    };
+    form.attach.iter().filter_map(file).collect()
 }
 
 impl FloorApi for Shared {
@@ -784,9 +831,10 @@ impl FloorApi for Shared {
             Command::RemoveJob { agent, job } => self
                 .with(|state| state.remove_job(agent, job))
                 .map(|()| Outcome::Done),
-            Command::DetachFile { agent, path } => {
-                self.with(|state| state.detach_file(agent, &path))
-            }
+            Command::File(change) => self
+                .with(|state| state.change_files(change))
+                .map(|()| Outcome::Done)
+                .map_err(|error| error.to_string()),
             Command::Machine { machine, change } => self
                 .change_machine(&machine, change)
                 .map(|()| Outcome::Done),
@@ -809,24 +857,14 @@ impl FloorApi for Shared {
         ticket: Option<TicketId>,
         form: TicketForm,
     ) -> Receiver<Result<TicketId, String>> {
-        let (sender, receiver) = mpsc::channel();
-        let Some(me) = self.me.upgrade() else {
-            return receiver;
-        };
-        self.spawn(async move {
-            let floor = Arc::clone(&me);
-            let work = move || match ticket {
-                None => floor.create_ticket(form, TicketSource::User),
-                Some(ticket) => floor.edit_ticket(ticket, form),
-            };
-            let result = tokio::task::spawn_blocking(work).await;
-            let result = result.unwrap_or_else(|error| Err(error.to_string()));
-            // The window can be closed already. Then the error is a notice.
-            if let Err(mpsc::SendError(Err(error))) = sender.send(result) {
-                me.lock().notice(error);
-            }
-        });
-        receiver
+        self.answer_later(move |floor| match ticket {
+            None => floor.create_ticket(form, TicketSource::User),
+            Some(ticket) => floor.edit_ticket(ticket, form),
+        })
+    }
+
+    fn add_files(&self, files: Vec<NewFile>) -> Receiver<Result<Vec<FileId>, String>> {
+        self.answer_later(move |floor| Shared::add_files(floor, files, &FileOwner::User))
     }
 
     fn drain_events(&self) -> EventBatch {
@@ -951,24 +989,24 @@ impl FloorHost for Shared {
         agent: AgentId,
         kind: PresentKind,
         paths: Vec<PathBuf>,
-    ) -> Result<(), String> {
-        self.lock().agent(agent).ok_or(text::UNKNOWN_AGENT)?;
+    ) -> Result<Vec<FileView>, String> {
+        let name = self.lock().name_of(agent).ok_or(text::UNKNOWN_AGENT)?;
         let one = kind == PresentKind::Preview && paths.len() != 1;
         if paths.is_empty() || paths.len() > PATH_LIMIT || one {
             return Err(text::FILE_COUNT.to_owned());
         }
-        let mut files = Vec::new();
-        for path in paths {
-            let path = resolve(&self.project.join(path)).map_err(|_| text::FILE_PATH)?;
-            // The kind comes first, because the open of a pipe can wait for ever.
-            let readable = path.metadata().is_ok_and(|data| data.is_file())
-                && std::fs::File::open(&path).is_ok();
-            if !readable {
-                return Err(text::FILE_KIND.to_owned());
-            }
-            files.push(path);
-        }
-        self.with(|state| state.present_files(agent, kind, files))
+        let resolved = paths.iter().map(|path| resolve(&self.project.join(path)));
+        let paths: Vec<PathBuf> = resolved
+            .collect::<Result<_, _>>()
+            .map_err(|_| text::FILE_PATH)?;
+        let files = paths.iter().cloned().map(NewFile::from_path).collect();
+        let ids = self.add_files(files, &FileOwner::Agent { id: agent, name })?;
+        self.with(|state| {
+            state.show_files(agent, kind, &paths, ids.clone())?;
+            let printer = state.view_printer();
+            let view = |id: &FileId| printer.get(*id).cloned();
+            Ok(ids.iter().filter_map(view).collect())
+        })
     }
 
     fn ask_user(&self, agent: AgentId, items: Vec<QuestionItem>) -> Result<QuestionId, String> {
@@ -999,8 +1037,8 @@ impl FloorHost for Shared {
         Arc::clone(&self.lock().tickets)
     }
 
-    fn ticket_folder(&self) -> PathBuf {
-        self.lock().ticket_folder.clone()
+    fn printer(&self) -> Arc<PrinterView> {
+        self.lock().view_printer()
     }
 
     fn finish_ticket(
@@ -1054,27 +1092,5 @@ impl FloorHost for Shared {
 
     fn activity(&self, agent: AgentId, activity: Activity) {
         self.lock().emit(agent, activity);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_presented_file_leaves_after_a_day_or_when_a_temporary_file_is_gone() {
-        let project = Path::new("/project");
-        let temporary = [PathBuf::from("/tmp")];
-        let time = |path: &str, at, now| {
-            let file = PresentedFile {
-                path: path.into(),
-                at,
-            };
-            file_time(&file, now, project, &temporary)
-        };
-        assert_eq!(time("/project/gone", 10, 20), Some(10));
-        assert_eq!(time("/tmp/office-no-such-file", 10, 20), None);
-        assert_eq!(time("/project/gone", 0, FILE_RETENTION_SECONDS), None);
-        assert_eq!(time("/project/gone", 50, 20), Some(20));
     }
 }

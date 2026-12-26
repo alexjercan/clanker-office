@@ -230,7 +230,7 @@ impl Entry {
                 state = *end;
                 Kind::Side
             }
-            RecordBody::Attach { paths } | RecordBody::Preview { paths } => {
+            RecordBody::Attach { paths, .. } | RecordBody::Preview { paths, .. } => {
                 row = Tool::of_files(paths);
                 Kind::Files
             }
@@ -301,10 +301,14 @@ impl Entry {
                     ..Body::default()
                 }
             }
-            RecordBody::Attach { paths } | RecordBody::Preview { paths } => Body {
+            RecordBody::Attach { paths, files } | RecordBody::Preview { paths, files } => Body {
                 title: printer_title(paths.len()),
                 fact: self.tool.name.clone(),
-                items: paths.iter().map(|path| tool::file_item(path)).collect(),
+                items: paths
+                    .iter()
+                    .enumerate()
+                    .map(|(i, path)| tool::file_item(path, files.get(i).copied()))
+                    .collect(),
                 ..Body::default()
             },
             _ => Body::default(),

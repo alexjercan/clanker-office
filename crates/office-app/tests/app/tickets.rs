@@ -12,6 +12,7 @@ use office_core::agent::TurnState;
 use office_core::api::{Command, FloorApi, TicketChange};
 use office_core::ids::{TicketId, TodoId};
 use office_core::machine::{Bay, MachinesView};
+use office_core::printer::FileData;
 use office_core::ticket::{
     AttachmentData, BrowserPage, NewAttachment, TicketForm, TicketHandler, TicketSource,
     TicketStatus,
@@ -441,7 +442,7 @@ fn an_at_sign_offers_the_files() {
     // One more file from the disk.
     desktop.write("@");
     desktop.press(MENTION, another);
-    let path = folder.path().to_string_lossy().into_owned();
+    let path = folder.path().join("").to_string_lossy().into_owned();
     desktop.fill("Path", &path);
     desktop.until("list of files", |desktop| {
         desktop.items("File to attach").contains(&"trace.txt")
@@ -530,11 +531,93 @@ fn chips_drops_and_images_go_to_the_caret() {
 }
 
 #[test]
+fn the_text_of_the_path_selects_entries() {
+    let (folder, _) = files();
+    fs::write(folder.path().join(".hidden"), "").unwrap();
+    fs::create_dir(folder.path().join("more")).unwrap();
+    fs::write(folder.path().join("more/inside.txt"), "").unwrap();
+    let floor = office();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_tickets();
+    desktop.press("New ticket", "");
+    desktop.press("Attach...", "");
+    let path = |name: &str| folder.path().join(name).to_string_lossy().into_owned();
+    desktop.fill("Path", &path(""));
+    desktop.settle();
+    let all = ["notes.md", "shot.png", "trace.txt"];
+    assert_eq!(desktop.items("File to attach"), all);
+    // The letters do not read the folder again.
+    fs::write(path("other-notes.md"), "").unwrap();
+    desktop.write("no");
+    assert!(!desktop.app.is_loading());
+    assert_eq!(desktop.items("File to attach"), ["notes.md"]);
+    assert!(desktop.items("Folder").is_empty());
+    desktop.write("x");
+    desktop.sees(&["There is no such file or folder."]);
+    for _ in 0..3 {
+        desktop.key(Key::KEY_BACKSPACE);
+    }
+    assert!(!desktop.app.is_loading());
+    assert_eq!(desktop.items("File to attach"), all);
+    desktop.write(".h");
+    assert_eq!(desktop.items("File to attach"), [".hidden"]);
+
+    // Enter takes the entry with this name.
+    desktop.fill("Path", &path("MORE"));
+    desktop.settle();
+    desktop.key(Key::KEY_ENTER);
+    desktop.settle();
+    assert_eq!(desktop.items("File to attach"), ["inside.txt"]);
+    desktop.press("Up", "");
+    desktop.settle();
+    assert_eq!(desktop.items("Folder"), ["more"]);
+    desktop.fill("Path", &path("none/x"));
+    desktop.settle();
+    desktop.sees(&["There is no such file or folder."]);
+}
+
+#[test]
+fn a_file_of_the_printer_gets_no_second_copy() {
+    let (_folder, [shot, notes, _]) = files();
+    let floor = office();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_tickets();
+    desktop.press("New ticket", "");
+    desktop.press("Attach...", "");
+    desktop.press("Printer", "");
+    desktop.sees(&["The printer is empty."]);
+    floor.present(1, &shot, desktop.now - 20);
+    floor.present(1, &notes, desktop.now - 10);
+    desktop.frame();
+    assert_eq!(desktop.items("File"), ["notes.md", "shot.png"]);
+    assert!(desktop.control("Path", "").is_none());
+    // The same button goes back to the folder.
+    desktop.press("Printer", "");
+    assert!(desktop.control("Path", "").is_some());
+    desktop.press("Printer", "");
+    desktop.key(Key::KEY_DOWN);
+    desktop.key(Key::KEY_DOWN);
+    desktop.key(Key::KEY_ENTER);
+    assert_eq!(desktop.items(CHIP), ["shot.png"]);
+    // It is an attachment only once.
+    desktop.press("Attach...", "");
+    desktop.press("Printer", "");
+    desktop.press("File", "shot.png");
+    assert_eq!(desktop.items(CHIP), ["shot.png"]);
+
+    desktop.press("Title", "");
+    desktop.write("With a file");
+    let ticket = desktop.submit(&floor);
+    assert_eq!(ticket.attachments.len(), 1);
+    assert_eq!(ticket.attachments[0].file.get(), 1);
+    assert_eq!(floor.view().printer.newest().len(), 2);
+}
+
+#[test]
 fn a_ticket_shows_its_files() {
     let (_folder, [shot, notes, _]) = files();
-    let state = tempfile::tempdir().unwrap();
     let floor = office();
-    floor.set_ticket_folder(state.path());
+
     let body = "Look ![shot.png](attachment:shot.png) and [the notes](attachment:notes.md) ![gone.png](attachment:gone.png)\n\n> A quote\n\n```\nlet x = 1;\n```";
     let mut content = form("Files", body);
     content.attach = vec![
@@ -555,14 +638,24 @@ fn a_ticket_shows_its_files() {
     ]);
     assert!(!desktop.shows("```") && !desktop.shows("> A quote"));
 
-    // A click opens our own copy.
-    let folder = state.path().join("1");
-    desktop.press("Open file", "notes.md");
-    assert_eq!(desktop.opened, Some(folder.join("notes.md")));
-    desktop.press("Image", "shot.png");
-    assert_eq!(desktop.opened, Some(folder.join("shot.png")));
-    desktop.press(CHIP, "notes.md");
-    assert_eq!(desktop.opened, Some(folder.join("notes.md")));
+    // A click shows the file in the printer, and the printer shows the ticket.
+    for (control, name) in [
+        ("Open file", "notes.md"),
+        ("Image", "shot.png"),
+        (CHIP, "notes.md"),
+    ] {
+        desktop.press(control, name);
+        desktop.settle();
+        assert!(matches!(desktop.app.prop().unwrap().page(), Page::Printer));
+        desktop.sees(&["From    You, today 12:00", "Used in #1 Files"]);
+        desktop.press("Open", "");
+        let opened = desktop.opened.take().unwrap();
+        let opened = opened.file_name().unwrap().to_str().unwrap();
+        assert!(["1-shot.png", "2-notes.md"].contains(&opened) && opened.ends_with(name));
+        desktop.press("Used in", "#1");
+        assert!(matches!(desktop.app.prop().unwrap().page(), Page::Tickets));
+        desktop.settle();
+    }
 }
 
 #[test]
@@ -572,7 +665,7 @@ fn only_a_new_ticket_changes() {
     let mut content = form("Draft", "Old text");
     content.attach = vec![NewAttachment {
         name: "old.bin".into(),
-        data: AttachmentData::Bytes(vec![1, 2, 3]),
+        data: AttachmentData::New(FileData::Bytes(vec![1, 2, 3])),
     }];
     floor.save(None, content, TicketSource::User).unwrap();
     add(&floor, "Second");

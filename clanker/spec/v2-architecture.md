@@ -240,7 +240,8 @@ interactive machine implements one unified `OfficeMachine` contract:
 2. **Per-Floor Scoped MCP Tools & Namespacing:**
    - Built-in machines keep their exact v1 tool names (`todo_create`,
      `attach_files`, `background_start`, etc.) so the v1 `tools/list` parity
-     check covers these tools unchanged. Only the ticket tools are new.
+     check covers these tools unchanged. Only the ticket tools,
+     `printer_list` and `printer_get` are new.
    - External/custom machine tools are exposed as `<machine_id>__<tool_name>`
      (validating `machine_id` as `[a-z0-9_-]+`, capping the combined
      `<machine_id>__<tool_name>` length at 48 ASCII bytes so harness prefixes
@@ -324,13 +325,16 @@ then `new`, and the user can change it.
 **History.** One line for each change of the status: time, status, agent, reason and
 linked to-dos. A new try keeps the earlier lines.
 
-**Attachments.** `FloorApi::save_ticket` makes or edits a ticket. The engine copies
-the files on another thread to `tickets/<ID>/`, so the original can change or go
-away. If a copy fails, the user sees an error, and nothing changes. The body shows an
+**Attachments.** `FloorApi::save_ticket` makes or edits a ticket. The engine puts
+the files into the printer (see 3.5) on another thread, and the ticket refers to them
+by ID. The user can also attach a file that is there already. If a copy fails, the user
+sees an error, and nothing changes. The body shows an
 attachment with `![name](attachment:name)` and links it with
 `[name](attachment:name)`. A name has only letters, digits, `-`, `_` and `.`, so that
 it works in a link and on each system. The second `a.png` gets the name `a-2.png`.
-The agent gets the absolute paths.
+Two
+tickets can use the same file with different names. The agent gets the absolute paths
+of the copies.
 
 **Browser comment.** The body has, in this order: the comment, the screenshot as an
 image, the selected text or the text of the element as a quote, and the HTML of the
@@ -373,7 +377,7 @@ folder, the check of a file, the decoding of an image and the copy.
   function of Raylib blocks on X11 until the owner answers.
 - Office has its own file picker, because Raylib has no file dialog.
 - Raylib gives the files that the user drops on the window. Office takes them only
-  while an editor can be open: in the Tickets window.
+  while a window can use them: in the Tickets and the Printer window.
 
 **Tools.** All agents can read. Only the agent that has the ticket can plan or
 decline it. There is no tool that makes a ticket.
@@ -385,10 +389,42 @@ decline it. There is no tool that makes a ticket.
 | `ticket_plan` | `id`, `todo_ids` |
 | `ticket_decline` | `id`, `reason` |
 
-**State.** `tickets.json` in the state folder of the floor, with the attachments in
-`tickets/<ID>/`. It has the rules of `floor.json`: atomic writes, strict reading, and
-a repair that keeps a copy. A deleted ticket takes its folder with it. Its to-dos
-stay.
+**State.** `tickets.json` in the state folder of the floor. It has the rules of
+`floor.json`: atomic writes, strict reading, and a repair that keeps a copy. The to-dos
+of a deleted ticket stay. Its files are then dangling.
+
+### 3.5 Printer
+
+The printer is the store for all files that get into the office: files that agents
+present, attachments of the user, pasted images and screenshots of the browser. The
+user attaches a file where it is needed, and the file goes to the printer by itself.
+
+**Entry.** ID, name, size, content hash, who added it (user, browser, or agent with its
+name), time, original path if there is one, kept or not, and since when it is dangling.
+IDs are never used again.
+
+**Copy.** `files/<ID>-<name>` in the state folder of the floor, read-only. A change or
+delete of the original has no effect. `printer.json` is the index. It has the rules of
+`floor.json`. The order is always: write the copy to a temporary file, rename it, save
+the index, and then save what refers to the entry. All disk work is off the window
+thread and outside the lock of the floor.
+
+- The same path from the same agent with the same content is the same entry with a new
+  time. Changed content is a new entry.
+- At the start, Office removes files without an entry. An entry without a file shows as
+  not readable.
+- If the index is damaged or gone, the repair makes an entry from "You" for each copy.
+
+**Retention.** A file that a ticket uses stays as long as the ticket. A dangling file
+goes away 24 hours after it came, or 24 hours after its last use ended. Keep makes it
+stay. The time also counts while Office is closed. The files of an agent stay when it is
+fired or its conversation is reset.
+
+**Old state.** The first start puts `presentedFiles` of the agents and the folders
+`tickets/<ID>/` into the printer. It can stop in the middle and start again without a
+loss. A notice names each file that is gone. If an attachment is not readable, the old
+folder stays as `tickets.damaged-<time>`.
+
 
 ---
 

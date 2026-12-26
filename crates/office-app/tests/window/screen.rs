@@ -37,7 +37,7 @@ pub const ENTER_OFFICE: (u32, u32) = (826, 447);
 pub const WHITEBOARD: (u32, u32) = (320, 32);
 pub const NEW_TODO: (u32, u32) = (171, 38);
 pub const PRINTER: (u32, u32) = (704, 64);
-pub const OPEN_FILE: (u32, u32) = (740, 69);
+
 pub const RACK: (u32, u32) = (896, 64);
 pub const STOP_JOB: (u32, u32) = (459, 73);
 pub const COFFEE_TABLE: (u32, u32) = (832, 272);

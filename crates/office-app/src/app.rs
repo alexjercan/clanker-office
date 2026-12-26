@@ -27,7 +27,7 @@ use crate::ui::canvas::Rect;
 use crate::ui::clock::Clock;
 use crate::ui::computer::{self, Computer};
 use crate::ui::directory::{Choice, Directory};
-use crate::ui::files::Files;
+
 use crate::ui::inspector::Inspector;
 use crate::ui::jobs::Jobs;
 use crate::ui::notice::Notices;
@@ -752,7 +752,8 @@ impl App {
                 PropKind::Machine(id, _) => floor.open_machine(id.clone()),
                 PropKind::Whiteboard => floor.prop = Some(Prop::open(Page::Whiteboard)),
                 PropKind::Printer => {
-                    floor.prop = Some(Prop::open(Page::Printer(Files::default())));
+                    floor.memory.printer.open();
+                    floor.prop = Some(Prop::open(Page::Printer));
                 }
                 PropKind::ServerRack => {
                     floor.prop = Some(Prop::open(Page::ServerRack(Jobs::default())));

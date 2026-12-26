@@ -3,7 +3,7 @@
 use office_app::input::Key;
 use office_app::ui::canvas::{Draw, Point, Rect};
 use office_core::api::SettingsApi;
-use office_core::floor::PresentedFile;
+
 use office_core::harness::Harness;
 use office_core::ids::QuestionId;
 use office_core::models::Model;
@@ -19,12 +19,12 @@ use crate::desktop::{CELL, Desktop, ELEVATOR, HELD, PROJECT, alpha, floor};
 const COUNT: usize = 30;
 /// From the end of the rows to the middle of their bar.
 const BESIDE: f32 = 5.0;
-const DETACH: &str = "\u{d7} Detach";
+
 /// From the end of a field to the middle of its bar.
 const INSIDE: f32 = 4.0;
 
 /// The first number with two digits in the text of an area.
-fn first_number(desktop: &Desktop, area: Rect) -> Option<usize> {
+pub fn first_number(desktop: &Desktop, area: Rect) -> Option<usize> {
     let commands = desktop.app.ui.canvas.commands.iter();
     let digits: Vec<(usize, Point)> = commands
         .filter_map(|command| match command {
@@ -186,25 +186,22 @@ fn the_lists_of_the_office() {
         };
         floor.change_todos(change).unwrap();
     }
-    let files = (0..COUNT).map(|i| PresentedFile {
-        path: format!("/projects/alpha/file-{i:02}.txt").into(),
-        at: -(i as i64),
-    });
-    floor.change_agent(1, |agent| agent.files = files.collect());
+    let folder = tempfile::tempdir().unwrap();
+    for i in 0..COUNT {
+        let path = folder.path().join(format!("file-{i:02}.txt"));
+        std::fs::write(&path, format!("{i}")).unwrap();
+        floor.present(1, &path, 1000 - i as i64);
+    }
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
     desktop.open(&PropKind::Whiteboard);
     drag_rows(&mut desktop, "To-do", "To-do");
     desktop.key(Key::KEY_ESCAPE);
 
     desktop.open(&PropKind::Printer);
-    drag_rows(&mut desktop, "File", DETACH);
+    drag_rows(&mut desktop, "File", "File");
     desktop.press("Copy path", "");
-    let first = "/projects/alpha/file-00.txt";
-    assert_eq!(
-        desktop.copied.as_deref(),
-        Some(first),
-        "a drag selects no row"
-    );
+    let copied = desktop.copied.take().unwrap();
+    assert!(copied.ends_with("1-file-00.txt"), "a drag selects no row");
 
     // The open project has no number and is the first row.
     let recent = |desktop: &Desktop| {

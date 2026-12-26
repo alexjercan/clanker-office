@@ -22,8 +22,6 @@ pub const FLOOR_LOCK: &str = "floor.lock";
 pub const TRANSCRIPT_FOLDER: &str = "transcripts";
 pub const VERSION: u32 = 1;
 pub const PRESET_LIMIT: usize = 16;
-/// The printer list forgets a file after this time.
-pub const FILE_RETENTION_SECONDS: i64 = 24 * 60 * 60;
 
 pub fn transcript_file(agent: AgentId) -> String {
     format!("agent-{agent}.jsonl")
@@ -85,7 +83,7 @@ pub struct SavedSession {
     pub used: bool,
 }
 
-/// A file in the printer list.
+/// A file in the printer list of an older version.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PresentedFile {
@@ -153,7 +151,7 @@ pub struct AgentRecord {
     pub initial_prompt: Option<InitialPrompt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<SkillId>,
-    /// Oldest first.
+    /// Oldest first. Only an older version has them. The printer takes them at the start of the floor.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub presented_files: Vec<PresentedFile>,
     /// `None` starts a new conversation.

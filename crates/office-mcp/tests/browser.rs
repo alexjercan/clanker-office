@@ -10,6 +10,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use office_core::ids::{FloorId, TicketId};
+use office_core::printer::FileData;
 use office_core::state::{Folders, StateFolder, sha256_hex};
 use office_core::ticket::{AttachmentData, BrowserPage, TicketForm};
 use office_mcp::browser::bridge::{Bridge, BridgeOptions, ReviewFloor, ReviewHost};
@@ -212,7 +213,7 @@ async fn a_comment_makes_one_ticket() {
         assert_eq!(floor.get(), FLOOR);
         let body = "\n\n![screenshot.png](attachment:screenshot.png)\n\n> Buy\n\n```html\n<button>Buy</button>\n```";
         assert_eq!(form.body, "a".repeat(100_000) + body);
-        let image = AttachmentData::Bytes(b"\x89PNG\r\n\x1a\n\0".to_vec());
+        let image = AttachmentData::New(FileData::Bytes(b"\x89PNG\r\n\x1a\n\0".to_vec()));
         assert_eq!(form.attach[0].data, image);
         assert_eq!(page.title.as_deref(), Some("Shop"));
     }

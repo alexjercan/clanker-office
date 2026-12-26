@@ -5,7 +5,7 @@ use std::sync::Arc;
 use office_core::api::TicketChange;
 use office_core::event::Activity;
 use office_core::host::TicketResult;
-use office_core::ids::{AgentId, TicketId};
+use office_core::ids::{AgentId, FileId, TicketId};
 use office_core::text::first_line;
 use office_core::ticket::{
     Ticket, TicketError, TicketForm, TicketHandler, TicketSource, TicketState,
@@ -45,6 +45,7 @@ impl State {
         match change {
             TicketChange::Delete { ticket } => {
                 Arc::make_mut(&mut self.tickets).delete(ticket)?;
+                self.settle_files();
             }
             TicketChange::Retry { ticket } => {
                 Arc::make_mut(&mut self.tickets).retry(ticket, &self.todos, time::now())?;
@@ -72,16 +73,27 @@ impl State {
         Ok(id)
     }
 
+    /// A file of the printer can go away while the user writes the ticket.
+    fn check_files(&self, form: &TicketForm, files: &[FileId]) -> Result<(), TicketError> {
+        let gone = |(_, id): &(_, &FileId)| self.files.get(**id).is_none();
+        let gone = form.attach.iter().zip(files).find(gone);
+        gone.map_or(Ok(()), |(file, _)| {
+            Err(TicketError::FileGone(file.name.clone()))
+        })
+    }
+
     pub fn create_ticket(
         &mut self,
         id: TicketId,
         form: TicketForm,
-        files: Vec<String>,
+        files: Vec<FileId>,
         source: TicketSource,
     ) -> Result<(), TicketError> {
+        self.check_files(&form, &files)?;
         let origin = source.origin();
         Arc::make_mut(&mut self.tickets).create(id, form, files, source, time::now())?;
         self.events.push_ticket(id, origin);
+        self.settle_files();
         self.touch();
         Ok(())
     }
@@ -90,9 +102,11 @@ impl State {
         &mut self,
         id: TicketId,
         form: TicketForm,
-        files: Vec<String>,
+        files: Vec<FileId>,
     ) -> Result<(), TicketError> {
+        self.check_files(&form, &files)?;
         Arc::make_mut(&mut self.tickets).edit(id, form, files)?;
+        self.settle_files();
         self.touch();
         Ok(())
     }
@@ -258,7 +272,8 @@ impl State {
             id: ticket.id,
             reminded: false,
         };
-        let prompt = text::ticket_prompt(ticket.id, &ticket.text(&self.ticket_folder));
+        let printer = self.view_printer();
+        let prompt = text::ticket_prompt(ticket.id, &ticket.text(&printer));
         self.submit_ticket(id, reading, &prompt, &ticket);
     }
 

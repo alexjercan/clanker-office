@@ -177,6 +177,7 @@ impl Bubble {
             settings: place.settings,
             agent,
             agents: &view.agents,
+            printer: &view.printer,
         };
         self.chat.begin(ui, &context, &STYLE);
 

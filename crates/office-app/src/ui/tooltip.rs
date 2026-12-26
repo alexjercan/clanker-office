@@ -244,7 +244,7 @@ impl Tooltip {
                 }
                 "Click for the team, a retro, or an all-hands"
             }
-            PropKind::Printer => "Click for the files of all agents",
+
             _ => return tooltip,
         };
         tooltip.line(theme.muted, hint);

@@ -2,7 +2,7 @@
 
 use office_core::agent::AgentSummary;
 use office_core::api::{Command, Outcome};
-use office_core::ids::{AgentId, TicketId, TodoId};
+use office_core::ids::{AgentId, FileId, TicketId, TodoId};
 use office_sim::sim::Sim;
 
 use super::canvas::Rect;
@@ -103,12 +103,13 @@ pub struct Memory {
     pub board: Board,
     pub lounge: Lounge,
     pub tickets: Tickets,
+    pub printer: Files,
 }
 
 #[derive(Debug)]
 pub enum Page {
     Whiteboard,
-    Printer(Files),
+    Printer,
     ServerRack(Jobs),
     CoffeeTable,
     Tickets,
@@ -119,7 +120,7 @@ impl Page {
     const fn label(&self) -> &'static str {
         match self {
             Self::Whiteboard => WHITEBOARD,
-            Self::Printer(_) => PRINTER,
+            Self::Printer => PRINTER,
             Self::ServerRack(_) => SERVER_RACK,
             Self::CoffeeTable => LOUNGE,
             Self::Tickets => TICKETS,
@@ -134,6 +135,7 @@ pub enum Go {
     Chat(AgentId),
     Whiteboard(TodoId),
     Ticket(TicketId),
+    File(FileId),
 }
 
 /// What happens after a frame of a window.
@@ -185,7 +187,7 @@ impl Prop {
     /// Another thread still reads a file for the window.
     pub fn is_loading(&self, memory: &Memory) -> bool {
         match &self.page {
-            Page::Printer(files) => files.is_loading(),
+            Page::Printer => memory.printer.is_loading(),
             Page::Tickets => memory.tickets.is_loading(),
             _ => false,
         }
@@ -210,6 +212,8 @@ impl Prop {
             closes = match self.page {
                 Page::Whiteboard => !memory.board.keep(),
                 Page::Tickets => !memory.tickets.keep(),
+                Page::Printer => !memory.printer.keep(),
+
                 _ => true,
             };
         }
@@ -221,7 +225,12 @@ impl Prop {
         closes |= ui.button(CLOSE, "", close, true, ButtonKind::Plain);
         let height = ui.button_height() as f32;
         let header = Rect::new(content.x, content.y, right - content.x, height);
-        let top = header.bottom() + gap;
+        // The printer has no buttons above its page.
+        let top = match self.page {
+            Page::Printer => content.y,
+            _ => header.bottom() + gap,
+        };
+
         let line = Rect {
             y: content.bottom() - ui.line as f32,
             height: ui.line as f32,
@@ -239,7 +248,7 @@ impl Prop {
         let mut stays = true;
         match &mut self.page {
             Page::Whiteboard => memory.board.update(ui, frame),
-            Page::Printer(files) => files.update(ui, frame),
+            Page::Printer => memory.printer.update(ui, frame),
             Page::ServerRack(jobs) => jobs.update(ui, frame),
             Page::CoffeeTable => memory.lounge.update(ui, frame),
             Page::Tickets => memory.tickets.update(ui, frame),
@@ -265,6 +274,11 @@ impl Prop {
             Some(Go::Ticket(ticket)) => {
                 self.turn_to(Page::Tickets);
                 memory.tickets.show(ticket);
+                Next::Stay
+            }
+            Some(Go::File(file)) => {
+                self.turn_to(Page::Printer);
+                memory.printer.show(file);
                 Next::Stay
             }
         }

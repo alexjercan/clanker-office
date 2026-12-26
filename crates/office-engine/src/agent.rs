@@ -9,7 +9,7 @@ use office_core::agent::{
 use office_core::api::{AgentForm, AgentView};
 use office_core::content::SkillId;
 use office_core::credential::Credential;
-use office_core::floor::{AgentRecord, InitialPrompt, PresentedFile, QueuedMessage, SavedSession};
+use office_core::floor::{AgentRecord, InitialPrompt, QueuedMessage, SavedSession};
 use office_core::harness::{AgentConfig, ContextUsage};
 use office_core::ids::{AgentId, JobId, MessageId, TicketId, TodoId};
 use office_core::question::Question;
@@ -159,7 +159,6 @@ pub(crate) struct Agent {
     pub auto_claim_todos: bool,
     pub instructions: Option<InitialPrompt>,
     pub skills: Vec<SkillId>,
-    pub files: Vec<PresentedFile>,
     pub session: Option<SavedSession>,
     pub context: ContextUsage,
     pub question: Option<Question>,
@@ -244,7 +243,6 @@ impl Agent {
             auto_claim_todos: record.auto_claim_todos,
             instructions: record.initial_prompt,
             skills: record.skills,
-            files: record.presented_files,
             session: record.session,
             context: record.context,
             question: record.question,
@@ -335,7 +333,7 @@ impl Agent {
             return_retry: self.return_retry,
             initial_prompt: self.instructions.clone(),
             skills: self.skills.clone(),
-            presented_files: self.files.clone(),
+            presented_files: Vec::new(),
             session: self.session.clone(),
             context: self.context,
             question: self.question.clone(),
@@ -388,7 +386,6 @@ impl Agent {
                 .filter(|job| !job.hidden)
                 .map(Job::view)
                 .collect(),
-            files: self.files.clone(),
             opening_queued: self
                 .waiting
                 .iter()
@@ -568,9 +565,13 @@ mod tests {
                 });
             }),
             ("a side question", |agent| {
-                let record = agent
-                    .transcript
-                    .push(None, RecordBody::Preview { paths: vec![] });
+                let record = agent.transcript.push(
+                    None,
+                    RecordBody::Preview {
+                        paths: vec![],
+                        files: vec![],
+                    },
+                );
                 let (cancel, _) = oneshot::channel();
                 agent.side_questions.push(SideQuestion {
                     record,

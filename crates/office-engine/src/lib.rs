@@ -3,6 +3,7 @@
 mod agent;
 mod away;
 mod command;
+mod files;
 mod floor;
 mod jobs;
 mod office;
@@ -12,7 +13,7 @@ mod side;
 mod state;
 mod store;
 mod text;
-mod ticket_files;
+
 mod tickets;
 pub mod tool_names;
 mod turn;

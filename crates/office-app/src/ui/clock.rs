@@ -5,6 +5,9 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
 const SHORT_TIME: &str = "%H:%M";
+const TODAY: &str = "today %H:%M";
+const TOMORROW: &str = "tomorrow %H:%M";
+const YESTERDAY: &str = "yesterday %H:%M";
 const SHORT_DATE: &str = "%b %d";
 const FULL_TIME: &str = "%b %d, %H:%M";
 const RESET_TODAY: &str = "Resets at %H:%M";
@@ -17,6 +20,8 @@ pub enum TimeFormat {
     Short,
     /// The time of today, or the date and time of another day.
     Message,
+    /// The time with the day in words, if it is near.
+    Day,
     /// The date and time.
     Full,
 }
@@ -97,10 +102,14 @@ impl Clock {
             return String::new();
         }
         let same_day = time.date() == today.date();
+        let near = |day: Result<Date, _>| day.is_ok_and(|day| day == time.date());
         let format = match format {
+            TimeFormat::Day if same_day => TODAY,
+            TimeFormat::Day if near(today.date().tomorrow()) => TOMORROW,
+            TimeFormat::Day if near(today.date().yesterday()) => YESTERDAY,
             TimeFormat::Short | TimeFormat::Message if same_day => SHORT_TIME,
             TimeFormat::Short => SHORT_DATE,
-            TimeFormat::Message | TimeFormat::Full => FULL_TIME,
+            TimeFormat::Message | TimeFormat::Day | TimeFormat::Full => FULL_TIME,
         };
         time.strftime(format).to_string()
     }
@@ -123,6 +132,17 @@ mod tests {
         assert_eq!(clock.text(at - 86400, TimeFormat::Short), "Dec 23");
         assert_eq!(clock.text(at - 86400, TimeFormat::Message), "Dec 23, 16:05");
         assert_eq!(clock.text(0, TimeFormat::Full), "");
+        let day = |days: i64| clock.text(at + days * 86400, TimeFormat::Day);
+        assert_eq!(
+            [-2, -1, 0, 1, 2].map(day),
+            [
+                "Dec 22, 16:05",
+                "yesterday 16:05",
+                "today 16:05",
+                "tomorrow 16:05",
+                "Dec 26, 16:05"
+            ]
+        );
         let reset = |at| clock.reset_text(at).unwrap();
         assert_eq!(reset(at), "Resets at 16:05");
         assert_eq!(reset(at + 3 * 86400), "Resets Sun, Dec 27 16:05");

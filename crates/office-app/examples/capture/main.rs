@@ -54,7 +54,7 @@ use crate::dialogs::DIALOG_SCENES;
 use crate::directory::{DIRECTORY_SCENES, FIRST_START};
 use crate::machines::MACHINE_SCENES;
 use crate::plan::{first_plan, second_row};
-use crate::printer::{PRINTER_SCENES, RETENTION};
+use crate::printer::PRINTER_SCENES;
 use crate::rack::RACK_SCENES;
 use crate::scenes::{NEW_SCENES, Pose, SCENES, Scene, Stage, Stand, Step};
 use crate::settings::{SETTINGS_ERRORS, SETTINGS_SCENES};
@@ -662,7 +662,7 @@ fn fit(studio: &mut Studio, scene: &Scene, reference: &Reference) -> Result<(), 
 fn all_scenes() -> impl Iterator<Item = &'static Scene> {
     let computer = COMPUTER_SCENES.iter().chain([&LARGE]);
     let directory = DIRECTORY_SCENES.iter().chain([&FIRST_START]);
-    let printer = PRINTER_SCENES.iter().chain([&RETENTION]);
+
     SCENES
         .iter()
         .chain(computer)
@@ -671,13 +671,13 @@ fn all_scenes() -> impl Iterator<Item = &'static Scene> {
         .chain(SETTINGS_SCENES)
         .chain(SETTINGS_ERRORS)
         .chain(WHITEBOARD_SCENES)
-        .chain(printer)
         .chain(RACK_SCENES)
         .chain(NEW_SCENES)
         .chain(DIALOG_SCENES)
         .chain(MACHINE_SCENES)
         .chain(TICKET_ROOMS)
         .chain(TICKET_SCENES)
+        .chain(PRINTER_SCENES)
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -721,7 +721,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             .chain(DIALOG_SCENES)
             .chain(MACHINE_SCENES)
             .chain(TICKET_ROOMS)
-            .chain(TICKET_SCENES);
+            .chain(TICKET_SCENES)
+            .chain(PRINTER_SCENES);
         if new_scenes.any(|new| new.name == scene.name) {
             if !is_fit {
                 let mut shot = Shot::new(&studio, scene, Layout::Second);

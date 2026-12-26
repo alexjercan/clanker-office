@@ -321,10 +321,10 @@ pub fn ticket_of(tickets: &TicketsView, tree: &TodoTree, todo: &Todo) -> Option<
 }
 
 /// A muted label, its value and a muted note.
-type Fact<'a> = (&'a str, String, String);
+pub type Fact<'a> = (&'a str, String, String);
 
-/// Rows with a muted label. The values begin at the same column.
-fn draw_facts(ui: &mut Ui, space: &mut Rect, facts: &[Fact]) {
+/// Rows with a muted label. The values begin at the same column. Returns the width of the labels.
+pub fn draw_facts(ui: &mut Ui, space: &mut Rect, facts: &[Fact]) -> f32 {
     let widest = facts.iter().map(|(label, ..)| columns(label)).max();
     let indent = ((widest.unwrap_or(0) + 1) * ui.cell) as f32;
     let (text, muted, cell) = (ui.theme.text, ui.theme.muted, ui.cell as f32);
@@ -345,6 +345,7 @@ fn draw_facts(ui: &mut Ui, space: &mut Rect, facts: &[Fact]) {
     }
     space.y += GAP as f32;
     space.height -= GAP as f32;
+    indent
 }
 
 fn by(place: &Place, agent: Option<AgentId>, time: &str) -> String {
@@ -657,6 +658,7 @@ impl Tickets {
         let task = Task {
             submit: if id.is_none() { CREATE } else { SAVE },
             is_busy: draft.saving.is_some(),
+            printer: &place.view.printer,
         };
         let answer = draft
             .composer
@@ -699,7 +701,7 @@ impl Tickets {
         };
         space.height -= button + gap;
         match stage {
-            TicketStatus::New => self.draw_new(ui, view, space),
+            TicketStatus::New => self.draw_new(ui, view, space, reply.go),
             TicketStatus::Planning => self.draw_planning(ui, place, view, space),
             TicketStatus::Planned | TicketStatus::Done => {
                 self.draw_todos(ui, place, view, stage, space);
@@ -879,7 +881,7 @@ impl Tickets {
         open
     }
 
-    fn draw_new(&mut self, ui: &mut Ui, view: &TicketView, mut space: Rect) {
+    fn draw_new(&mut self, ui: &mut Ui, view: &TicketView, mut space: Rect, go: &mut Option<Go>) {
         let ticket = &view.ticket;
         let source = &ticket.source;
         let time = ui.clock.text(ticket.created_at, TimeFormat::Message);
@@ -906,20 +908,26 @@ impl Tickets {
                 preview: self.gallery.get(&file.path),
             })
             .collect();
-        if let Some(ChipAction::Select(index)) = self.chips.update(ui, &mut space, &files, false) {
-            ui.opened = Some(view.attachments[index].path.clone());
-        }
+        let chip = match self.chips.update(ui, &mut space, &files, false) {
+            Some(ChipAction::Select(index)) => Some(index),
+            Some(ChipAction::Remove(_) | ChipAction::Attach) | None => None,
+        };
         let mut document = Paper {
             name: BODY,
             text: &ticket.body,
             files: &files,
             head: None,
         };
-        let mut head = |ui: &mut Ui, mut space: Rect| draw_facts(ui, &mut space, &facts);
+        let mut head = |ui: &mut Ui, mut space: Rect| {
+            draw_facts(ui, &mut space, &facts);
+        };
         if is_low {
             document.head = Some((facts.len() as i32 * ui.line + GAP, &mut head));
         }
-        self.document.draw(ui, space, document);
+        let clicked = self.document.draw(ui, space, document);
+        if let Some(index) = chip.or(clicked) {
+            *go = Some(Go::File(view.attachments[index].file));
+        }
     }
 
     fn draw_planning(&mut self, ui: &mut Ui, place: &Place, view: &TicketView, mut space: Rect) {

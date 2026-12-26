@@ -8,6 +8,7 @@ use office_core::agent::TurnState;
 use office_core::api::FloorApi;
 use office_core::ids::{TicketId, TodoId};
 use office_core::machine::{Bay, MachinesView};
+use office_core::printer::FileData;
 use office_core::ticket::{AttachmentData, BrowserPage, NewAttachment, TicketForm, TicketSource};
 use office_core::todo::TodoStatus::{Completed, InProgress, Pending};
 use office_machines::{OfficeMachine, builtin};
@@ -18,20 +19,20 @@ use crate::common::{Task, agent_id, todos};
 use crate::computer::themes;
 use crate::scenes::{Pose, Scene, Stage, Stand, Step, at, lounge, scene, seat};
 
-const ADA: u32 = 1;
-const BOB: u32 = 2;
-const CLEO: u32 = 3;
+pub const ADA: u32 = 1;
+pub const BOB: u32 = 2;
+pub const CLEO: u32 = 3;
 const TILE: f32 = 32.0;
-const MINUTE: i64 = 60;
-const NOON: i64 = 12 * 60 * MINUTE;
+pub const MINUTE: i64 = 60;
+pub const NOON: i64 = 12 * 60 * MINUTE;
 const TICKET: &str = "Ticket";
 const NEW_TICKET: &str = "New ticket";
-const CARD: &str = "Make this card match the others";
-const WINDOW_SIZE: &str = "Keep the size of the window";
+pub const CARD: &str = "Make this card match the others";
+pub const WINDOW_SIZE: &str = "Keep the size of the window";
 const SEARCH: &str = "Search is slow with 3000 records";
-const EXPORT: &str = "New export format";
+pub const EXPORT: &str = "New export format";
 const DARK: &str = "Dark mode for the settings page";
-const FOOTER: &str = "Typo in the footer";
+pub const FOOTER: &str = "Typo in the footer";
 const VERSION: &str = "Show the version on the start page";
 const FONT: &str = "Use Comic Sans everywhere";
 const CARD_TEXT: &str = "Make this card match the others. The border is thicker, and the button is \
@@ -54,7 +55,7 @@ fn id(number: u32) -> TicketId {
 }
 
 /// A picture of rectangles: left, top, width, height and color.
-fn picture(
+pub fn picture(
     width: usize,
     height: usize,
     parts: &[(usize, usize, usize, usize, [u8; 3])],
@@ -74,7 +75,7 @@ fn picture(
 }
 
 /// Three cards of a page. The one in the middle is too large.
-fn cards() -> Vec<u8> {
+pub fn cards() -> Vec<u8> {
     let mut parts = Vec::new();
     for (left, top, height, border, color) in [
         (8, 10, 54, 1, LIGHT_INK),
@@ -91,7 +92,7 @@ fn cards() -> Vec<u8> {
     picture(188, 80, &parts)
 }
 
-fn app_window() -> Vec<u8> {
+pub fn app_window() -> Vec<u8> {
     let mut parts = vec![(0, 0, 46, 100, DARK_INK)];
     for i in 0..3 {
         parts.push((6, 10 + i * 14, 34, 6, [0x5a, 0x5e, 0x78]));
@@ -100,14 +101,14 @@ fn app_window() -> Vec<u8> {
     picture(208, 100, &parts)
 }
 
-fn bytes(name: &str, data: Vec<u8>) -> NewAttachment {
+pub fn bytes(name: &str, data: Vec<u8>) -> NewAttachment {
     NewAttachment {
         name: name.into(),
-        data: AttachmentData::Bytes(data),
+        data: AttachmentData::New(FileData::Bytes(data)),
     }
 }
 
-fn page(title: &str, path: &str, selector: &str) -> TicketSource {
+pub fn page(title: &str, path: &str, selector: &str) -> TicketSource {
     TicketSource::Browser(BrowserPage {
         nonce: path.into(),
         url: format!("http://127.0.0.1:5173/{path}"),
@@ -117,7 +118,7 @@ fn page(title: &str, path: &str, selector: &str) -> TicketSource {
 }
 
 impl Stage {
-    fn install_tickets(&mut self) {
+    pub fn install_tickets(&mut self) {
         self.minute = 5;
         for (id, name, desk) in [(ADA, "Ada", 1), (BOB, "Bob", 2), (CLEO, "Cleo", 6)] {
             self.hire(id, name, desk);
@@ -132,14 +133,12 @@ impl Stage {
             }
             .into();
         });
-        let folder = TempDir::new().unwrap();
-        self.floor.set_ticket_folder(folder.path());
         self.floor.change_tickets(|_| {});
-        self.files = Some(folder);
+        self.files = Some(TempDir::new().unwrap());
     }
 
     /// Minutes from noon.
-    fn ticket(
+    pub fn ticket(
         &self,
         minutes: i64,
         title: &str,
@@ -368,10 +367,23 @@ fn picker(stage: &mut Stage) {
     stage.press("Attach...");
     stage.press("Path");
     stage.steps.push(Step::Key(Key::KEY_END));
-    for _ in "/project".chars() {
+    for _ in "/project/".chars() {
         stage.steps.push(Step::Key(Key::KEY_BACKSPACE));
     }
     stage.steps.push(Step::Folder);
+    stage.steps.push(Step::Text("/"));
+}
+
+/// Only the entries with these letters.
+fn picker_part(stage: &mut Stage) {
+    picker(stage);
+    stage.steps.push(Step::Text("not"));
+}
+
+fn picker_printer(stage: &mut Stage) {
+    write(stage);
+    stage.press("Attach...");
+    stage.press("Printer");
 }
 
 fn edit(stage: &mut Stage) {
@@ -417,7 +429,7 @@ fn reads(stage: &mut Stage) {
     tickets(stage);
 }
 
-const TEAM: &[Stand] = &[seat(ADA), lounge(BOB), lounge(CLEO)];
+pub const TEAM: &[Stand] = &[seat(ADA), lounge(BOB), lounge(CLEO)];
 const READER: &[Stand] = &[at(ADA, Pose::Bay(1, 0)), lounge(BOB), lounge(CLEO)];
 
 pub const TICKET_ROOMS: &[Scene] = &[
@@ -447,7 +459,10 @@ pub const TICKET_SCENES: &[Scene] = themes! {
     "v2-tickets-mention", mention, TEAM;
     "v2-tickets-preview", preview, TEAM;
     "v2-tickets-removed", removed, TEAM;
-    "v2-tickets-picker", picker, TEAM;
+        "v2-tickets-picker", picker, TEAM;
+    "v2-tickets-picker-part", picker_part, TEAM;
+    "v2-tickets-picker-printer", picker_printer, TEAM;
+
     "v2-tickets-edit", edit, TEAM;
     "v2-tickets-small", small, TEAM;
     "v2-tickets-small-write", small_write, TEAM;

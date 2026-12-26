@@ -166,7 +166,7 @@ fn history_line(record: &Record) -> Option<String> {
             )
         }
         RecordBody::Background { title, detail, .. } => format!("Tool: {title}: {detail}"),
-        RecordBody::Attach { paths } | RecordBody::Preview { paths } => {
+        RecordBody::Attach { paths, .. } | RecordBody::Preview { paths, .. } => {
             format!("Tool: files: {}", paths.join(", "))
         }
         RecordBody::Queued { .. } | RecordBody::Btw { .. } => return None,

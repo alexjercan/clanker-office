@@ -3,6 +3,8 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use office_core::ids::FileId;
+use office_core::printer::{FileData, FileView, PrinterView};
 use office_core::ticket::{
     ATTACHMENT_LINK, AttachmentData, AttachmentView, NewAttachment, TicketForm, attachment_name,
 };
@@ -30,7 +32,7 @@ const ATTACH_ANOTHER: &str = "+ Attach another file...";
 /// The rows of the list that opens after an `@`.
 pub const MENTION: &str = "Mention";
 /// Of an image from the clipboard.
-const PASTED_NAME: &str = "image.png";
+pub const PASTED_NAME: &str = "image.png";
 const MENTION_SIGN: char = '@';
 /// An `@` after another character is a part of a word, such as an email address.
 const BEFORE_MENTION: &str = "([{\"'";
@@ -43,7 +45,9 @@ const MENTION_LEADING: i32 = 6;
 #[derive(Clone, Debug)]
 enum Source {
     /// The ticket has it already.
-    Kept(PathBuf),
+    Kept(FileId, PathBuf),
+    /// The printer has it already.
+    Stored(FileId, PathBuf),
     File(PathBuf),
     Pasted(Box<Pasted>),
 }
@@ -57,8 +61,15 @@ struct Attached {
 impl Attached {
     fn path(&self) -> Option<&Path> {
         match &self.source {
-            Source::Kept(path) | Source::File(path) => Some(path),
+            Source::Kept(_, path) | Source::Stored(_, path) | Source::File(path) => Some(path),
             Source::Pasted(_) => None,
+        }
+    }
+
+    fn stored(&self) -> Option<FileId> {
+        match self.source {
+            Source::Kept(file, _) | Source::Stored(file, _) => Some(file),
+            Source::File(_) | Source::Pasted(_) => None,
         }
     }
 }
@@ -101,6 +112,8 @@ pub struct Task<'a> {
     pub submit: &'a str,
     /// The old text is on its way. Nothing can change now.
     pub is_busy: bool,
+    /// The user can also attach its files.
+    pub printer: &'a PrinterView,
 }
 
 #[derive(Debug, Default)]
@@ -194,7 +207,7 @@ impl Composer {
     pub fn edit(folder: &Path, title: &str, body: &str, files: &[AttachmentView]) -> Self {
         let kept = |file: &AttachmentView| Attached {
             name: file.name.clone(),
-            source: Source::Kept(file.path.clone()),
+            source: Source::Kept(file.file, file.path.clone()),
         };
         Self {
             title: title.to_owned(),
@@ -226,13 +239,14 @@ impl Composer {
         let is_kept = |name: &&String| {
             self.files
                 .iter()
-                .any(|file| file.name == **name && matches!(file.source, Source::Kept(_)))
+                .any(|file| file.name == **name && matches!(file.source, Source::Kept(..)))
         };
         let attach = |file: &Attached| {
             let data = match &file.source {
-                Source::Kept(_) => return None,
-                Source::File(path) => AttachmentData::File(path.clone()),
-                Source::Pasted(image) => AttachmentData::Bytes(image.png.clone()),
+                Source::Kept(..) => return None,
+                Source::Stored(file, _) => AttachmentData::Printer(*file),
+                Source::File(path) => AttachmentData::New(FileData::Path(path.clone())),
+                Source::Pasted(image) => AttachmentData::New(FileData::Bytes(image.png.clone())),
             };
             let name = file.name.clone();
             Some(NewAttachment { name, data })
@@ -273,9 +287,28 @@ impl Composer {
         name
     }
 
-    fn attach_image(&mut self, image: Pasted, elapsed: f64) {
+    /// Returns the name in the text. The same file of the printer is an attachment only once.
+    fn attach_stored(&mut self, view: &FileView) -> String {
+        let id = view.file.id;
+        let mut files = self.files.iter();
+        if let Some(known) = files.find(|file| file.stored() == Some(id)) {
+            return known.name.clone();
+        }
+        let name = self.free_name(&view.file.name);
+        self.files.push(Attached {
+            name: name.clone(),
+            source: Source::Stored(id, view.path.clone()),
+        });
+        name
+    }
+
+    fn free_name(&self, wanted: &str) -> String {
         let is_free = |name: &str| self.files.iter().all(|file| file.name != name);
-        let name = attachment_name(PASTED_NAME, is_free);
+        attachment_name(wanted, is_free)
+    }
+
+    fn attach_image(&mut self, image: Pasted, elapsed: f64) {
+        let name = self.free_name(PASTED_NAME);
         self.files.push(Attached {
             name: name.clone(),
             source: Source::Pasted(Box::new(image)),
@@ -314,29 +347,36 @@ impl Composer {
             return None;
         }
         if self.picker.is_some() {
-            self.pick(ui, area);
+            self.pick(ui, area, task.printer);
             return None;
         }
         self.draw(ui, area, task, &mut report)
     }
 
-    fn pick(&mut self, ui: &mut Ui, area: Rect) {
+    fn pick(&mut self, ui: &mut Ui, area: Rect, printer: &PrinterView) {
         let Some((picker, _)) = &mut self.picker else {
             return;
         };
-        let answer = picker.update(ui, area);
+        let answer = picker.update(ui, area, printer);
         let Some(answer) = answer else { return };
         let part = self.picker.take().and_then(|(_, part)| part);
         self.body_edit.focus(ui.clock.elapsed);
         self.mode = Mode::Write;
-        if let picker::Answer::File(path) = answer {
-            if let Some(folder) = path.parent() {
-                self.folder = folder.to_owned();
+        let name = match answer {
+            picker::Answer::Cancel => return,
+            picker::Answer::File(path) => {
+                if let Some(folder) = path.parent() {
+                    self.folder = folder.to_owned();
+                }
+                self.attach(path)
             }
-            let name = self.attach(path);
-            if part.is_some() {
-                self.link(&[name], part, ui.clock.elapsed);
-            }
+            picker::Answer::Stored(file) => match printer.get(file) {
+                Some(view) => self.attach_stored(view),
+                None => return,
+            },
+        };
+        if part.is_some() {
+            self.link(&[name], part, ui.clock.elapsed);
         }
     }
 
@@ -397,8 +437,12 @@ impl Composer {
             Mode::Write => caret = self.write(ui, space),
             Mode::Preview => {
                 let shown = views(&self.files, &self.gallery);
-                self.document
-                    .draw(ui, space, Paper::new(PREVIEW, &self.body, &shown));
+                let paper = Paper::new(PREVIEW, &self.body, &shown);
+                let clicked = self.document.draw(ui, space, paper);
+                // The user still writes, so the window stays. An image of the clipboard has no file.
+                if let Some(path) = clicked.and_then(|index| shown[index].path) {
+                    ui.opened = Some(path.to_owned());
+                }
             }
         }
         let answer = self.draw_buttons(ui, buttons, task);
@@ -676,7 +720,9 @@ fn views<'a>(files: &'a [Attached], gallery: &'a Gallery) -> Vec<File<'a>> {
         name: &file.name,
         path: file.path(),
         preview: match &file.source {
-            Source::Kept(path) | Source::File(path) => gallery.get(path),
+            Source::Kept(_, path) | Source::Stored(_, path) | Source::File(path) => {
+                gallery.get(path)
+            }
             Source::Pasted(image) => Some(&image.preview),
         },
     };
@@ -702,7 +748,9 @@ fn draw_choice(ui: &mut Ui, file: &Attached, gallery: &Gallery, row: Rect) {
         icon,
     );
     let size = match &file.source {
-        Source::Kept(path) | Source::File(path) => gallery.get(path).and_then(|file| file.size),
+        Source::Kept(_, path) | Source::Stored(_, path) | Source::File(path) => {
+            gallery.get(path).and_then(|file| file.size)
+        }
         Source::Pasted(image) => image.preview.size,
     };
     let size = size.map(size_text).unwrap_or_default();
@@ -749,8 +797,10 @@ mod tests {
     #[test]
     fn a_form_has_only_the_changes_of_the_files() {
         let folder = Path::new("folder");
-        let old = ["a.txt", "b.txt"].map(|name| AttachmentView {
+        let id = |id| FileId::new(id).unwrap();
+        let old = [(1, "a.txt"), (2, "b.txt")].map(|(file, name)| AttachmentView {
             name: name.into(),
+            file: id(file),
             path: folder.join(name),
         });
         let mut composer = Composer::edit(folder, "Title", "Text ", &old);

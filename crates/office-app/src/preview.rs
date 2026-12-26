@@ -32,7 +32,6 @@ const LARGE_IMAGE: &str = "Image exceeds preview dimensions.";
 const BAD_IMAGE: &str = "Could not decode image.";
 const BAD_PIXELS: &str = "The image of the clipboard is not complete.";
 const KILO: u64 = 1024;
-const VIDEO: &str = "Click Open to play this video.";
 
 /// The type of a file for the user. The order is the one of the icons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +56,8 @@ enum Shows {
     Image,
     Video,
 }
+
+const MARKDOWN: [&str; 3] = ["md", "mdown", "markdown"];
 
 /// Names without a useful extension.
 const NAMES: [(FileKind, &[&str]); 2] = [
@@ -155,24 +156,17 @@ fn classify(path: &Path) -> (FileKind, Shows) {
         })
 }
 
+/// The window shows it as a document.
+pub fn is_markdown(path: &Path) -> bool {
+    let extension = path.extension().unwrap_or_default().to_string_lossy();
+    MARKDOWN
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(&extension))
+}
+
 impl FileKind {
     pub fn of(path: &Path) -> Self {
         classify(path).0
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Other => "File",
-            Self::Web => "Web page",
-            Self::Image => "Image",
-            Self::Video => "Video",
-            Self::Audio => "Sound",
-            Self::Text => "Text",
-            Self::Pdf => "PDF",
-            Self::Data => "Data",
-            Self::Code => "Code",
-            Self::Archive => "Archive",
-        }
     }
 }
 
@@ -323,7 +317,7 @@ fn load(path: &Path, known: Option<Identity>) -> Option<(Option<Identity>, Previ
     }
     let preview = match classify(path).1 {
         Shows::Nothing => Preview::note(Some(size), NO_PREVIEW),
-        Shows::Video => Preview::note(Some(size), VIDEO),
+        Shows::Video => Preview::note(Some(size), NO_PREVIEW),
         Shows::Text => read_text(file, size),
         Shows::Image => read_image(file, size),
     };
@@ -527,7 +521,7 @@ mod tests {
         assert_eq!(note(&write("b.txt", b"One\0two")), BINARY);
         assert_eq!(note(&write("c.txt", &[0xff, 0xfe])), BINARY);
         assert_eq!(note(&write("d.pdf", b"PDF")), NO_PREVIEW);
-        assert_eq!(note(&write("e.mp4", b"")), VIDEO);
+        assert_eq!(note(&write("e.mp4", b"")), NO_PREVIEW);
         assert_eq!(note(&write("f.png", b"no image")), BAD_IMAGE);
         assert_eq!(note(&folder.path().join("missing.txt")), MISSING);
         assert_eq!(note(folder.path()), MISSING);

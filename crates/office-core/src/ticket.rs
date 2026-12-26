@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::fmt::{self, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -10,21 +10,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::ids::{AgentId, TicketId, TodoId};
+use crate::ids::{AgentId, FileId, TicketId, TodoId};
 use crate::json;
+use crate::printer::{FileData, FileOwner, PrinterView, is_safe_name, safe_name, split_name};
 use crate::text::{has_control_characters, prefix};
 use crate::time;
 use crate::todo::{TITLE_MAX, Todo, TodoError, TodoStatus, TodoTree, check_title};
 
 pub const TICKETS_FILE: &str = "tickets.json";
-pub const VERSION: u32 = 1;
-/// In the state folder of the floor. Each ticket with files has a folder in it, with its number as the name.
-pub const TICKETS_FOLDER: &str = "tickets";
+/// In version 1, each ticket had its own folder with files.
+pub const VERSION: u32 = 2;
 /// The start of a link in the text of a ticket. The name of an attachment follows.
 pub const ATTACHMENT_LINK: &str = "attachment:";
-/// Shorter than the limit of the file systems, so that a number still fits.
-const ATTACHMENT_NAME_MAX: usize = 200;
-const ATTACHMENT_NAME: &str = "file";
 
 const NO_TODOS_LEFT: &str = "All to-dos of this ticket were deleted.";
 const ALL_CANCELLED: &str = "All to-dos of this ticket were cancelled.";
@@ -44,6 +41,8 @@ pub mod key {
     pub const SELECTOR: &str = "element";
     pub const ATTACHMENTS: &str = "attachments";
     pub const NAME: &str = "name";
+    /// The ID in the printer.
+    pub const FILE: &str = "file_id";
     pub const PATH: &str = "path";
     pub const HANDLER: &str = "handler_id";
     pub const TODOS: &str = "todo_ids";
@@ -133,6 +132,8 @@ pub enum TicketError {
     AttachmentTwice(String),
     #[error("The ticket has no attachment {0}.")]
     AttachmentNotFound(String),
+    #[error("The file of {0} is not in the printer any more.")]
+    FileGone(String),
     #[error("Invalid status: use new, planning, planned, done, declined, or needs_you.")]
     Status,
     #[error("Ticket not found in this project.")]
@@ -186,14 +187,13 @@ pub struct BrowserPage {
     pub selector: String,
 }
 
-/// A file of a ticket. It is our own copy.
+/// A file of a ticket. The printer has it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Attachment {
     /// The text of the ticket uses it: `![name](attachment:name)`.
     pub name: String,
-    /// The file in the folder of the ticket. It is different from the name if an old file still has that name.
-    pub file: String,
+    pub file: FileId,
 }
 
 /// A file that the user adds to a ticket.
@@ -203,20 +203,12 @@ pub struct NewAttachment {
     pub data: AttachmentData,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AttachmentData {
-    /// The engine copies this file.
-    File(PathBuf),
-    Bytes(Vec<u8>),
-}
-
-impl fmt::Debug for AttachmentData {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::File(path) => f.debug_tuple("File").field(path).finish(),
-            Self::Bytes(data) => write!(f, "Bytes({})", data.len()),
-        }
-    }
+    /// It goes to the printer.
+    New(FileData),
+    /// The printer has it already.
+    Printer(FileId),
 }
 
 impl NewAttachment {
@@ -225,32 +217,9 @@ impl NewAttachment {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         Self {
             name: attachment_name(&name, |name| !taken.contains(&name)),
-            data: AttachmentData::File(path),
+            data: AttachmentData::New(FileData::Path(path)),
         }
     }
-}
-
-/// A name that works in a Markdown link and as a file name on each system.
-fn safe_name(wanted: &str) -> String {
-    let allowed = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.');
-    let name = wanted.replace(|c| !allowed(c), "-");
-    let name = name.trim_matches('.');
-    let (stem, extension) = split_name(name);
-    let extension = prefix(extension, ATTACHMENT_NAME_MAX / 2);
-    let stem = prefix(stem, ATTACHMENT_NAME_MAX - extension.len());
-    let name = format!("{stem}{extension}");
-    let name = name.trim_matches('.');
-    if name.is_empty() {
-        ATTACHMENT_NAME.to_owned()
-    } else {
-        name.to_owned()
-    }
-}
-
-/// The extension keeps its point.
-fn split_name(name: &str) -> (&str, &str) {
-    name.rfind('.')
-        .map_or((name, ""), |point| name.split_at(point))
 }
 
 /// The nearest safe name that is free. The second file `a.png` gets the name `a-2.png`.
@@ -261,14 +230,6 @@ pub fn attachment_name(wanted: &str, is_free: impl Fn(&str) -> bool) -> String {
         .chain((2_u32..).map(|number| format!("{stem}-{number}{extension}")))
         .find(|name| is_free(name))
         .expect("a ticket has fewer files than numbers")
-}
-
-/// Such a name stays in the folder of its ticket.
-fn is_safe_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.trim_matches('.') == name
-        && name.len() < u8::MAX.into()
-        && !name.contains(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.')))
 }
 
 /// The content of a ticket as the user writes it. All sources use the same form.
@@ -357,6 +318,14 @@ impl TicketSource {
         match self {
             Self::User => TicketOrigin::User,
             Self::Browser(_) => TicketOrigin::Browser,
+        }
+    }
+
+    /// The owner of its files in the printer.
+    pub const fn owner(&self) -> FileOwner {
+        match self {
+            Self::User => FileOwner::User,
+            Self::Browser(_) => FileOwner::Browser,
         }
     }
 
@@ -493,20 +462,20 @@ impl Ticket {
             .is_some_and(|last| last.status == status && last.reason.as_deref() == reason)
     }
 
-    /// The attachments with their files. `folder` is the folder of all tickets.
-    pub fn files(&self, folder: &Path) -> Vec<AttachmentView> {
-        let folder = folder.join(self.id.to_string());
-        self.attachments
-            .iter()
-            .map(|attachment| AttachmentView {
+    /// The attachments with their files. The printer has all files of the tickets.
+    pub fn files(&self, printer: &PrinterView) -> Vec<AttachmentView> {
+        let view = |attachment: &Attachment| {
+            Some(AttachmentView {
                 name: attachment.name.clone(),
-                path: folder.join(&attachment.file),
+                file: attachment.file,
+                path: printer.get(attachment.file)?.path.clone(),
             })
-            .collect()
+        };
+        self.attachments.iter().filter_map(view).collect()
     }
 
-    /// The full text for the agent. `folder` is the folder of all tickets.
-    pub fn text(&self, folder: &Path) -> String {
+    /// The full text for the agent.
+    pub fn text(&self, printer: &PrinterView) -> String {
         let mut text = format!(
             "Ticket #{}: {}\n{EVIDENCE}\nSource: {}\nCreated: {}\n",
             self.id,
@@ -523,7 +492,7 @@ impl Ticket {
         }
         if !self.attachments.is_empty() {
             text.push_str("Attachments:\n");
-            for file in self.files(folder) {
+            for file in self.files(printer) {
                 let _ = writeln!(text, "- {}: {}", file.name, file.path.display());
             }
         }
@@ -554,14 +523,20 @@ impl Ticket {
         value
     }
 
-    /// The complete ticket. `folder` is the folder of all tickets.
-    pub fn json(&self, todos: &TodoTree, folder: &Path) -> Value {
+    /// The complete ticket.
+    pub fn json(&self, todos: &TodoTree, printer: &PrinterView) -> Value {
         let mut value = self.entry(todos);
         value[key::CREATED] = json!(self.created_at);
         value[key::BODY] = json!(self.body);
         if !self.attachments.is_empty() {
-            let file = |file: AttachmentView| json!({key::NAME: file.name, key::PATH: file.path.display().to_string()});
-            value[key::ATTACHMENTS] = self.files(folder).into_iter().map(file).collect();
+            let file = |file: AttachmentView| {
+                json!({
+                    key::NAME: file.name,
+                    key::FILE: file.file,
+                    key::PATH: file.path.display().to_string(),
+                })
+            };
+            value[key::ATTACHMENTS] = self.files(printer).into_iter().map(file).collect();
         }
         if let Some(page) = self.source.page() {
             value[key::PAGE] = json!({key::URL: page.url, key::SELECTOR: page.selector});
@@ -618,8 +593,8 @@ fn check_reason(reason: &str) -> Result<(), TicketError> {
     }
 }
 
-fn attachments(new: Vec<NewAttachment>, files: Vec<String>) -> Vec<Attachment> {
-    debug_assert_eq!(new.len(), files.len(), "each file has a copy");
+fn attachments(new: Vec<NewAttachment>, files: Vec<FileId>) -> Vec<Attachment> {
+    debug_assert_eq!(new.len(), files.len(), "each attachment has a file");
     let names = new.into_iter().map(|file| file.name);
     let pairs = names.zip(files);
     pairs
@@ -648,8 +623,8 @@ pub struct TicketList {
 }
 
 impl TicketList {
-    /// Read a file. The error names the ticket and the field.
-    pub fn parse(data: &[u8]) -> Result<Self, String> {
+    /// Read a file. The error names the ticket and the field. `is_stored` tells if the printer has a file.
+    pub fn parse(data: &[u8], is_stored: impl Fn(FileId) -> bool) -> Result<Self, String> {
         let file: TicketFile = json::parse(data)?;
         if file.version != VERSION {
             return Err(format!(
@@ -677,12 +652,13 @@ impl TicketList {
             check_body(&ticket.body).map_err(|problem| error("body", &problem.to_string()))?;
             let files = &ticket.attachments;
             for place in 0..files.len() {
-                let known = &files[..=place];
-                check_names(known.iter().map(|file| file.name.as_str()))
-                    .and_then(|()| check_names(known.iter().map(|file| file.file.as_str())))
-                    .map_err(|problem| {
-                        error(&format!("attachments[{place}]"), &problem.to_string())
-                    })?;
+                let attachment = |problem: &str| error(&format!("attachments[{place}]"), problem);
+                check_names(files[..=place].iter().map(|file| file.name.as_str()))
+                    .map_err(|problem| attachment(&problem.to_string()))?;
+                let id = files[place].file;
+                if !is_stored(id) {
+                    return Err(attachment(&format!("the printer has no file #{id}")));
+                }
             }
             if let Some(page) = ticket.source.page()
                 && !nonces.insert(&page.nonce)
@@ -724,6 +700,29 @@ impl TicketList {
 
     pub fn is_empty(&self) -> bool {
         self.tickets.is_empty()
+    }
+
+    /// All files that the tickets use, with the ticket.
+    pub fn files(&self) -> impl Iterator<Item = (TicketId, FileId)> {
+        self.iter().flat_map(|ticket| {
+            let files = ticket.attachments.iter();
+            files.map(|attachment| (ticket.id, attachment.file))
+        })
+    }
+
+    pub fn uses(&self, file: FileId) -> bool {
+        self.files().any(|(_, used)| used == file)
+    }
+
+    /// Change the file of each attachment. Without a file, the attachment goes away.
+    pub fn replace_files(&mut self, new: impl Fn(FileId) -> Option<FileId>) {
+        for ticket in &mut self.tickets {
+            Arc::make_mut(ticket).attachments.retain_mut(|attachment| {
+                let file = new(attachment.file);
+                attachment.file = file.unwrap_or(attachment.file);
+                file.is_some()
+            });
+        }
     }
 
     fn index(&self, id: TicketId) -> Result<usize, TicketError> {
@@ -778,12 +777,12 @@ impl TicketList {
         }
     }
 
-    /// Add a ticket with a number of `next_id`. `files` has the names of the copies of `form.attach`.
+    /// Add a ticket with a number of `next_id`. `files` has the files of `form.attach`.
     pub fn create(
         &mut self,
         id: TicketId,
         form: TicketForm,
-        files: Vec<String>,
+        files: Vec<FileId>,
         source: TicketSource,
         now: i64,
     ) -> Result<(), TicketError> {
@@ -806,12 +805,12 @@ impl TicketList {
         Ok(())
     }
 
-    /// Change a new ticket. `files` has the names of the copies of `form.attach`.
+    /// Change a new ticket. `files` has the files of `form.attach`.
     pub fn edit(
         &mut self,
         id: TicketId,
         form: TicketForm,
-        files: Vec<String>,
+        files: Vec<FileId>,
     ) -> Result<(), TicketError> {
         self.check(Some(id), &form)?;
         let index = self.index_new(id)?;
@@ -953,10 +952,11 @@ impl TicketList {
     }
 }
 
-/// An attachment with the absolute path of its file.
+/// An attachment with the absolute path of its copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttachmentView {
     pub name: String,
+    pub file: FileId,
     pub path: PathBuf,
 }
 
@@ -986,7 +986,7 @@ impl TicketsView {
     pub fn new(
         list: &TicketList,
         todos: &TodoTree,
-        folder: &Path,
+        printer: &PrinterView,
         handler_agent: Option<AgentId>,
         team_lead: Option<AgentId>,
     ) -> Self {
@@ -996,7 +996,7 @@ impl TicketsView {
                 ticket: Arc::clone(ticket),
                 status,
                 reason: reason.map(str::to_owned),
-                attachments: ticket.files(folder),
+                attachments: ticket.files(printer),
             }
         };
         Self {
@@ -1015,7 +1015,9 @@ impl TicketsView {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::printer::tests::list as files;
     use crate::todo::{TodoChange, TodoFields};
+    use std::path::Path;
 
     pub fn page(nonce: &str) -> BrowserPage {
         BrowserPage {
@@ -1037,7 +1039,7 @@ pub(crate) mod tests {
     fn file(name: &str) -> NewAttachment {
         NewAttachment {
             name: name.into(),
-            data: AttachmentData::Bytes(Vec::new()),
+            data: AttachmentData::New(FileData::Bytes(Vec::new())),
         }
     }
 
@@ -1047,7 +1049,7 @@ pub(crate) mod tests {
         source: TicketSource,
     ) -> Result<TicketId, TicketError> {
         let id = list.next_id(None)?;
-        let files = form.attach.iter().map(|file| file.name.clone()).collect();
+        let files = form.attach.iter().map(|_| FileId::FIRST).collect();
         list.create(id, form, files, source, 5).map(|()| id)
     }
 
@@ -1058,6 +1060,10 @@ pub(crate) mod tests {
         two.attach = vec![file("shot.png")];
         add(&mut list, two, TicketSource::Browser(page("n-2"))).unwrap();
         list
+    }
+
+    fn parse(data: &[u8]) -> Result<TicketList, String> {
+        TicketList::parse(data, |file| file == FileId::FIRST)
     }
 
     fn id(value: u32) -> TicketId {
@@ -1106,7 +1112,7 @@ pub(crate) mod tests {
         list.delete(id(2)).unwrap();
         let next = add(&mut list, form("Three", ""), TicketSource::User);
         assert_eq!(next, Ok(id(3)));
-        let loaded = TicketList::parse(&list.to_json()).unwrap();
+        let loaded = parse(&list.to_json()).unwrap();
         assert_eq!(loaded, list);
         assert_eq!(list.delete(id(2)), Err(TicketError::NotFound));
     }
@@ -1126,7 +1132,7 @@ pub(crate) mod tests {
         let ids: Vec<u32> = list.iter().map(|ticket| ticket.id.get()).collect();
         assert_eq!(ids, [1, 2, 3, 4]);
         assert_eq!(list.next_id(None), Ok(id(5)));
-        assert_eq!(TicketList::parse(&list.to_json()).unwrap(), list);
+        assert_eq!(parse(&list.to_json()).unwrap(), list);
     }
 
     #[test]
@@ -1168,7 +1174,7 @@ pub(crate) mod tests {
         }
         let long = format!("{}.png", "\u{e9}".repeat(300));
         let name = attachment_name(&long, |_| true);
-        assert!(name.len() <= ATTACHMENT_NAME_MAX && name.ends_with(".png"));
+        assert!(name.len() <= 200 && name.ends_with(".png"));
         assert!(is_safe_name(&name));
         for name in ["..", "a/b", "a\\b", "C:x", "", "a b", "a)", ".a"] {
             assert!(!is_safe_name(name), "{name}");
@@ -1180,18 +1186,17 @@ pub(crate) mod tests {
         let mut list = list();
         let mut change = form("Two", "");
         change.attach = vec![file("shot.png")];
+        let new = FileId::new(2).unwrap();
         let twice = TicketError::AttachmentTwice("shot.png".into());
         assert_eq!(list.check(Some(id(2)), &change), Err(twice.clone()));
-        assert_eq!(
-            list.edit(id(2), change.clone(), vec!["shot-2.png".into()]),
-            Err(twice)
-        );
+        assert_eq!(list.edit(id(2), change.clone(), vec![new]), Err(twice));
         change.detach = vec!["shot.png".into()];
-        list.edit(id(2), change.clone(), vec!["shot-2.png".into()])
-            .unwrap();
-        let files = list.get(id(2)).unwrap().files(Path::new("/t"));
-        assert_eq!(files[0].name, "shot.png");
-        assert_eq!(files[0].path, Path::new("/t").join("2").join("shot-2.png"));
+        list.edit(id(2), change.clone(), vec![new]).unwrap();
+        let printer = PrinterView::new(&files(), &list, Path::new("/t"));
+        let shown = list.get(id(2)).unwrap().files(&printer);
+        assert_eq!((shown[0].name.as_str(), shown[0].file), ("shot.png", new));
+        assert_eq!(shown[0].path, Path::new("/t").join("2-My-notes.md"));
+        assert!(list.uses(new) && !list.uses(FileId::FIRST));
         let missing = TicketError::AttachmentNotFound("shot.png".into());
         assert_eq!(list.check(Some(id(1)), &change), Err(missing.clone()));
         assert_eq!(list.check(None, &change), Err(missing));
@@ -1378,17 +1383,18 @@ pub(crate) mod tests {
             line(10, TicketStatus::New, None, None, vec![]),
         ];
         assert_eq!(list.get(id(1)).unwrap().history, expected);
-        assert_eq!(TicketList::parse(&list.to_json()).unwrap(), list);
+        assert_eq!(parse(&list.to_json()).unwrap(), list);
     }
 
     #[test]
     fn all_tickets_have_the_same_form_for_the_agent() {
         let list = list();
-        let folder = Path::new("/state/tickets");
-        let path = folder.join("2").join("shot.png").display().to_string();
+        let folder = Path::new("/state/files");
+        let path = folder.join("1-shot.png").display().to_string();
+        let printer = PrinterView::new(&files(), &list, folder);
         let created = time::local_text(5);
         assert_eq!(
-            list.get(id(2)).unwrap().text(folder),
+            list.get(id(2)).unwrap().text(&printer),
             format!(
                 "Ticket #2: Two\n{EVIDENCE}\nSource: browser\nCreated: {created}\n\
                  URL: https://example.com/\nPage title: Shop\nElement: button\n\
@@ -1396,14 +1402,16 @@ pub(crate) mod tests {
             )
         );
         assert_eq!(
-            list.get(id(1)).unwrap().text(folder),
+            list.get(id(1)).unwrap().text(&printer),
             format!("Ticket #1: One\n{EVIDENCE}\nSource: user\nCreated: {created}\n\nText\n")
         );
         assert_eq!(
-            list.get(id(2)).unwrap().json(&TodoTree::default(), folder),
+            list.get(id(2))
+                .unwrap()
+                .json(&TodoTree::default(), &printer),
             json!({"id": 2, "title": "Two", "status": "new", "source": "browser", "created_at": 5,
                 "body": "![shot.png](attachment:shot.png)",
-                "attachments": [{"name": "shot.png", "path": path}],
+                "attachments": [{"name": "shot.png", "file_id": 1, "path": path}],
                 "page": {"url": "https://example.com/", "title": "Shop", "element": "button"}})
         );
     }
@@ -1430,7 +1438,7 @@ pub(crate) mod tests {
     fn a_damaged_file_names_the_ticket() {
         let good: Value = serde_json::from_slice(&list().to_json()).unwrap();
         for (path, value, error) in [
-            ("/version", json!(2), "version: 2 is not supported. Use 1."),
+            ("/version", json!(3), "version: 3 is not supported. Use 2."),
             (
                 "/tickets/1/id",
                 json!(1),
@@ -1448,8 +1456,13 @@ pub(crate) mod tests {
             ),
             (
                 "/tickets/1/attachments/0/file",
-                json!("../floor.json"),
-                "tickets[1].attachments[0] (ticket #2): Invalid name of an attachment: ../floor.json",
+                json!(7),
+                "tickets[1].attachments[0] (ticket #2): the printer has no file #7",
+            ),
+            (
+                "/tickets/1/attachments/0/name",
+                json!("../a"),
+                "tickets[1].attachments[0] (ticket #2): Invalid name of an attachment: ../a",
             ),
             (
                 "/tickets/0/state",
@@ -1460,7 +1473,7 @@ pub(crate) mod tests {
         ] {
             let mut file = good.clone();
             *file.pointer_mut(path).unwrap() = value;
-            let found = TicketList::parse(file.to_string().as_bytes()).unwrap_err();
+            let found = parse(file.to_string().as_bytes()).unwrap_err();
             assert!(found.starts_with(error), "{path}: {found}");
         }
     }

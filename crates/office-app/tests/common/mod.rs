@@ -10,24 +10,29 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use office_core::account::AccountView;
 use office_core::agent::{AgentSummary, Avatar, Desk, ProcessState, TurnState};
 use office_core::api::{
-    AgentView, CloseResult, Command, DictationEvent, DictationState, FloorApi, FloorEntry,
-    FloorView, FloorWork, FolderContents, OfficeApi, OpenAnswer, OpenId, OpenState, Outcome,
-    SettingsApi, TicketChange, VoiceCheck, VoiceView,
+    AgentView, CloseResult, Command, DictationEvent, DictationState, FileChange, FloorApi,
+    FloorEntry, FloorView, FloorWork, FolderContents, OfficeApi, OpenAnswer, OpenId, OpenState,
+    Outcome, SettingsApi, TicketChange, VoiceCheck, VoiceView,
 };
 use office_core::content::{Prompt, Skill};
 use office_core::event::{Activity, AgentEvent, EventBatch, TicketEvent};
 use office_core::harness::{AgentConfig, ContextUsage, Harness, Thinking};
-use office_core::ids::{AgentId, FloorId, JobId, TicketId, TodoId};
+use office_core::ids::{AgentId, FileId, FloorId, JobId, TicketId, TodoId};
 use office_core::job::{JobOutput, JobState};
 use office_core::machine::{Bay, Inspector, MachineStatus, MachineView, MachinesView, Sprite};
 use office_core::models::{Model, ModelCatalog};
+use office_core::printer::{
+    FileData, FileError, FileList, FileOwner, NewFile, PrinterView, StoredFile,
+};
 use office_core::settings::{FloorSettings, VoiceSettings};
+use office_core::state::sha256_hex;
 use office_core::ticket::{
     AttachmentData, TicketError, TicketForm, TicketHandler, TicketList, TicketSource, TicketsView,
 };
 use office_core::todo::{TodoChange, TodoFile, TodoRecord, TodoStatus, TodoTree};
 use office_core::transcript::{Record, RecordBody, TranscriptView};
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
 pub const TEST_MODEL: &str = "test/gpt";
 
@@ -73,7 +78,7 @@ pub fn agent(id: u32, name: &str, desk: u8) -> AgentView {
         initial_prompt: String::new(),
         skills: Vec::new(),
         jobs: Vec::new(),
-        files: Vec::new(),
+
         opening_queued: false,
         has_unsent: false,
     }
@@ -155,12 +160,14 @@ struct FloorState {
     unsent: Option<String>,
     outputs: BTreeMap<(AgentId, JobId), JobOutput>,
     settings_problem: Option<String>,
-    files_in: Option<PathBuf>,
+
     answers: Option<Answers>,
     tickets: TicketList,
     ticket_events: Vec<TicketEvent>,
-    /// The folder of all tickets. The files are copied only with it.
-    ticket_folder: Option<PathBuf>,
+    files: Arc<FileList>,
+    /// It has the copies of the printer.
+    folder: Option<TempDir>,
+
     /// The time of the next change of a ticket. Without it, it is noon.
     ticket_time: Option<i64>,
     /// A test ends the saves of tickets by itself.
@@ -193,6 +200,7 @@ impl FakeFloor {
                 agents: Vec::new(),
                 todos: Arc::new(TodoTree::default()),
                 tickets: Arc::new(TicketsView::default()),
+                printer: Arc::new(PrinterView::default()),
                 presets: Vec::new(),
                 browser_issue: None,
                 availability_checks: false,
@@ -273,9 +281,84 @@ impl FakeFloor {
         view.revision += 1;
     }
 
-    /// Read the presented files from this folder, and show their own paths.
-    pub fn set_files_folder(&self, folder: PathBuf) {
-        lock(&self.state).files_in = Some(folder);
+    /// Copy a file to the printer, as the engine does.
+    pub fn store(&self, new: &NewFile, owner: FileOwner, at: i64) -> Result<FileId, String> {
+        let (data, path) = match &new.data {
+            FileData::Bytes(data) => (data.clone(), None),
+            FileData::Path(path) => {
+                let data = std::fs::read(path);
+                let data = data.map_err(|error| {
+                    format!(
+                        "The printer could not take {}: {error} ({})",
+                        new.name,
+                        path.display()
+                    )
+                })?;
+                (data, Some(path.clone()))
+            }
+        };
+        let mut state = lock(&self.state);
+        let mut file = StoredFile {
+            id: state.files.next_id(None).unwrap(),
+            name: new.name.clone(),
+            size: data.len() as u64,
+            hash: sha256_hex(&data),
+            owner,
+            at,
+            path,
+            kept: false,
+            dangling_since: Some(at),
+        };
+        let twin = state.files.twin(&file).map(|twin| twin.id);
+        let list = Arc::make_mut(&mut state.files);
+        if let Some(twin) = twin {
+            list.renew(twin, at).unwrap();
+            file.id = twin;
+        } else {
+            list.add(file.clone());
+        }
+        drop(state);
+        self.change_tickets(|_| {});
+        std::fs::write(self.copy(file.id), data).unwrap();
+        Ok(file.id)
+    }
+
+    /// An agent presents a file.
+    pub fn present(&self, agent: u32, path: &Path, at: i64) -> FileId {
+        let owner = FileOwner::Agent {
+            id: agent_id(agent),
+            name: self
+                .view()
+                .agent(agent_id(agent))
+                .unwrap()
+                .summary
+                .name
+                .clone(),
+        };
+        self.store(&NewFile::from_path(path.to_owned()), owner, at)
+            .unwrap()
+    }
+
+    /// The copy of a file in the printer.
+    pub fn copy(&self, file: FileId) -> PathBuf {
+        self.view().printer.get(file).unwrap().path.clone()
+    }
+
+    fn change_file(&self, change: FileChange) -> Result<(), String> {
+        let printer = self.view().printer.clone();
+        let mut state = lock(&self.state);
+        let now = state.ticket_time.unwrap_or(NOON);
+        let list = Arc::make_mut(&mut state.files);
+        let result = match change {
+            FileChange::Delete { file } => match printer.get(file) {
+                Some(view) if !view.tickets.is_empty() => Err(FileError::InUse),
+                _ => list.delete(file),
+            },
+            FileChange::Keep { file, kept } => list.keep(file, kept, now),
+        };
+        drop(state);
+        self.change_tickets(|_| {});
+        result.map_err(|error| error.to_string())
     }
 
     pub fn set_sounds(&self, sounds: bool) {
@@ -338,7 +421,15 @@ impl FakeFloor {
         change(&mut state.tickets);
         let time = state.ticket_time.unwrap_or(NOON);
         state.tickets.log(&todos, time);
-        let (list, folder) = (state.tickets.clone(), state.ticket_folder.clone());
+        let list = state.tickets.clone();
+        let newest = state.files.iter().map(|file| file.at).max();
+        let time = time.max(newest.unwrap_or_default());
+        state.files.settle(&list, time);
+        let folder = state
+            .folder
+            .get_or_insert_with(|| tempfile::tempdir().unwrap());
+        let folder = folder.path().to_owned();
+        let printer = PrinterView::new(&state.files, &list, &folder);
         drop(state);
         self.change(|view| {
             // The lead is the agent at the lowest desk.
@@ -349,15 +440,10 @@ impl FakeFloor {
                 TicketHandler::TeamLead => lead,
                 TicketHandler::Agent(agent) => Some(agent),
             };
-            let folder = folder.unwrap_or_default();
-            let tickets = TicketsView::new(&list, &view.todos, &folder, handler, lead);
+            let tickets = TicketsView::new(&list, &view.todos, &printer, handler, lead);
             view.tickets = Arc::new(tickets);
+            view.printer = Arc::new(printer);
         });
-    }
-
-    /// Copy the attachments to this folder, as the engine does.
-    pub fn set_ticket_folder(&self, folder: &Path) {
-        lock(&self.state).ticket_folder = Some(folder.to_owned());
     }
 
     /// The next tickets have this time.
@@ -372,28 +458,26 @@ impl FakeFloor {
         state.tickets.check(ticket, &form).map_err(text)?;
         let id = ticket.map_or_else(|| state.tickets.next_id(None), Ok);
         let id = id.map_err(text)?;
-        if let Some(folder) = &state.ticket_folder {
-            let folder = folder.join(id.to_string());
-            std::fs::create_dir_all(&folder).unwrap();
-            for file in &form.attach {
-                let target = folder.join(&file.name);
-                match &file.data {
-                    AttachmentData::File(path) => {
-                        std::fs::copy(path, target)
-                            .map_err(|error| format!("{}: {error}", path.display()))?;
-                    }
-                    AttachmentData::Bytes(data) => std::fs::write(target, data).unwrap(),
-                }
-            }
-        }
         let time = state.ticket_time.unwrap_or(NOON);
         drop(state);
-        let names = form.attach.iter().map(|file| file.name.clone()).collect();
+        let mut files = Vec::new();
+        for file in &form.attach {
+            files.push(match &file.data {
+                AttachmentData::Printer(id) => *id,
+                AttachmentData::New(data) => {
+                    let new = NewFile {
+                        name: file.name.clone(),
+                        data: data.clone(),
+                    };
+                    self.store(&new, source.owner(), time)?
+                }
+            });
+        }
         let origin = source.origin();
         self.change_tickets(|list| {
             match ticket {
-                None => list.create(id, form, names, source, time),
-                Some(id) => list.edit(id, form, names),
+                None => list.create(id, form, files, source, time),
+                Some(id) => list.edit(id, form, files),
             }
             .unwrap();
         });
@@ -425,9 +509,7 @@ impl FakeFloor {
     fn apply(&self, command: Command) -> Result<Outcome, String> {
         match command {
             Command::Todo(change) => return self.change_todos(change).map(Outcome::Todo),
-            Command::DetachFile { agent, path } => self.change_agent(agent.get(), |agent| {
-                agent.files.retain(|file| file.path != path);
-            }),
+            Command::File(change) => self.change_file(change)?,
             Command::RemoveJob { agent, job } => self.change_agent(agent.get(), |agent| {
                 agent.jobs.retain(|other| other.id != job);
             }),
@@ -470,11 +552,6 @@ impl FakeFloor {
 }
 
 impl FloorApi for FakeFloor {
-    fn file_location(&self, path: &Path) -> PathBuf {
-        let folder = lock(&self.state).files_in.clone();
-        folder.map_or(path.into(), |folder| folder.join(path.file_name().unwrap()))
-    }
-
     fn id(&self) -> FloorId {
         lock(&self.view).floor
     }
@@ -519,6 +596,18 @@ impl FloorApi for FakeFloor {
             let result = error.map_or_else(|| self.save(ticket, form, TicketSource::User), Err);
             sender.send(result).unwrap();
         }
+        receiver
+    }
+
+    fn add_files(&self, files: Vec<NewFile>) -> Receiver<Result<Vec<FileId>, String>> {
+        let (sender, receiver) = channel();
+        let mut state = lock(&self.state);
+        let time = state.ticket_time.unwrap_or(NOON);
+        let error = state.error.take();
+        drop(state);
+        let store = |file: &NewFile| self.store(file, FileOwner::User, time);
+        let result = error.map_or_else(|| files.iter().map(store).collect(), Err);
+        sender.send(result).unwrap();
         receiver
     }
 

@@ -11,6 +11,7 @@ use crate::event::Activity;
 use crate::harness::{Harness, Thinking};
 use crate::ids::{AgentId, FloorId, JobId, MessageId, QuestionId, TicketId, TodoId};
 use crate::job::{JobOutput, JobView};
+use crate::printer::{FileView, PrinterView};
 use crate::question::QuestionItem;
 use crate::ticket::TicketList;
 use crate::todo::{TodoChange, TodoTree};
@@ -109,13 +110,16 @@ pub trait FloorHost: Send + Sync {
     ) -> Result<MessageId, String>;
     fn edit_agent(&self, caller: AgentId, target: AgentId, edit: AgentEdit) -> Result<(), String>;
 
-    /// Relative paths start at the project folder.
+    /// Copy files to the printer, and wait until its index is on the disk. Relative paths start at the project
+    /// folder. The result has an entry for each path.
     fn present_files(
         &self,
         agent: AgentId,
         kind: PresentKind,
         paths: Vec<PathBuf>,
-    ) -> Result<(), String>;
+    ) -> Result<Vec<FileView>, String>;
+    /// The files in the printer at this time.
+    fn printer(&self) -> Arc<PrinterView>;
     fn ask_user(&self, agent: AgentId, items: Vec<QuestionItem>) -> Result<QuestionId, String>;
 
     /// A copy of the to-dos at this time.
@@ -129,8 +133,7 @@ pub trait FloorHost: Send + Sync {
 
     /// A copy of the tickets at this time.
     fn tickets(&self) -> Arc<TicketList>;
-    /// The folder with the attachments of all tickets.
-    fn ticket_folder(&self) -> PathBuf;
+
     /// Give the result for a ticket of this agent, and wait until it is on the disk.
     /// The result has the tickets after the change.
     fn finish_ticket(

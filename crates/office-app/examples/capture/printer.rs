@@ -1,46 +1,28 @@
-//! The scenes of the printer.
+//! The scenes of the printer: the store of all files. Its window is new in version 2.
 
 use std::fs;
-use std::path::PathBuf;
 
-use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-use image::{ExtendedColorType, ImageEncoder};
-use office_core::floor::PresentedFile;
-use office_core::job::JobState;
-use office_core::machine::Facing::{Right, Up};
-use tempfile::TempDir;
+use office_core::api::{Command, FileChange, FloorApi};
+use office_core::ids::{FileId, TicketId};
+use office_core::ticket::{AttachmentData, NewAttachment, TicketSource};
 
 use crate::computer::themes;
-use crate::scenes::{Scene, Stage, Stand, Step, scene, walk};
+use crate::scenes::{Scene, Stage, Stand, Step, lounge, scene, seat};
+use crate::tickets::{
+    ADA, BOB, CARD, CLEO, FOOTER, MINUTE, NOON, TEAM, WINDOW_SIZE, app_window, bytes, cards, page,
+};
 
 const PRINTER: (f32, f32) = (704.0, 80.0);
 /// The 25 December.
-pub const DAY: i64 = 358;
-const DETACH: &str = "\u{d7} Detach";
+const DAY: i64 = 358;
 const FILE: &str = "File";
-const ADA: u32 = 1;
-const BOB: u32 = 2;
-const PICTURE: &str = "picture.png";
-const REPORT: &str = "report.md";
-/// The sizes of the pictures of the C tests, which used another encoder.
-const SMALL: (u32, u32, usize) = (120, 80, 20259);
-const LARGE: (u32, u32, usize) = (320, 180, 95347);
-
-/// A PNG file with a gradient. Bytes after the end of the image give it the same size as in the reference.
-fn gradient((width, height, size): (u32, u32, usize)) -> Vec<u8> {
-    let pixel = |i: u32| {
-        let (x, y) = (i % width, i / width);
-        [(x * 255 / width) as u8, (y * 255 / height) as u8, 90]
-    };
-    let pixels: Vec<u8> = (0..width * height).flat_map(pixel).collect();
-    let mut bytes = Vec::new();
-    PngEncoder::new_with_quality(&mut bytes, CompressionType::Best, FilterType::Sub)
-        .write_image(&pixels, width, height, ExtendedColorType::Rgb8)
-        .unwrap();
-    assert!(bytes.len() <= size, "{} bytes", bytes.len());
-    bytes.resize(size, 0);
-    bytes
-}
+const REPORT: &str = "test-report.md";
+const LOG: &str = "build.log";
+const COVERAGE: &str = "coverage.html";
+const SHOT: &str = "browser-14.png";
+const REPORT_TEXT: &str = "# Test report\n\nThe build passed on **both** systems.\n\n\
+                           - Linux: 55 tests\n- Windows: 2 builds\n\n\
+                           ```c\nint main(void) { return 0; }\n```\n";
 
 impl Stage {
     /// The day and the minutes after 12 o'clock in each theme.
@@ -50,23 +32,11 @@ impl Stage {
         self.minute = self.by_theme(minutes);
     }
 
-    fn present(&mut self, agent: u32, folder: &str, name: &str, content: Option<&[u8]>) {
-        let files = self.files.get_or_insert_with(|| TempDir::new().unwrap());
-        if let Some(content) = content {
-            fs::write(files.path().join(name), content).unwrap();
-        }
-        self.floor.set_files_folder(files.path().to_owned());
-        let file = PresentedFile {
-            path: PathBuf::from(folder).join(name),
-            at: self.now(),
-        };
-        self.floor
-            .change_agent(agent, |agent| agent.files.push(file));
-    }
-
-    /// A job of an earlier test. The lights of the rack show it.
-    fn old_job(&self) {
-        self.job(ADA, JobState::Running, 1000, &["sleep", "300"]);
+    /// An agent presents a file. Minutes from noon.
+    fn present(&self, agent: u32, minutes: i64, name: &str, content: &[u8]) -> FileId {
+        let path = self.files.as_ref().unwrap().path().join(name);
+        fs::write(&path, content).unwrap();
+        self.floor.present(agent, &path, NOON + minutes * MINUTE)
     }
 
     fn open_printer(&mut self) {
@@ -74,150 +44,157 @@ impl Stage {
     }
 }
 
-fn ada_bob(stage: &Stage) {
-    stage.hire(ADA, "Ada", 1);
-    stage.hire(BOB, "Bob", 2);
+/// Files of the agents, the user and the browser.
+fn files(stage: &mut Stage) {
+    stage.install_tickets();
+    stage.present(
+        CLEO,
+        -230,
+        COVERAGE,
+        b"<h1>Coverage</h1>\n<p>91 percent</p>\n",
+    );
+    let long: String = (0..60_000)
+        .map(|i| format!("{i:06} a line of a long file\n"))
+        .collect();
+    stage.present(BOB, -95, LOG, long.as_bytes());
+    let kept = stage.present(ADA, -64, "release-notes.txt", b"Version 2\n");
+    let keep = Command::File(FileChange::Keep {
+        file: kept,
+        kept: true,
+    });
+    stage.floor.execute(keep).unwrap();
+    let attach = vec![
+        bytes("before.png", app_window()),
+        bytes(
+            "notes.md",
+            b"# Notes\n\nThe size is in the settings.\n".to_vec(),
+        ),
+    ];
+    stage.ticket(-40, WINDOW_SIZE, "", attach, TicketSource::User);
+    stage.present(ADA, -12, REPORT, REPORT_TEXT.as_bytes());
+    let source = page("Pricing", "pricing", "#plans");
+    stage.ticket(4, CARD, "", vec![bytes(SHOT, cards())], source);
 }
 
-fn test_folder(stage: &mut Stage) -> &'static str {
-    stage.date([6, 25, 20]);
-    stage.by_theme([
-        "/tmp/office-props-26tl25v_",
-        "/tmp/office-props-894glmb_",
-        "/tmp/office-props-yjm2zxd8",
-    ])
-}
-
-fn detach(stage: &mut Stage) {
-    ada_bob(stage);
-    let folder = test_folder(stage);
-    stage.present(BOB, folder, PICTURE, Some(&gradient(SMALL)));
+fn used(stage: &mut Stage) {
+    files(stage);
     stage.open_printer();
 }
 
-fn retention(stage: &mut Stage) {
-    ada_bob(stage);
-    let folder = test_folder(stage);
-    stage.present(ADA, folder, PICTURE, Some(&gradient(SMALL)));
-    stage.open_printer();
-}
-
-fn empty(stage: &mut Stage) {
-    stage.open_printer();
-}
-
-fn project(stage: &mut Stage) {
-    stage.hire(ADA, "Ada", 1);
-    stage.date([10; 3]);
-    let folder = stage.by_theme([
-        "/tmp/clanker-chat-492_5ljn/workspace",
-        "/tmp/clanker-chat-da_l8cxa/workspace",
-        "/tmp/clanker-chat-pjpamwpw/workspace",
-    ]);
-    let report = "# Report\n\nThe build passed.\n\n- Linux: 55 tests\n- Windows: 2 builds\n\n\
-                  ```c\nint main(void) { return 0; }\n```\n";
-    stage.present(ADA, folder, REPORT, Some(report.as_bytes()));
-    stage.present(ADA, folder, PICTURE, Some(&gradient(LARGE)));
-    stage.open_printer();
-}
-
-fn text(stage: &mut Stage) {
-    project(stage);
+fn dangling(stage: &mut Stage) {
+    used(stage);
     stage.choose(FILE, REPORT);
 }
 
-fn kinds(stage: &mut Stage) {
-    ada_bob(stage);
-    let folder = test_folder(stage);
-    let example = Some(b"Example\n".as_slice());
-    stage.present(BOB, folder, PICTURE, Some(&gradient(SMALL)));
-    let names = [
-        REPORT,
-        "page.html",
-        "drawing.svg",
-        "clip.mp4",
-        "bell.wav",
-        "notes.txt",
-        "paper.pdf",
-        "table.csv",
-        "tool.py",
-        "source.zip",
-        "blob.bin",
-    ];
-    for name in names {
-        stage.present(ADA, folder, name, example);
-    }
-    stage.open_printer();
+fn kept(stage: &mut Stage) {
+    dangling(stage);
+    stage.press("Keep");
 }
 
-fn video(stage: &mut Stage) {
-    stage.hire(ADA, "Ada", 1);
-    stage.date([19; 3]);
-    let folder = stage.by_theme([
-        "/tmp/clanker-chat-cg_mor2v/workspace",
-        "/tmp/clanker-chat-60vq2p7v/workspace",
-        "/tmp/clanker-chat-p0hl2map/workspace",
-    ]);
-    let log: String = (0..60_000)
-        .map(|i| format!("{i:06} a line of a long file\n"))
-        .collect();
-    stage.present(ADA, folder, "long-log.txt", Some(log.as_bytes()));
-    stage.present(ADA, folder, "demo.mp4", Some(&[0; 5000]));
-    stage.old_job();
-    stage.open_printer();
+fn delete(stage: &mut Stage) {
+    dangling(stage);
+    stage.press("Delete...");
+}
+
+fn copied(stage: &mut Stage) {
+    dangling(stage);
+    stage.press("Copy path");
 }
 
 fn long_text(stage: &mut Stage) {
-    video(stage);
-    stage.choose(FILE, "long-log.txt");
+    used(stage);
+    stage.choose(FILE, LOG);
+}
+
+fn no_preview(stage: &mut Stage) {
+    files(stage);
+    stage.present(BOB, 5, "demo.mp4", &[0; 5000]);
+    stage.open_printer();
 }
 
 fn missing(stage: &mut Stage) {
-    ada_bob(stage);
-    stage.date([6; 3]);
-    let folder = "/tmp/clanker-chat-z3ckbha4/workspace";
-    stage.present(BOB, folder, PICTURE, None);
-    stage.present(ADA, folder, REPORT, None);
+    files(stage);
+    let newest = stage.floor.view().printer.newest()[0].path.clone();
+    fs::remove_file(newest).unwrap();
     stage.open_printer();
-    stage.hover(DETACH, REPORT);
-    stage.old_job();
-    if stage.by_theme([true, false, false]) {
-        stage.stands = Some(const { &[walk(1, 864, 97, Up), HIDDEN_BOB] });
-    }
 }
 
-fn scroll(stage: &mut Stage) {
-    stage.hire(ADA, "Ada", 1);
-    stage.date([7, 19, 19]);
-    let folder = stage.by_theme([
-        "/tmp/clanker-chat-w30dh0ow/workspace",
-        "/tmp/clanker-chat-sut5n56a/workspace",
-        "/tmp/clanker-chat-0bxt0jke/workspace",
-    ]);
-    for i in 0..30 {
-        let name = format!("file-{i:02}.txt");
-        stage.present(ADA, folder, &name, Some(name.as_bytes()));
+fn two_tickets(stage: &mut Stage) {
+    files(stage);
+    let file = stage.floor.view().printer.newest()[0].file.id;
+    for title in [FOOTER, "Compare the cards of the start page"] {
+        let attach = vec![NewAttachment {
+            name: SHOT.into(),
+            data: AttachmentData::Printer(file),
+        }];
+        stage.ticket(5, title, "", attach, TicketSource::User);
     }
     stage.open_printer();
-    stage.hover(DETACH, "file-27.txt");
+}
+
+/// The ticket goes. Its file stays for 24 hours.
+fn ticket_gone(stage: &mut Stage) {
+    files(stage);
+    stage.floor.set_ticket_time(NOON + 5 * MINUTE);
+    stage.floor.change_tickets(|list| {
+        list.delete(TicketId::new(2).unwrap()).unwrap();
+    });
+    stage.open_printer();
+}
+
+fn many(stage: &mut Stage) {
+    stage.install_tickets();
+    for i in 0..30 {
+        let name = format!("file-{i:02}.txt");
+        stage.present(ADA, i - 30, &name, name.as_bytes());
+    }
+    stage.open_printer();
+    stage.hover(FILE, "file-27.txt");
     stage.steps.push(Step::Wheel(-5.0));
 }
 
-const HIDDEN_BOB: Stand = walk(2, 544, 256, Right);
-const HIDDEN: &[Stand] = &[walk(1, 512, 256, Right)];
-const HIDDEN_PAIR: &[Stand] = &[walk(1, 512, 256, Right), HIDDEN_BOB];
+fn empty(stage: &mut Stage) {
+    stage.install_tickets();
+    stage.open_printer();
+}
 
-/// Only the C test with one theme has this picture.
-pub const RETENTION: Scene = scene("printer-retention", 0.0, retention, HIDDEN_PAIR);
+fn error(stage: &mut Stage) {
+    used(stage);
+    stage.steps.push(Step::Drop(&["missing.txt"]));
+}
+
+fn small(stage: &mut Stage) {
+    dangling(stage);
+    stage.steps.push(Step::Resize(640, 360));
+}
+
+fn small_used(stage: &mut Stage) {
+    two_tickets(stage);
+    stage.steps.push(Step::Resize(640, 360));
+}
+
+fn hover_room(stage: &mut Stage) {
+    files(stage);
+    stage.pointer = Some(PRINTER);
+}
+
+const HOVER: &[Stand] = &[seat(ADA), lounge(BOB), lounge(CLEO)];
 
 pub const PRINTER_SCENES: &[Scene] = themes! {
-    "printer-detach", detach, HIDDEN_PAIR;
-    "printer-empty", empty, &[];
-    "printer-image", project, HIDDEN;
-    "printer-kinds", kinds, HIDDEN_PAIR;
-    "printer-long-text", long_text, HIDDEN;
-    "printer-missing", missing, HIDDEN_PAIR;
-    "printer-scroll", scroll, HIDDEN;
-    "printer-text", text, HIDDEN;
-    "printer-video", video, HIDDEN;
+    "v2-printer-used", used, TEAM;
+    "v2-printer-dangling", dangling, TEAM;
+    "v2-printer-kept", kept, TEAM;
+    "v2-printer-delete", delete, TEAM;
+    "v2-printer-copied", copied, TEAM;
+    "v2-printer-long-text", long_text, TEAM;
+    "v2-printer-no-preview", no_preview, TEAM;
+    "v2-printer-missing", missing, TEAM;
+    "v2-printer-two-tickets", two_tickets, TEAM;
+    "v2-printer-ticket-gone", ticket_gone, TEAM;
+    "v2-printer-many", many, TEAM;
+    "v2-printer-empty", empty, TEAM;
+    "v2-printer-error", error, TEAM;
+    "v2-printer-small", small, TEAM;
+    "v2-printer-small-used", small_used, TEAM;
+    "v2-printer-hover", hover_room, HOVER;
 };

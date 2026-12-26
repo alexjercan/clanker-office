@@ -7,16 +7,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use office_core::agent::{Desk, ProcessState};
-use office_core::api::{AgentView, FloorView, FloorWork};
+use office_core::api::{AgentView, FileChange, FloorView, FloorWork};
 use office_core::content::Prompt;
 use office_core::credential::Credential;
 use office_core::event::{Activity, EventQueue};
 use office_core::floor::{AgentRecord, FloorFile, VERSION, draft_file, job_log_file, unsent_file};
 use office_core::harness::{AgentConfig, Harness};
-use office_core::ids::{AgentId, FloorId, MessageId, QuestionId, TicketId, TodoId};
+use office_core::ids::{AgentId, FileId, FloorId, MessageId, QuestionId, TicketId, TodoId};
 use office_core::machine::MachinesView;
+use office_core::printer::{FileError, FileList, PrinterView};
 use office_core::settings::FloorSettings;
 use office_core::ticket::{TicketList, TicketsView};
+use office_core::time;
 use office_core::todo::{TodoChange, TodoError, TodoFile, TodoTree};
 use office_core::transcript::{RecordBody, RecordId, ToolState, UnsavedRecords};
 use office_harnesses::protocol::OpenSession;
@@ -24,6 +26,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::agent::Agent;
+use crate::files::Copied;
 use crate::store::settings_texts;
 use crate::text;
 
@@ -86,6 +89,7 @@ struct SaveMark {
 pub(crate) struct Saved {
     pub change: u64,
     pub todos: Arc<TodoTree>,
+    pub files: Arc<FileList>,
     pub tickets: Arc<TicketList>,
     pub leaving: Vec<AgentId>,
 }
@@ -95,6 +99,7 @@ pub(crate) struct Snapshot {
     pub change: u64,
     pub floor: FloorFile,
     pub todos: Arc<TodoTree>,
+    pub files: Arc<FileList>,
     pub tickets: Arc<TicketList>,
     /// Their to-dos lose the assignment.
     pub leaving: Vec<AgentId>,
@@ -111,6 +116,7 @@ impl Snapshot {
         Saved {
             change: self.change,
             todos: Arc::clone(&self.todos),
+            files: Arc::clone(&self.files),
             tickets: Arc::clone(&self.tickets),
             leaving: self.leaving.clone(),
         }
@@ -143,8 +149,15 @@ pub(crate) struct State {
     /// The tickets on the disk.
     saved_tickets: Arc<TicketList>,
     tickets_view: Option<CachedTickets>,
-    /// The folder with the attachments of all tickets.
-    pub ticket_folder: PathBuf,
+    /// The files in the printer.
+    pub files: Arc<FileList>,
+    /// The files in the index on the disk.
+    saved_files: Arc<FileList>,
+    files_view: Option<CachedFiles>,
+    /// The folder of the copies.
+    files_folder: PathBuf,
+    /// The ID of the last file that was on its way to the printer.
+    last_file: Option<FileId>,
     /// The numbers of new tickets whose files are on their way.
     pub reserved_tickets: BTreeSet<TicketId>,
     presets: Vec<Prompt>,
@@ -178,9 +191,17 @@ pub(crate) struct State {
     pub next_second: Instant,
 }
 
+/// The files for the user interface and the tools, and all that they depend on.
+struct CachedFiles {
+    files: Arc<FileList>,
+    tickets: Arc<TicketList>,
+    view: Arc<PrinterView>,
+}
+
 /// The tickets for the user interface, and all that they depend on.
 struct CachedTickets {
     tickets: Arc<TicketList>,
+    files: Arc<PrinterView>,
     todos: Arc<TodoTree>,
     handler: Option<AgentId>,
     team_lead: Option<AgentId>,
@@ -192,7 +213,8 @@ pub(crate) struct Loaded {
     pub file: FloorFile,
     pub todos: TodoTree,
     pub tickets: TicketList,
-    pub ticket_folder: PathBuf,
+    pub files: Arc<FileList>,
+    pub files_folder: PathBuf,
     pub agents: Vec<Agent>,
     pub settings: FloorSettings,
     pub settings_problem: Option<String>,
@@ -204,7 +226,8 @@ impl State {
             file,
             todos,
             tickets,
-            ticket_folder,
+            files,
+            files_folder,
             mut agents,
             settings,
             settings_problem,
@@ -227,7 +250,11 @@ impl State {
             saved_tickets: Arc::clone(&tickets),
             tickets,
             tickets_view: None,
-            ticket_folder,
+            saved_files: Arc::clone(&files),
+            files,
+            files_view: None,
+            files_folder,
+            last_file: None,
             reserved_tickets: BTreeSet::new(),
             presets: file.prompt_presets,
             settings,
@@ -252,6 +279,7 @@ impl State {
                 agents: Vec::new(),
                 todos,
                 tickets: Arc::default(),
+                printer: Arc::default(),
                 presets: Vec::new(),
                 browser_issue: None,
                 availability_checks: false,
@@ -421,6 +449,7 @@ impl State {
                 prompt_presets: self.presets.clone(),
             },
             todos: Arc::clone(&self.todos),
+            files: Arc::clone(&self.files),
             tickets: Arc::clone(&self.tickets),
             leaving,
             transcripts,
@@ -445,12 +474,14 @@ impl State {
         let Saved {
             change,
             todos,
+            files,
             tickets,
             leaving,
         } = saved;
         self.saved_change = change;
         self.save_error = None;
         self.saved_todos = todos;
+        self.saved_files = files;
         self.saved_tickets = tickets;
         for mark in self.marks.values_mut() {
             if mark.change <= change {
@@ -463,7 +494,7 @@ impl State {
         }
     }
 
-    /// The disk has the old state, so the to-dos and the tickets go back to it.
+    /// The disk has the old state, so the to-dos, the tickets and the files go back to it.
     pub fn not_saved(&mut self, error: &str) {
         for mark in self.marks.values_mut() {
             mark.saved.get_or_insert(false);
@@ -480,6 +511,10 @@ impl State {
         if self.tickets != self.saved_tickets {
             self.tickets = Arc::clone(&self.saved_tickets);
             self.notice(text::TICKETS_NOT_SAVED.to_owned());
+        }
+        if self.files != self.saved_files {
+            self.files = Arc::clone(&self.saved_files);
+            self.notice(text::FILES_NOT_SAVED.to_owned());
         }
         let mut stays = false;
         for agent in &mut self.agents {
@@ -629,7 +664,8 @@ impl State {
             return Arc::clone(&self.view);
         }
         self.view_change = self.change;
-        let tickets = self.view_tickets();
+        let printer = self.view_printer();
+        let tickets = self.view_tickets(&printer);
         let agents: Vec<AgentView> = self.agents().map(Agent::view).collect();
         let mut view = FloorView {
             floor: self.id,
@@ -640,6 +676,7 @@ impl State {
             agents,
             todos: Arc::clone(&self.todos),
             tickets,
+            printer,
             presets: self.presets.clone(),
             browser_issue: browser_issue.map(str::to_owned),
             machines: Arc::clone(machines),
@@ -652,13 +689,94 @@ impl State {
         Arc::clone(&self.view)
     }
 
+    /// The files with their uses. The result is new only after a change.
+    pub fn view_printer(&mut self) -> Arc<PrinterView> {
+        if let Some(cached) = &self.files_view
+            && Arc::ptr_eq(&cached.files, &self.files)
+            && Arc::ptr_eq(&cached.tickets, &self.tickets)
+        {
+            return Arc::clone(&cached.view);
+        }
+        let view = PrinterView::new(&self.files, &self.tickets, &self.files_folder);
+        let view = Arc::new(view);
+        self.files_view = Some(CachedFiles {
+            files: Arc::clone(&self.files),
+            tickets: Arc::clone(&self.tickets),
+            view: Arc::clone(&view),
+        });
+        view
+    }
+
+    /// The ID for a file that is on its way to the printer.
+    pub fn reserve_file(&mut self) -> Result<FileId, FileError> {
+        let id = self.files.next_id(self.last_file)?;
+        self.last_file = Some(id);
+        Ok(id)
+    }
+
+    /// Put copies into the index. The result has their IDs in the same order. The entry of a repeated file stays,
+    /// so its new copy has no entry then.
+    pub fn add_files(&mut self, new: &[Copied]) -> Vec<FileId> {
+        let files = Arc::make_mut(&mut self.files);
+        let ids = new.iter().map(|Copied { file, lost }| {
+            let twin = files.twin(file).map(|twin| twin.id);
+            if let Some(twin) = twin.filter(|twin| Some(*twin) != *lost)
+                && files.renew(twin, file.at).is_ok()
+            {
+                return twin;
+            }
+            files.add(file.clone());
+            file.id
+        });
+        let ids = ids.collect();
+        self.touch();
+        ids
+    }
+
+    pub fn change_files(&mut self, change: FileChange) -> Result<(), FileError> {
+        match change {
+            FileChange::Delete { file } => {
+                if self.tickets.uses(file) || self.saved_tickets.uses(file) {
+                    return Err(FileError::InUse);
+                }
+                Arc::make_mut(&mut self.files).delete(file)?;
+            }
+            FileChange::Keep { file, kept } => {
+                Arc::make_mut(&mut self.files).keep(file, kept, time::now())?;
+            }
+        }
+        self.touch();
+        Ok(())
+    }
+
+    /// Find the files that lost their last use.
+    pub fn settle_files(&mut self) {
+        if self.files.settle(&self.tickets, time::now()) {
+            self.touch();
+        }
+    }
+
+    /// Files without a use go away when their time is over.
+    pub fn expire_files(&mut self) {
+        // The list goes back to the one on the disk with each try.
+        if self.save_fails() {
+            return;
+        }
+        self.settle_files();
+        for file in self.files.expired(time::now()) {
+            // A ticket on the disk can still use it. The next second tries again.
+            let _ = self.change_files(FileChange::Delete { file });
+        }
+    }
+
     /// The tickets with their status. The result is new only after a change.
-    fn view_tickets(&mut self) -> Arc<TicketsView> {
+    fn view_tickets(&mut self, printer: &Arc<PrinterView>) -> Arc<TicketsView> {
         let handler = self.ticket_handler();
         let team_lead = self.team_lead().map(|agent| agent.id);
         if let Some(cached) = &self.tickets_view
             && Arc::ptr_eq(&cached.tickets, &self.tickets)
             && Arc::ptr_eq(&cached.todos, &self.todos)
+            && Arc::ptr_eq(&cached.files, printer)
             && cached.handler == handler
             && cached.team_lead == team_lead
         {
@@ -667,12 +785,13 @@ impl State {
         let view = Arc::new(TicketsView::new(
             &self.tickets,
             &self.todos,
-            &self.ticket_folder,
+            printer,
             handler,
             team_lead,
         ));
         self.tickets_view = Some(CachedTickets {
             tickets: Arc::clone(&self.tickets),
+            files: Arc::clone(printer),
             todos: Arc::clone(&self.todos),
             handler,
             team_lead,

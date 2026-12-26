@@ -1,93 +1,119 @@
-//! The printer: the files that the agents presented, with a preview of one of them.
+//! The printer: all files that got into the office, with a preview of one of them.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
-use office_core::api::{Command, FloorApi};
-use office_core::ids::AgentId;
+use office_core::api::{Command, FileChange};
+use office_core::ids::{FileId, TicketId};
+use office_core::printer::{FileData, FileView, NewFile};
 
 use super::canvas::{self, Draw, Picture, Rect};
 use super::clock::TimeFormat;
+use super::composer::PASTED_NAME;
 use super::computer::Place;
-use super::controls::{ButtonKind, ListState};
+use super::controls::{ButtonKind, LIST_BAR_SPACE, ListState};
+use super::document::{Document, NOT_READABLE, Paper};
 use super::editor::Editor;
-use super::prop::{Frame, Message, agents_by_desk};
-use super::{GAP, Ui};
+use super::prop::{Frame, Go, Message};
+use super::scroll::Drag;
+use super::tickets::draw_facts;
+use super::todos::{self, take_row};
+use super::{GAP, Ui, columns};
 use crate::assets::Sheet;
-use crate::preview::{Content, FileKind, Preview, Previewer};
+use crate::preview::{Content, FileKind, Preview, Previewer, is_markdown, size_text};
 
+/// Of the lists of the server rack and of a machine.
 pub const LIST_PERCENT: f32 = 52.0;
 pub const OWNER_COLUMNS: i32 = 8;
 /// The columns of a short time.
 pub const TIME_COLUMNS: i32 = 6;
-/// The path of the open file.
-const PATH_ROWS: usize = 2;
-const DETACH: &str = "\u{d7} Detach";
+const FILES_PERCENT: f32 = 48.0;
+/// The number of a ticket.
+const TICKET_COLUMNS: i32 = 5;
+const LEADING: i32 = 7;
+const NAME_ROWS: usize = 2;
+/// More tickets scroll.
+const USE_ROWS: usize = 3;
 const OPEN: &str = "Open";
 const COPY_PATH: &str = "Copy path";
 const COPIED: &str = "Copied the path.";
-const EMPTY: &str = "No agent has presented a file.";
+const KEEP: &str = "Keep";
+/// `Keep` would have two meanings in the question.
+const CANCEL: &str = "Cancel";
+pub const EMPTY: &str = "The printer is empty.";
+const GONE: &str = "This file is not in the printer any more.";
+const NOT_ADDED: &str = "The files are not saved, because the office stopped the work.";
 const LOADING: &str = "Loading...";
 const PREVIEW: &str = "Preview";
-const FILE: &str = "File";
+const FROM: &str = "From";
+const SIZE: &str = "Size";
+const UNTIL: &str = "Until";
+const USED_IN: &str = "Used in";
+const NEXT_USE: &str = ", ";
+/// A row of the list.
+pub const FILE: &str = "File";
 
-/// One entry of the list.
-#[derive(Clone, Copy)]
-struct Row<'a> {
-    agent: AgentId,
-    owner: &'a str,
-    path: &'a Path,
-    /// Unix time in seconds.
-    at: i64,
-}
+type Adding = Receiver<Result<Vec<FileId>, String>>;
 
-impl Row<'_> {
-    fn name(&self) -> String {
-        file_name(self.path)
-    }
-}
-
-fn file_name(path: &Path) -> String {
-    let name = path.file_name().unwrap_or(path.as_os_str());
-    name.to_string_lossy().into_owned()
-}
-
-/// Newest first across all agents, and each file once for each agent.
-fn rows<'a>(place: &Place<'a>) -> Vec<Row<'a>> {
-    let mut rows: Vec<Row> = Vec::new();
-    for agent in agents_by_desk(place) {
-        let Some(view) = place.view.agent(agent.id) else {
-            continue;
-        };
-        let start = rows.len();
-        for file in view.files.iter().rev() {
-            if !rows[start..].iter().any(|row| row.path == file.path) {
-                rows.push(Row {
-                    agent: agent.id,
-                    owner: &agent.name,
-                    path: &file.path,
-                    at: file.at,
-                });
-            }
-        }
-    }
-    // Files of the same second keep their order.
-    rows.sort_by_key(|row| std::cmp::Reverse(row.at));
-    rows
-}
-
-/// The state of the open printer.
+/// The state of the printer window.
 #[derive(Debug, Default)]
 pub struct Files {
     /// `None` is the first file of the list.
-    selected: Option<(AgentId, PathBuf)>,
+    selected: Option<FileId>,
+    confirms_delete: bool,
     list: ListState,
+    uses: Uses,
     viewer: Editor,
+    document: Document,
     previewer: Previewer,
+    /// New files of the user. The engine copies them.
+    adding: Vec<Adding>,
+}
+
+/// The scroll position of the tickets of a file, in rows.
+#[derive(Debug, Default)]
+struct Uses {
+    first: i32,
+    drag: Drag,
+}
+
+/// A ticket of the selected file.
+struct Use {
+    ticket: TicketId,
+    number: String,
+    title: String,
+    row: usize,
+    x: f32,
+    width: f32,
 }
 
 impl Files {
+    /// The window opens. It shows the newest file.
+    pub fn open(&mut self) {
+        self.select(None);
+    }
+
+    pub fn show(&mut self, file: FileId) {
+        self.select(Some(file));
+    }
+
+    fn select(&mut self, file: Option<FileId>) {
+        if self.selected != file {
+            self.selected = file;
+            self.uses = Uses::default();
+            self.viewer = Editor::default();
+            self.document = Document::default();
+        }
+        self.confirms_delete = false;
+    }
+
+    /// Escape answers an open question first. Returns false if there is none.
+    pub fn keep(&mut self) -> bool {
+        std::mem::take(&mut self.confirms_delete)
+    }
+
     pub fn is_loading(&self) -> bool {
-        self.previewer.is_loading()
+        self.previewer.is_loading() || !self.adding.is_empty()
     }
 
     /// The first visible row of the preview.
@@ -95,186 +121,419 @@ impl Files {
         self.viewer.top
     }
 
+    /// The page has no row of buttons above it. `header` ends at the button that closes the window.
     pub fn update(&mut self, ui: &mut Ui, frame: Frame) {
         let Frame {
             place,
             header,
             body,
             message,
+            go,
             ..
         } = frame;
-        let rows = rows(place);
-        let color = ui.theme.heading;
-        let title = format!("Files from the agents: {}", rows.len());
-        ui.label(&title, header, color);
-        let cell = ui.cell as f32;
+        self.finish(message);
+        // A new file can be newer than the view of this frame.
+        let floor = place.floor.view();
+        let place = &Place {
+            view: &floor,
+            ..*place
+        };
+        self.take_new(ui, place, message);
+        let files = floor.printer.newest();
         let left = Rect {
-            width: (body.width * LIST_PERCENT / 100.0).trunc(),
+            width: (body.width * FILES_PERCENT / 100.0).trunc(),
             ..body
         };
-        let position = |(agent, path): &(AgentId, PathBuf)| {
-            let mut rows = rows.iter();
-            rows.position(|row| row.agent == *agent && row.path == path)
-        };
-        let selected = self.selected.as_ref().and_then(position);
-        let before = selected;
-        self.list.selected = selected.or((!rows.is_empty()).then_some(0));
-        let keys = !self.viewer.focused;
-        let list = ui.list(left, rows.len(), true, keys, &mut self.list);
-        if rows.is_empty() {
-            let mut row = list.row(0);
-            row.x += cell;
-            let color = ui.theme.muted;
-            ui.label(EMPTY, row, color);
-            return;
-        }
-        let mut selected = self.list.selected.unwrap_or(0);
-        let mut detached = None;
-        for (i, file) in rows.iter().enumerate().take(list.end).skip(list.first) {
-            let mut row = list.row(i);
-            let button = ui.cut_button(&mut row, DETACH);
-            let is_selected = i == selected;
-            ui.list_row(row, is_selected);
-            let name = file.name();
-            draw_row(ui, file, &name, row, is_selected);
-            if ui.button(DETACH, &name, button, true, ButtonKind::Danger) {
-                detached = Some(i);
-            }
-            if ui.is_clicked(FILE, &name, row) {
-                selected = i;
-            }
-        }
-        if let Some(index) = detached {
-            let row = rows[index];
-            let (agent, path) = (row.agent, row.path.to_owned());
-            message.execute(place, Command::DetachFile { agent, path });
-            if index == selected && rows.len() > 1 {
-                selected = if index + 1 < rows.len() {
-                    index + 1
-                } else {
-                    index - 1
-                };
-            }
-        }
-        let row = rows[selected];
-        if Some(selected) != before {
-            self.selected = Some((row.agent, row.path.to_owned()));
-            self.viewer = Editor::default();
-        }
+        let index = self.draw_list(ui, &files, left, message);
+        let Some(index) = index else { return };
         let x = left.right() + (2 * GAP) as f32;
         let area = Rect::new(x, body.y, body.right() - x, body.height);
-        self.draw_file(ui, place.floor, &row, message, area);
+        let title = Rect::new(x, header.y, header.right() - x, header.height);
+        let reply = &mut Reply { message, go };
+        self.draw_file(ui, place, &files, index, (title, area), reply);
+    }
+
+    fn finish(&mut self, message: &mut Message) {
+        let mut added = None;
+        self.adding.retain(|adding| match adding.try_recv() {
+            Ok(Ok(files)) => {
+                added = files.last().copied().or(added);
+                message.clear();
+                false
+            }
+            Ok(Err(error)) => {
+                message.error(error);
+                false
+            }
+            Err(TryRecvError::Empty) => true,
+            Err(TryRecvError::Disconnected) => {
+                message.error(NOT_ADDED);
+                false
+            }
+        });
+        if added.is_some() {
+            self.select(added);
+        }
+    }
+
+    /// The files of a drop, and an image of the clipboard.
+    fn take_new(&mut self, ui: &mut Ui, place: &Place, message: &mut Message) {
+        if !ui.accept {
+            return;
+        }
+        ui.takes_images = true;
+        let files: Vec<PathBuf> = ui.input.take_files();
+        let image = ui.pasted.take().map(|image| NewFile {
+            name: PASTED_NAME.to_owned(),
+            data: FileData::Bytes(image.png),
+        });
+        let files = files.into_iter().map(NewFile::from_path);
+        let new: Vec<NewFile> = files.chain(image).collect();
+        if !new.is_empty() {
+            message.clear();
+            self.adding.push(place.floor.add_files(new));
+        }
+    }
+
+    /// Returns the index of the selected file.
+    fn draw_list(
+        &mut self,
+        ui: &mut Ui,
+        files: &[&FileView],
+        area: Rect,
+        message: &mut Message,
+    ) -> Option<usize> {
+        let position = |id: FileId| files.iter().position(|view| view.file.id == id);
+        let selected = self.selected.and_then(position);
+        if self.selected.is_some() && selected.is_none() {
+            message.error(GONE);
+        }
+        self.list.selected = selected.or((!files.is_empty()).then_some(0));
+        let keys = !self.viewer.focused;
+        let mut next = draw_files(ui, files, area, keys, &mut self.list);
+        next = next.or(self.list.selected);
+        let id = next.map(|index| files[index].file.id);
+        if id != self.selected {
+            // The reason must stay visible.
+            if selected.is_some() {
+                message.clear();
+            }
+            self.select(id);
+        }
+        next
     }
 
     fn draw_file(
         &mut self,
         ui: &mut Ui,
-        floor: &dyn FloorApi,
-        file: &Row,
-        message: &mut Message,
-        area: Rect,
+        place: &Place,
+        files: &[&FileView],
+        index: usize,
+        (title, area): (Rect, Rect),
+        reply: &mut Reply,
     ) {
-        let preview = self
-            .previewer
-            .show(&floor.file_location(file.path), ui.clock.elapsed);
-        let size = preview.and_then(|preview| preview.size);
-        let (button, line, gap) = (ui.button_height() as f32, ui.line as f32, GAP as f32);
-        let muted = ui.theme.muted;
-        let mut right = area.right();
-        let copy = ui.from_right(&mut right, area.y, COPY_PATH);
-        let open = ui.from_right(&mut right, area.y, OPEN);
-        if ui.button(OPEN, "", open, size.is_some(), ButtonKind::Primary) {
-            // An error comes later as a notice.
-            ui.opened = Some(file.path.to_owned());
-            message.clear();
+        let view = files[index];
+        let file = &view.file;
+        let gap = GAP as f32;
+        let preview = self.previewer.show(&view.path, ui.clock.elapsed);
+
+        let mut space = area;
+        let color = ui.theme.heading;
+        let width = title.width as i32;
+        let height = ui.text_height(&file.name, width, Some(NAME_ROWS)) as f32;
+        let row = take_row(&mut space, height.max(title.height), gap);
+        let y = row.y + ((title.height - height) / 2.0).max(0.0).trunc();
+        let at = (row.x as i32, y as i32);
+        ui.paragraph(&file.name, at, width, Some(NAME_ROWS), color);
+
+        let added = ui.clock.text(file.at, TimeFormat::Day);
+        let mut facts = vec![
+            (
+                FROM,
+                format!("{}, {added}", file.owner.label()),
+                String::new(),
+            ),
+            (SIZE, size_fact(file.size, preview), String::new()),
+        ];
+        if !view.tickets.is_empty() {
+            facts.push((USED_IN, String::new(), String::new()));
+        } else if let Some(end) = file.expires_at() {
+            facts.push((UNTIL, ui.clock.text(end, TimeFormat::Day), String::new()));
         }
-        if ui.button(COPY_PATH, "", copy, true, ButtonKind::Plain) {
-            ui.copied = Some(file.path.to_string_lossy().into_owned());
+        let indent = draw_facts(ui, &mut space, &facts);
+        if !view.tickets.is_empty() {
+            let line = ui.line as f32;
+            let row = Rect {
+                x: space.x + indent,
+                y: space.y - gap - line,
+                width: space.width - indent,
+                height: line,
+            };
+            let (used, ticket) = self.uses.update(ui, place, view, row);
+            space.y += used - line;
+            space.height -= used - line;
+            if let Some(ticket) = ticket {
+                *reply.go = Some(Go::Ticket(ticket));
+            }
+        }
+
+        let button = ui.button_height() as f32;
+        let buttons = Rect {
+            y: area.bottom() - button,
+            height: button,
+            ..area
+        };
+        space.height = (space.height - button - gap).max(0.0);
+        draw_preview(
+            ui,
+            &file.name,
+            preview,
+            (&mut self.viewer, &mut self.document),
+            space,
+        );
+        let is_there = preview.is_some_and(|preview| preview.size.is_some());
+        self.draw_buttons(ui, place, files, index, buttons, is_there, reply.message);
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the parts of one row")]
+    fn draw_buttons(
+        &mut self,
+        ui: &mut Ui,
+        place: &Place,
+        files: &[&FileView],
+        index: usize,
+        row: Rect,
+        is_there: bool,
+        message: &mut Message,
+    ) {
+        let view = files[index];
+        let (id, name) = (view.file.id, &view.file.name);
+        let is_free = view.tickets.is_empty();
+        // A ticket can use the file since the question.
+        self.confirms_delete &= is_free;
+        let mut right = row.right();
+        if self.confirms_delete {
+            let area = ui.from_right(&mut right, row.y, todos::YES_DELETE);
+            let confirmed = ui.button(todos::YES_DELETE, "", area, true, ButtonKind::Danger);
+            let area = ui.from_right(&mut right, row.y, CANCEL);
+            if ui.button(CANCEL, "", area, true, ButtonKind::Plain) {
+                self.confirms_delete = false;
+            }
+            let color = ui.theme.danger_text;
+            let width = right - row.x;
+            ui.label(&format!("Delete {name}?"), Rect { width, ..row }, color);
+            let change = Command::File(FileChange::Delete { file: id });
+            if confirmed && message.execute(place, change).is_some() {
+                let next = files.get(index + 1).or(files[..index].last());
+                self.select(next.map(|view| view.file.id));
+            }
+            return;
+        }
+        let mut left = row.x;
+        if is_free {
+            let width = ui.button_width(todos::DELETE) as f32;
+            let area = Rect { width, ..row };
+            if ui.button(todos::DELETE, "", area, true, ButtonKind::Danger) {
+                self.confirms_delete = true;
+            }
+            left = area.right() + GAP as f32;
+        }
+        let area = Rect {
+            x: left,
+            width: ui.button_width(COPY_PATH) as f32,
+            ..row
+        };
+        if ui.button(COPY_PATH, "", area, true, ButtonKind::Plain) {
+            ui.copied = Some(view.path.to_string_lossy().into_owned());
             message.done(COPIED);
         }
-        if let Some((preview, size)) = preview.zip(size) {
-            let text = match preview.dimensions {
-                Some((width, height)) => format!("{width} x {height}, {size} bytes"),
-                None if preview.truncated => {
-                    format!("{size} bytes, only the start is visible")
-                }
-                None => format!("{size} bytes"),
+        let area = ui.from_right(&mut right, row.y, OPEN);
+        if ui.button(OPEN, "", area, is_there, ButtonKind::Primary) {
+            // An error comes later as a notice.
+            ui.opened = Some(view.path.clone());
+            message.clear();
+        }
+        if is_free {
+            let kept = view.file.kept;
+            let kind = if kept {
+                ButtonKind::Primary
+            } else {
+                ButtonKind::Plain
             };
-            let place = Rect::new(area.x, area.y, right - area.x, button);
-            ui.label(&text, place, muted);
+            let area = ui.from_right(&mut right, row.y, KEEP);
+            if ui.button(KEEP, "", area, true, kind) {
+                let change = FileChange::Keep {
+                    file: id,
+                    kept: !kept,
+                };
+                message.execute(place, Command::File(change));
+            }
         }
-        let mut y = area.y + button + gap;
-        let mut facts = FileKind::of(file.path).label().to_owned();
-        let at = ui.clock.text(file.at, TimeFormat::Full);
-        if !at.is_empty() {
-            facts = format!("{facts}, presented {at}");
-        }
-        ui.label(&facts, Rect::new(area.x, y, area.width, line), muted);
-        y += line + gap;
-        let path = file.path.to_string_lossy();
-        let width = area.width as i32;
-        let height = ui.text_height(&path, width, None);
-        let height = height.min(PATH_ROWS as i32 * ui.line);
-        let color = ui.theme.text;
-        ui.canvas
-            .begin_clip(Rect::at(area.x as i32, y as i32, width, height));
-        ui.paragraph(&path, (area.x as i32, y as i32), width, None, color);
-        ui.canvas.end_clip();
-        y += height as f32 + gap;
-        let place = Rect::new(area.x, y, area.width, area.bottom() - y);
-        draw_preview(ui, preview, &mut self.viewer, place);
     }
 }
 
-fn draw_row(ui: &mut Ui, file: &Row, name: &str, row: Rect, is_selected: bool) {
-    let cell = ui.cell as f32;
-    let icon = ui.icon_size();
-    let top = row.y + ((row.height as i32 - icon) / 2) as f32;
-    let target = Rect::new(row.x + cell, top, icon as f32, icon as f32);
-    ui.image(Sheet::FileIcons, FileKind::of(file.path) as usize, target);
-    let left = row.x + 2.0 * cell + icon as f32;
-    let at = Rect {
-        x: row.right() - (TIME_COLUMNS + 1) as f32 * cell,
-        width: TIME_COLUMNS as f32 * cell,
-        ..row
-    };
-    let owner = Rect {
-        x: at.x - (OWNER_COLUMNS + 1) as f32 * cell,
-        width: OWNER_COLUMNS as f32 * cell,
-        ..row
-    };
-    let theme = &ui.theme;
-    let (color, second) = if is_selected {
-        (theme.accent_text, theme.accent_text)
-    } else {
-        (theme.text, theme.muted)
-    };
-    let title = Rect {
-        x: left,
-        width: owner.x - left - cell,
-        ..row
-    };
-    ui.label(name, title, color);
-    ui.label(file.owner, owner, second);
-    let time = ui.clock.text(file.at, TimeFormat::Short);
-    ui.label(&time, at, second);
+/// What the page changes outside of the file.
+struct Reply<'a> {
+    message: &'a mut Message,
+    go: &'a mut Option<Go>,
 }
 
-fn draw_preview(ui: &mut Ui, preview: Option<&Preview>, viewer: &mut Editor, area: Rect) {
+/// The pixels of an image and the bytes.
+fn size_fact(size: u64, preview: Option<&Preview>) -> String {
+    let size = size_text(size);
+    let Some(preview) = preview else {
+        return size;
+    };
+    if preview.size.is_none() {
+        return NOT_READABLE.to_owned();
+    }
+    match preview.dimensions {
+        Some((width, height)) => format!("{width} x {height}, {size}"),
+        None if preview.truncated => format!("{size}, only the start is visible"),
+        None => size,
+    }
+}
+
+impl Uses {
+    /// Draw the tickets, and begin a new row if the next one does not fit. `row` is the first row. Returns
+    /// the used height, and the ticket of a click.
+    fn update(
+        &mut self,
+        ui: &mut Ui,
+        place: &Place,
+        view: &FileView,
+        row: Rect,
+    ) -> (f32, Option<TicketId>) {
+        let cell = ui.cell as f32;
+        let flow = |width: f32| {
+            let (mut line, mut x) = (0, 0.0);
+            let tickets = view.tickets.iter().enumerate();
+            let uses = tickets.map(|(i, ticket)| {
+                let known = place.view.tickets.get(*ticket);
+                let title = known.map_or("", |view| view.ticket.title.as_str());
+                let number = format!("#{ticket}");
+                let sign = if i + 1 < view.tickets.len() {
+                    columns(NEXT_USE)
+                } else {
+                    0
+                };
+                let all = (columns(&number) + 1 + columns(title)) as f32 * cell;
+                let sign = sign as f32 * cell;
+                if x > 0.0 && x + all + sign > width {
+                    line += 1;
+                    x = 0.0;
+                }
+                let part = Use {
+                    ticket: *ticket,
+                    number,
+                    title: title.to_owned(),
+                    row: line,
+                    x,
+                    width: all.min(width - x - sign),
+                };
+                x += part.width + sign;
+                part
+            });
+            uses.collect::<Vec<Use>>()
+        };
+        let rows = |uses: &[Use]| uses.last().map_or(1, |part| part.row + 1);
+        let mut uses = flow(row.width);
+        if rows(&uses) > USE_ROWS {
+            uses = flow(row.width - LIST_BAR_SPACE as f32);
+        }
+        let count = rows(&uses);
+        let shown = count.min(USE_ROWS) as i32;
+        let area = Rect {
+            height: (shown * ui.line) as f32,
+            ..row
+        };
+        ui.wheel_rows(area, ui.line, count, &mut self.first);
+        let size = (shown, count as i32);
+        ui.thin_scroll(area, LIST_BAR_SPACE, size, &mut self.drag, &mut self.first);
+        let mut clicked = None;
+        for (i, part) in uses.iter().enumerate() {
+            let line = part.row as i32 - self.first;
+            if !(0..shown).contains(&line) {
+                continue;
+            }
+            let at = Rect {
+                x: row.x + part.x,
+                y: row.y + (line * ui.line) as f32,
+                width: part.width,
+                ..row
+            };
+            let number = Rect {
+                width: columns(&part.number) as f32 * cell,
+                ..at
+            };
+            let (text, strong) = (ui.theme.text, ui.theme.accent_text);
+            let color = if ui.hovers(at) {
+                ui.theme.heading
+            } else {
+                strong
+            };
+            ui.label(&part.number, number, color);
+            let thick = (ui.border / 2).max(1) as f32;
+            let under = Rect {
+                y: number.bottom() - thick,
+                height: thick,
+                ..number
+            };
+            ui.fill(under, color);
+            let title = Rect {
+                x: number.right() + cell,
+                width: at.right() - number.right() - cell,
+                ..at
+            };
+            ui.label(&part.title, title, text);
+            if i + 1 < uses.len() {
+                let sign = Rect {
+                    x: at.right(),
+                    width: columns(NEXT_USE) as f32 * cell,
+                    ..at
+                };
+                ui.label(NEXT_USE, sign, text);
+            }
+            if ui.is_clicked(USED_IN, &part.number, at) {
+                clicked = Some(part.ticket);
+            }
+        }
+        (area.height, clicked)
+    }
+}
+
+fn draw_preview(
+    ui: &mut Ui,
+    name: &str,
+    preview: Option<&Preview>,
+    (viewer, document): (&mut Editor, &mut Document),
+    area: Rect,
+) {
+    let inside = area.shrink((ui.border + GAP) as f32);
     let note = match preview.map(|preview| &preview.content) {
         None => LOADING,
         Some(Content::Note(note)) => note,
+        Some(Content::Text(text)) if is_markdown(Path::new(name)) => {
+            let paper = Paper::new(PREVIEW, text, &[]);
+            document.draw(ui, area, paper);
+            return;
+        }
         Some(Content::Text(text)) => {
             ui.viewer(PREVIEW, viewer, text, area, None);
             return;
         }
         Some(Content::Image(pixels)) => {
+            ui.sunken(area, false);
             let (width, height) = (pixels.width as f32, pixels.height as f32);
-            let scale = ui.scale.min(area.width / width).min(area.height / height);
+            let scale = ui
+                .scale
+                .min(inside.width / width)
+                .min(inside.height / height)
+                .max(0.0);
             let (wide, high) = (width * scale, height * scale);
             let target = Rect::new(
-                area.x + (((area.width - wide) as i32) / 2) as f32,
-                area.y + (((area.height - high) as i32) / 2) as f32,
+                inside.x + (((inside.width - wide) as i32) / 2) as f32,
+                inside.y + (((inside.height - high) as i32) / 2) as f32,
                 wide,
                 high,
             );
@@ -287,10 +546,81 @@ fn draw_preview(ui: &mut Ui, preview: Option<&Preview>, viewer: &mut Editor, are
             return;
         }
     };
+    ui.sunken(area, false);
     let row = Rect {
         height: ui.line as f32,
-        ..area
+        ..inside
     };
     let color = ui.theme.muted;
     ui.label(note, row, color);
+}
+
+/// A list of files. Returns the row of a click.
+pub fn draw_files(
+    ui: &mut Ui,
+    files: &[&FileView],
+    area: Rect,
+    keys: bool,
+    state: &mut ListState,
+) -> Option<usize> {
+    let height = ui.line + LEADING;
+    let list = ui.high_list(area, files.len(), height, keys, state);
+    if files.is_empty() {
+        let mut row = list.row(0);
+        row.x += ui.cell as f32;
+        let color = ui.theme.muted;
+        ui.label(EMPTY, row, color);
+    }
+    let mut clicked = None;
+    for (i, view) in files.iter().enumerate().take(list.end).skip(list.first) {
+        let row = list.row(i);
+        draw_row(ui, view, row, state.selected == Some(i));
+        if ui.is_clicked(FILE, &view.file.name, row) {
+            clicked = Some(i);
+        }
+    }
+    clicked
+}
+
+fn draw_row(ui: &mut Ui, view: &FileView, row: Rect, is_selected: bool) {
+    let cell = ui.cell as f32;
+    ui.list_row(row, is_selected);
+    let icon = ui.icon_area(row.x + cell, row);
+    let kind = FileKind::of(Path::new(&view.file.name)) as usize;
+    ui.image(Sheet::FileIcons, kind, icon);
+    let left = icon.right() + cell;
+    let mut rest = Rect {
+        x: left,
+        width: row.right() - cell - left,
+        ..row
+    };
+    let mut cut = |columns: i32| {
+        let width = columns as f32 * cell;
+        rest.width -= width + cell;
+        Rect {
+            x: rest.right() + cell,
+            width,
+            ..rest
+        }
+    };
+    let time = ui.clock.text(view.file.at, TimeFormat::Short);
+    let mut at = cut(TIME_COLUMNS);
+    let owner = cut(OWNER_COLUMNS);
+    let number = cut(TICKET_COLUMNS);
+    let shift = (TIME_COLUMNS - columns(&time)).max(0) as f32 * cell;
+    at.x += shift;
+    at.width -= shift;
+    let theme = &ui.theme;
+    let strong = theme.accent_text;
+    let (color, second) = if is_selected {
+        (strong, strong)
+    } else {
+        (theme.text, theme.muted)
+    };
+    ui.label(&view.file.name, rest, color);
+    if let Some(ticket) = view.tickets.last() {
+        ui.label(&format!("#{ticket}"), number, strong);
+    }
+    ui.label(view.file.owner.label(), owner, second);
+    ui.label(&time, at, second);
 }

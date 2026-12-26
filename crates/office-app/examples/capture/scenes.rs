@@ -430,19 +430,6 @@ pub const SCENES: &[Scene] = &[
     ),
     scene("hover-free-desk-retro-90s", 3.7, hover_free_desk, ADA_BOB),
     scene("hover-free-desk-warm-amber", 0.7, hover_free_desk, ADA_BOB),
-    scene("hover-printer-phosphor-green", 1.7, hover_printer, ADA_BOB),
-    scene(
-        "hover-printer-retro-90s",
-        3.7,
-        hover_printer,
-        &[rack(1), lounge(2)],
-    ),
-    scene(
-        "hover-printer-warm-amber",
-        1.0,
-        hover_printer,
-        &[walk(1, 864, 96, Up), lounge(2)],
-    ),
     scene("hover-rack-phosphor-green", 2.7, hover_rack, ADA_BOB),
     scene("hover-rack-retro-90s", 3.7, hover_rack_retro, ADA_BOB),
     scene("hover-rack-warm-amber", 0.7, hover_rack_warm, ADA_BOB),
@@ -1050,11 +1037,6 @@ fn hover_door(stage: &mut Stage) {
 fn hover_free_desk(stage: &mut Stage) {
     hover(stage);
     stage.pointer = Some((560.0, 180.0));
-}
-
-fn hover_printer(stage: &mut Stage) {
-    hover(stage);
-    stage.pointer = Some((704.0, 80.0));
 }
 
 fn hover_rack_for(stage: &mut Stage, milliseconds: u64) {

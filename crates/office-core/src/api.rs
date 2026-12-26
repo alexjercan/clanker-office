@@ -9,12 +9,13 @@ use crate::account::AccountView;
 use crate::agent::{AgentSummary, Avatar, Desk};
 use crate::content::{Prompt, Skill, SkillId};
 use crate::event::EventBatch;
-use crate::floor::PresentedFile;
+
 use crate::harness::{AgentConfig, Harness};
-use crate::ids::{AgentId, FloorId, JobId, MachineId, QuestionId, TicketId, TodoId};
+use crate::ids::{AgentId, FileId, FloorId, JobId, MachineId, QuestionId, TicketId, TodoId};
 use crate::job::{JobOutput, JobView};
 use crate::machine::{MachinesView, SecretValue};
 use crate::models::{Model, ModelCatalog};
+use crate::printer::{NewFile, PrinterView};
 use crate::question::{Answer, Question};
 use crate::settings::{FloorSettings, VoiceSettings};
 use crate::ticket::{TicketForm, TicketHandler, TicketsView};
@@ -29,15 +30,14 @@ pub struct AgentView {
     pub initial_prompt: String,
     pub skills: Vec<SkillId>,
     pub jobs: Vec<JobView>,
-    /// The printer list, oldest first.
-    pub files: Vec<PresentedFile>,
+
     /// A prompt of the user waits for the start of the harness.
     pub opening_queued: bool,
     /// The engine holds text that no harness received. Take it with `Command::TakeUnsent`.
     pub has_unsent: bool,
 }
 
-/// All agents, to-dos and tickets of a floor at one time.
+/// All agents, to-dos, tickets and files of a floor at one time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FloorView {
     pub floor: FloorId,
@@ -49,6 +49,7 @@ pub struct FloorView {
     pub agents: Vec<AgentView>,
     pub todos: Arc<TodoTree>,
     pub tickets: Arc<TicketsView>,
+    pub printer: Arc<PrinterView>,
     pub presets: Vec<Prompt>,
     /// Why this app has no browser review.
     pub browser_issue: Option<String>,
@@ -145,11 +146,7 @@ pub enum Command {
         agent: AgentId,
         job: JobId,
     },
-    /// Remove a file from the printer list. The file on the disk stays.
-    DetachFile {
-        agent: AgentId,
-        path: PathBuf,
-    },
+    File(FileChange),
     Machine {
         machine: MachineId,
         change: MachineChange,
@@ -164,7 +161,7 @@ pub enum Command {
 /// What the user does with the tickets. `FloorApi::save_ticket` makes and edits them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TicketChange {
-    /// The to-dos of the ticket stay. Its attachments go away.
+    /// The to-dos of the ticket stay. Its files stay for some time in the printer.
     Delete {
         ticket: TicketId,
     },
@@ -173,6 +170,15 @@ pub enum TicketChange {
         ticket: TicketId,
     },
     SetHandler(TicketHandler),
+}
+
+/// What the user does with the files of the printer. `FloorApi::add_files` makes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileChange {
+    /// Only a file without a use can go. The original stays.
+    Delete { file: FileId },
+    /// Without `kept`, a file that nothing uses goes away after some time.
+    Keep { file: FileId, kept: bool },
 }
 
 /// What the user does with an external machine.
@@ -228,6 +234,9 @@ pub trait FloorApi: Send + Sync {
         form: TicketForm,
     ) -> Receiver<Result<TicketId, String>>;
 
+    /// Copy files of the user to the printer on another thread. The result has their IDs in the same order.
+    /// It comes when the files are on the disk. After an error nothing changed, and the text is for the user.
+    fn add_files(&self, files: Vec<NewFile>) -> Receiver<Result<Vec<FileId>, String>>;
     /// The events since the last call.
     fn drain_events(&self) -> EventBatch;
 
@@ -244,11 +253,6 @@ pub trait FloorApi: Send + Sync {
 
     /// `None` if there is no such job, or if its output did not change since the known revision.
     fn job_output(&self, agent: AgentId, job: JobId, known: Option<u64>) -> Option<JobOutput>;
-
-    /// Where the content of a presented file is. A fixture can keep it in another folder.
-    fn file_location(&self, path: &Path) -> PathBuf {
-        path.to_owned()
-    }
 
     /// The file with the complete output of a job. Read it on another thread, because it can be large.
     fn job_log(&self, agent: AgentId, job: JobId) -> Option<PathBuf>;

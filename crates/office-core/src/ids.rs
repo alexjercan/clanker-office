@@ -65,6 +65,10 @@ number_id!(
     TicketId
 );
 number_id!(
+    /// A file in the printer of one floor. IDs are never used again.
+    FileId
+);
+number_id!(
     /// A background job of one agent.
     JobId
 );

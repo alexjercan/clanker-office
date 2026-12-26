@@ -2,25 +2,29 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use office_core::api::OpenAnswer;
 use office_core::floor::{
     AgentRecord, FLOOR_FILE, FLOOR_LOCK, FloorFile, TRANSCRIPT_FOLDER, draft_file, job_log_file,
     transcript_file, unsent_file,
 };
-use office_core::ids::AgentId;
+use office_core::ids::{AgentId, FileId};
 use office_core::import;
-use office_core::repair::{repair, repair_tickets};
+use office_core::printer::{FILES_FOLDER, FileList, PRINTER_FILE};
+use office_core::repair::{repair, repair_printer, repair_tickets};
 use office_core::settings::{FloorSettings, SOUNDS_FILE, THEME_FILE};
 use office_core::state::{Folders, StateFolder, StateLock};
-use office_core::ticket::{TICKETS_FILE, TICKETS_FOLDER, TicketList};
+use office_core::ticket::{TICKETS_FILE, TicketList};
 use office_core::time;
 use office_core::todo::TodoTree;
 use office_core::transcript::{LoadedTranscript, RecordBody, ToolState, Transcript};
+use office_core::upgrade::{self, OLD_TICKETS_FOLDER, OldAttachment};
 
 use crate::agent::{Agent, AgentTexts};
+use crate::files::{Import, Strays};
 use crate::jobs::Tail;
-use crate::saver::Saver;
+use crate::saver::{OnDisk, Saver};
 use crate::state::Loaded;
 
 const IN_USE: &str = "Another Clanker Office has this project open.";
@@ -76,9 +80,13 @@ fn last_agent(folder: &StateFolder) -> Result<Option<AgentId>, String> {
     Ok(last)
 }
 
+fn damaged_name(name: &str) -> String {
+    format!("{name}.damaged-{}", time::now())
+}
+
 fn keep_copy(folder: &StateFolder, name: &str, data: &[u8]) -> Result<(), String> {
     folder
-        .replace(&format!("{name}.damaged-{}", time::now()), data)
+        .replace(&damaged_name(name), data)
         .map_err(|error| error.to_string())
 }
 
@@ -181,7 +189,7 @@ pub(crate) fn open(
     let mut changes = Vec::new();
     let mut errors = Vec::new();
     let path = folder.file(FLOOR_FILE);
-    let (file, todos) = match &data {
+    let (mut file, todos) = match &data {
         None if last.is_none() => (FloorFile::default(), TodoTree::default()),
         None => {
             errors.push(format!(
@@ -210,19 +218,12 @@ pub(crate) fn open(
     };
     let floor_damaged = !errors.is_empty();
 
-    let tickets_data = folder.read(TICKETS_FILE).map_err(text)?;
-    let mut tickets_damaged = false;
-    let mut tickets = match tickets_data.as_deref().map(TicketList::parse) {
-        None => TicketList::default(),
-        Some(Ok(tickets)) => tickets,
-        Some(Err(error)) => {
-            tickets_damaged = true;
-            errors.push(format!("{}: {error}", folder.file(TICKETS_FILE).display()));
-            let (repaired, problems) = repair_tickets(tickets_data.as_deref().unwrap_or_default());
-            changes.extend(problems);
-            repaired
-        }
-    };
+    let mut printer = Printer::read(&folder)?;
+    errors.extend(printer.error.clone());
+    changes.extend(std::mem::take(&mut printer.changes));
+    let mut store = Tickets::read(&folder, &printer)?;
+    errors.extend(store.error.clone());
+    changes.extend(std::mem::take(&mut store.changes));
 
     let mut notices = Vec::new();
     let mut agents = Vec::new();
@@ -274,16 +275,32 @@ pub(crate) fn open(
         saved = repaired.to_json();
         folder.replace(FLOOR_FILE, &saved).map_err(text)?;
     }
-    if tickets_damaged {
-        keep_copy(
-            &folder,
-            TICKETS_FILE,
-            tickets_data.as_deref().unwrap_or_default(),
-        )?;
+    notices.extend(printer.mend(&folder)?);
+    let had_files = file
+        .agents
+        .iter()
+        .any(|agent| !agent.presented_files.is_empty());
+    let mut import = Import::new(&printer.copies, &mut printer.list);
+    import.attachments(&folder, &store.old, &mut store.list)?;
+    let lost_attachment = !import.problems.is_empty();
+    import.presented(&mut file.agents)?;
+    notices.append(&mut import.problems);
+    let mut files = Arc::new(printer.list);
+    files.settle(&store.list, time::now());
+    // The index comes first, because the tickets use its IDs. The old data goes at the end.
+    if printer.data != files.to_json() {
         folder
-            .replace(TICKETS_FILE, &tickets.to_json())
+            .replace(PRINTER_FILE, &files.to_json())
             .map_err(text)?;
     }
+    store.save(&folder, lost_attachment)?;
+    if had_files {
+        let mut new = file.clone();
+        new.todos = todos.save();
+        saved = new.to_json();
+        folder.replace(FLOOR_FILE, &saved).map_err(text)?;
+    }
+    let mut tickets = store.list;
     let saved_tickets = tickets.clone();
     // The app ended while an agent had a ticket.
     tickets.reset_planning(time::now());
@@ -315,15 +332,168 @@ pub(crate) fn open(
             file,
             todos,
             tickets,
-            ticket_folder: folder.path().join(TICKETS_FOLDER),
+            files: Arc::clone(&files),
+            files_folder: printer.copies.path().to_owned(),
             agents: live,
             settings: settings.value,
             settings_problem: settings.warning,
         },
-        saver: Saver::new(folder, transcripts, saved, saved_tickets, texts),
+        saver: Saver::new(
+            folder,
+            transcripts,
+            printer.copies,
+            OnDisk {
+                floor: saved,
+                files,
+                tickets: Arc::new(saved_tickets),
+                texts,
+            },
+        ),
         lock,
         notices,
     })))
+}
+
+/// The files of the printer as they are on the disk.
+struct Printer {
+    copies: StateFolder,
+    /// The content of the index. A new floor has none.
+    data: Vec<u8>,
+    list: FileList,
+    strays: Strays,
+    error: Option<String>,
+    changes: Vec<String>,
+}
+
+impl Printer {
+    fn read(folder: &StateFolder) -> Result<Self, String> {
+        let text = |error: office_core::state::StateError| error.to_string();
+        let copies = StateFolder::create(folder.path().join(FILES_FOLDER)).map_err(text)?;
+        let data = folder.read(PRINTER_FILE).map_err(text)?;
+        let (list, problem, mut changes) = match data.as_deref().map(FileList::parse) {
+            None => (FileList::default(), None, Vec::new()),
+            Some(Ok(list)) => (list, None, Vec::new()),
+            Some(Err(error)) => {
+                let (list, changes) = repair_printer(data.as_deref().unwrap_or_default());
+                (list, Some(error), changes)
+            }
+        };
+        let strays = Strays::find(&copies, &list).map_err(text)?;
+        // The index of a new floor comes before its first copy.
+        let missing = "the file is missing, but there are copies in the printer".to_owned();
+        let problem = problem.or((data.is_none() && !strays.copies.is_empty()).then_some(missing));
+        if problem.is_some() {
+            let kept =
+                |copy: &String| format!("{copy:?} stays in the printer, without its details.");
+            changes.extend(strays.copies.values().map(kept));
+        }
+        let path = folder.file(PRINTER_FILE);
+        Ok(Self {
+            copies,
+            data: data.unwrap_or_default(),
+            list,
+            strays,
+            error: problem.map(|problem| format!("{}: {problem}", path.display())),
+            changes,
+        })
+    }
+
+    /// Also a copy without an entry counts, if the repair makes one for it.
+    fn has(&self, file: FileId) -> bool {
+        self.list.get(file).is_some()
+            || self.error.is_some() && self.strays.copies.contains_key(&file)
+    }
+
+    /// The greatest used ID.
+    fn last_id(&self) -> Option<FileId> {
+        let last = self.strays.copies.last_key_value().map(|(id, _)| *id);
+        last.max(self.list.last_id())
+    }
+
+    /// Bring the index and the folder to the same state. Returns a problem that does not stop the open.
+    fn mend(&mut self, folder: &StateFolder) -> Result<Option<String>, String> {
+        if self.error.is_some() {
+            if !self.data.is_empty() {
+                keep_copy(folder, PRINTER_FILE, &self.data)?;
+            }
+            self.strays.adopt(&self.copies, &mut self.list)?;
+            return Ok(None);
+        }
+        if self.data.is_empty() {
+            self.data = self.list.to_json();
+            folder
+                .replace(PRINTER_FILE, &self.data)
+                .map_err(|error| error.to_string())?;
+        }
+        let removed = self.strays.remove(&self.copies);
+        Ok(removed.err().map(|error| error.to_string()))
+    }
+}
+
+/// The tickets as they are on the disk.
+struct Tickets {
+    /// The content of the file. A new floor has none.
+    data: Vec<u8>,
+    list: TicketList,
+    /// The files that are not in the printer yet.
+    old: Vec<OldAttachment>,
+    is_old: bool,
+    error: Option<String>,
+    changes: Vec<String>,
+}
+
+impl Tickets {
+    fn read(folder: &StateFolder, printer: &Printer) -> Result<Self, String> {
+        let data = folder
+            .read(TICKETS_FILE)
+            .map_err(|error| error.to_string())?;
+        let new = data
+            .as_deref()
+            .and_then(|data| upgrade::tickets(data, printer.last_id()));
+        let is_old = new.is_some();
+        let (new, old) = new.unzip();
+        let old = old.unwrap_or_default();
+        let is_stored = |file| printer.has(file) || old.iter().any(|old| old.id == file);
+        let (mut error, mut changes) = (None, Vec::new());
+        let list = match new.as_ref().or(data.as_ref()) {
+            None => TicketList::default(),
+            Some(data) => TicketList::parse(data, is_stored).unwrap_or_else(|problem| {
+                let path = folder.file(TICKETS_FILE);
+                error = Some(format!("{}: {problem}", path.display()));
+                let (repaired, problems) = repair_tickets(data, is_stored);
+                changes = problems;
+                repaired
+            }),
+        };
+        Ok(Self {
+            data: data.unwrap_or_default(),
+            list,
+            old,
+            is_old,
+            error,
+            changes,
+        })
+    }
+
+    /// Write the new form. After that, nothing needs the old folder. It stays under another name if a file in it
+    /// is not in the printer.
+    fn save(&self, folder: &StateFolder, lost_file: bool) -> Result<(), String> {
+        let text = |error: office_core::state::StateError| error.to_string();
+        if self.error.is_some() {
+            keep_copy(folder, TICKETS_FILE, &self.data)?;
+        }
+        if self.error.is_some() || self.is_old {
+            let data = self.list.to_json();
+            folder.replace(TICKETS_FILE, &data).map_err(text)?;
+        }
+        let old = folder.file(OLD_TICKETS_FOLDER);
+        if lost_file && old.is_dir() {
+            let kept = damaged_name(OLD_TICKETS_FOLDER);
+            return std::fs::rename(&old, folder.file(&kept))
+                .map_err(|error| format!("{}: {error}", old.display()));
+        }
+        folder.remove_folder(OLD_TICKETS_FOLDER).map_err(text)
+    }
 }
 
 /// Add what is not in the files in the same form.

@@ -35,7 +35,7 @@ mod key {
     pub const PATHS: &str = "paths";
     pub const PATH: &str = "path";
     pub const JOB: &str = "job_id";
-    pub const TICKET: &str = "id";
+    pub const ID: &str = "id";
     pub const AGENTS: &str = "agents";
     pub const NAME: &str = "name";
 }
@@ -337,6 +337,15 @@ impl Tool {
                     None => file_names(strings(input, key::PATHS)),
                 };
             }
+            builtin::PRINTER_LIST => {
+                place(self, Icon::Printer, "PRINTER");
+                self.target = "List the files".into();
+            }
+            builtin::PRINTER_GET => {
+                place(self, Icon::Printer, "PRINTER");
+                let id = field(input, key::ID).map_or(0, body::integer);
+                self.target = format!("Read file #{id}");
+            }
             tools::LIST_AGENTS => {
                 place(self, Icon::Directory, "DIRECTORY");
                 self.target = "Look up the employees".into();
@@ -351,7 +360,7 @@ impl Tool {
                 }
             }
             name if is_ours && name.starts_with(TICKET_PREFIX) => {
-                let id = field(input, key::TICKET).map_or(0, body::integer);
+                let id = field(input, key::ID).map_or(0, body::integer);
                 self.target = match name {
                     builtin::TICKET_GET => format!("Read ticket #{id}"),
                     builtin::TICKET_PLAN => format!("Plan ticket #{id}"),
@@ -509,6 +518,8 @@ mod tests {
         assert_eq!(row(&stop).1, "Stop job #4");
         let print = call("attach_files", "", json!({"paths": ["/a/b.png", "c.txt"]}));
         assert_eq!(row(&print), ("PRINTER", "b.png, c.txt".into(), "".into()));
+        let get = call("clanker_printer_get", "", json!({"id": 3}));
+        assert_eq!(row(&get), ("PRINTER", "Read file #3".into(), "".into()));
         let files = ["/a/b.png".to_owned(), "c.txt".to_owned()];
         assert_eq!(Tool::of_files(&files).target, row(&print).1);
         let mut list = call("list_agents", "", Value::Null);

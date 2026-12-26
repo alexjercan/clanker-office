@@ -122,11 +122,25 @@ impl Folders {
     }
 }
 
+/// SHA-256 of data that comes in parts.
+#[derive(Clone, Default)]
+pub struct Hasher(Sha256);
+
+impl Hasher {
+    pub fn update(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+
+    pub fn finish(self) -> String {
+        let hash = self.0.finalize();
+        hash.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+}
+
 pub fn sha256_hex(data: &[u8]) -> String {
-    Sha256::digest(data)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    let mut hasher = Hasher::default();
+    hasher.update(data);
+    hasher.finish()
 }
 
 /// The full path of a file or folder that exists, without links.
@@ -281,10 +295,37 @@ impl StateFolder {
         self.create_or_open(name, OpenOptions::new().append(true))
     }
 
+    /// Make a complete file of `create_file` read-only and give it its last name. After a crash the file is
+    /// complete, or it still has its first name.
+    pub fn seal(&self, file: &File, from: &str, to: &str) -> Result<()> {
+        let path = self.file(to);
+        let protect = || {
+            let mut access = file.metadata()?.permissions();
+            access.set_readonly(true);
+            file.set_permissions(access)
+        };
+        protect()
+            .and_then(|()| file.sync_all())
+            .and_then(|()| fs::rename(self.file(from), &path))
+            .and_then(|()| private::sync_folder(&self.path))
+            .map_err(StateError::io(&path))
+    }
+
+    /// The names of all files and folders in it.
+    pub fn names(&self) -> Result<Vec<String>> {
+        let entries = fs::read_dir(&self.path).map_err(StateError::io(&self.path))?;
+        entries
+            .map(|entry| {
+                let entry = entry.map_err(StateError::io(&self.path))?;
+                Ok(entry.file_name().to_string_lossy().into_owned())
+            })
+            .collect()
+    }
+
     /// Remove a file. A missing file is not an error.
     pub fn remove(&self, name: &str) -> Result<()> {
         let path = self.file(name);
-        match fs::remove_file(&path) {
+        match private::permit_removal(&path).and_then(|()| fs::remove_file(&path)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 Err(StateError::io(&path)(error))
             }
@@ -412,6 +453,17 @@ mod tests {
             .unwrap();
         assert!(folder.create_new("x").unwrap().is_none());
         assert_eq!(folder.read("x").unwrap().unwrap(), b"n");
+        let mut part = folder.create_file("part").unwrap();
+        part.write_all(b"copy").unwrap();
+        folder.seal(&part, "part", "copy").unwrap();
+        drop(part);
+        assert_eq!(folder.read("copy").unwrap().unwrap(), b"copy");
+        assert!(fs::write(folder.file("copy"), b"new").is_err());
+        let mut names = folder.names().unwrap();
+        names.sort();
+        assert_eq!(names, ["copy", "x"]);
+        folder.remove("copy").unwrap();
+        assert_eq!(folder.names().unwrap(), ["x"]);
         let inner = StateFolder::create(folder.path().join("inner")).unwrap();
         inner.append("y", b"1").unwrap();
         folder.remove_folder("inner").unwrap();

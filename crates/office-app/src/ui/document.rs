@@ -21,7 +21,7 @@ const HOVER_LIGHT: f32 = 0.12;
 pub const CHIP_ROWS: usize = 2;
 const LOADING: &str = "Loading...";
 const NO_SIZE: &str = "...";
-const NOT_READABLE: &str = "not readable";
+pub const NOT_READABLE: &str = "not readable";
 const REMOVE_MARK: &str = "x";
 /// The controls.
 pub const OPEN_FILE: &str = "Open file";
@@ -129,7 +129,8 @@ fn embed(ui: &Ui, file: &File, width: f32) -> Embed {
 }
 
 impl Document {
-    pub fn draw(&mut self, ui: &mut Ui, area: Rect, paper: Paper) {
+    /// Returns the index of the file that the user clicks.
+    pub fn draw(&mut self, ui: &mut Ui, area: Rect, paper: Paper) -> Option<usize> {
         let Paper {
             name,
             text,
@@ -171,6 +172,7 @@ impl Document {
             let height = height as f32;
             draw(ui, Rect { y, height, ..view });
         }
+        let mut clicked = None;
         for block in &rows.blocks {
             let place = Rect::at(
                 origin.0 + block.column as i32 * ui.cell,
@@ -187,7 +189,7 @@ impl Document {
             {
                 continue;
             }
-            draw_block(ui, block, place, files);
+            clicked = clicked.or(draw_block(ui, block, place, files));
         }
         let theme = &ui.theme;
         let ink = Ink {
@@ -200,11 +202,14 @@ impl Document {
         };
         ui.rows(rows, &ink, view, origin, view.right() as i32);
         ui.end_scroll();
+        clicked
     }
 }
 
-fn draw_block(ui: &mut Ui, block: &Block, place: Rect, files: &[File]) {
-    let file = files.iter().find(|file| file.name == block.name);
+/// Returns the index of its file after a click.
+fn draw_block(ui: &mut Ui, block: &Block, place: Rect, files: &[File]) -> Option<usize> {
+    let index = files.iter().position(|file| file.name == block.name);
+    let file = index.map(|index| &files[index]);
     match block.kind {
         BlockKind::Code => {
             let pad = CODE_PAD as f32;
@@ -215,9 +220,10 @@ fn draw_block(ui: &mut Ui, block: &Block, place: Rect, files: &[File]) {
             };
             let color = ui.theme.border;
             ui.outline(area, (ui.border / 2).max(1), color);
+            None
         }
         BlockKind::File { is_start } => {
-            let Some(file) = file else { return };
+            let file = file?;
             let theme = &ui.theme;
             let (border, mut fill) = (theme.button_border, theme.button);
             if ui.hovers(place) {
@@ -229,14 +235,14 @@ fn draw_block(ui: &mut Ui, block: &Block, place: Rect, files: &[File]) {
                 let kind = FileKind::of(Path::new(file.name)) as usize;
                 ui.image(assets::Sheet::FileIcons, kind, icon);
             }
-            open(ui, OPEN_FILE, file, place);
+            index.filter(|_| ui.is_clicked(OPEN_FILE, file.name, place))
         }
         BlockKind::Image => {
-            let Some(file) = file else { return };
+            let file = file?;
             let Some(pixels) = file.image().cloned() else {
                 let color = ui.theme.muted;
                 ui.label(LOADING, place, color);
-                return;
+                return None;
             };
             let b = ui.border as f32;
             let (width, height) = image_size(ui, &pixels, place.width);
@@ -249,17 +255,8 @@ fn draw_block(ui: &mut Ui, block: &Block, place: Rect, files: &[File]) {
                 target: area.shrink(b),
                 tint: canvas::WHITE,
             });
-            open(ui, IMAGE, file, area);
+            index.filter(|_| ui.is_clicked(IMAGE, file.name, area))
         }
-    }
-}
-
-/// A click opens the file in its default application.
-fn open(ui: &mut Ui, name: &str, file: &File, area: Rect) {
-    if let Some(path) = file.path
-        && ui.is_clicked(name, file.name, area)
-    {
-        ui.opened = Some(path.to_owned());
     }
 }
 

@@ -41,6 +41,11 @@ pub fn is_private_file(file: &File) -> io::Result<bool> {
     Ok(meta.is_file() && meta.nlink() == 1 && is_own(&meta))
 }
 
+/// The access of the folder is enough to remove a read-only file.
+pub fn permit_removal(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 /// Make a rename permanent.
 pub fn sync_folder(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()

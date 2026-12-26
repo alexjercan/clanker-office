@@ -18,7 +18,7 @@ const TODO_TOOLS: [&str; 6] = [
     builtin::TODO_UPDATE,
     builtin::TODO_DELETE,
 ];
-const OTHER_TOOLS: [&str; 16] = [
+const OTHER_TOOLS: [&str; 18] = [
     tools::LIST_AGENTS,
     tools::LIST_SKILLS,
     tools::SEND_MESSAGE,
@@ -26,6 +26,8 @@ const OTHER_TOOLS: [&str; 16] = [
     tools::ASK_USER,
     builtin::ATTACH_FILES,
     builtin::PREVIEW_FILE,
+    builtin::PRINTER_LIST,
+    builtin::PRINTER_GET,
     builtin::BACKGROUND_START,
     builtin::BACKGROUND_LIST,
     builtin::BACKGROUND_OUTPUT,

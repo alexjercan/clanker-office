@@ -7,7 +7,6 @@ use office_core::harness::Harness;
 use office_core::ids::AgentId;
 use serde_json::json;
 use std::fs;
-use std::path::Path;
 use std::thread::sleep;
 
 #[test]
@@ -32,27 +31,6 @@ fn an_agent_claims_a_todo_of_the_user() {
     );
     sleep(MOMENT);
     screen.save("whiteboard");
-}
-
-#[test]
-fn a_file_of_an_agent_opens_from_the_printer() {
-    let (world, screen, _app) = office(&[form("Boss", Harness::Agy, None)]);
-    let opened = world.path("opened");
-    let script = format!("#!/bin/sh\nprintf %s \"$1\" > '{}'\n", opened.display());
-    world.install("xdg-open", &script);
-    let mcp = wake_boss(&world, &screen, Harness::Agy);
-    let file = world.project().join("notes.txt");
-    fs::write(&file, "Some notes\n").unwrap();
-    mcp.ok("attach_files", json!({"paths": [file]}));
-    screen.click(PRINTER);
-    screen.wait_window();
-    sleep(MOMENT);
-    screen.save("printer");
-    screen.click(OPEN_FILE);
-    until("the default application starts", || {
-        let path = fs::read_to_string(&opened).ok()?;
-        (Path::new(&path) == file).then_some(())
-    });
 }
 
 #[test]

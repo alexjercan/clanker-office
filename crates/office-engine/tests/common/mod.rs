@@ -17,8 +17,9 @@ use office_core::api::{
 };
 use office_core::harness::{AgentConfig, Harness};
 use office_core::ids::{AgentId, FloorId, TodoId};
+use office_core::printer::FILES_FOLDER;
 use office_core::resources::Resources;
-use office_core::state::Folders;
+use office_core::state::{Folders, StateFolder};
 use office_core::todo::{TodoChange, TodoFields};
 use office_core::transcript::{Record, RecordBody, ToolState};
 use office_engine::{Office, OfficeOptions};
@@ -286,6 +287,14 @@ impl Floor<'_> {
 
     pub fn agent(&self, id: AgentId) -> AgentView {
         self.view().agent(id).expect("the agent exists").clone()
+    }
+
+    /// The names of all files in the folder of the printer.
+    pub fn copies(&self) -> Vec<String> {
+        let folder = StateFolder::open(self.state_folder().join(FILES_FOLDER));
+        let mut names = folder.unwrap().expect("the folder exists").names().unwrap();
+        names.sort();
+        names
     }
 
     pub fn run(&self, command: Command) -> Outcome {

@@ -12,9 +12,10 @@ use office_core::api::{Command, OfficeApi, OpenAnswer, OpenState, TicketChange};
 use office_core::event::TicketEvent;
 use office_core::harness::Harness;
 use office_core::ids::{AgentId, TicketId, TodoId};
+use office_core::printer::FileOwner;
 use office_core::ticket::{
-    NewAttachment, TICKETS_FILE, TICKETS_FOLDER, TicketForm, TicketHandler, TicketList,
-    TicketOrigin, TicketState, TicketStatus, TicketView,
+    NewAttachment, TICKETS_FILE, TicketForm, TicketHandler, TicketList, TicketOrigin, TicketState,
+    TicketStatus, TicketView,
 };
 use office_core::todo::{TodoChange, TodoFields, TodoStatus};
 use office_core::transcript::{RecordBody, TICKET_RECEIVED};
@@ -78,21 +79,6 @@ fn history(floor: &Floor<'_>, id: TicketId) -> Vec<(TicketStatus, Option<AgentId
         .iter()
         .map(|line| (line.status, line.agent))
         .collect()
-}
-
-/// The names of the files of a ticket on the disk.
-fn files(floor: &Floor<'_>, id: TicketId) -> Vec<String> {
-    let folder = floor
-        .state_folder()
-        .join(TICKETS_FOLDER)
-        .join(id.to_string());
-    let Ok(files) = fs::read_dir(folder) else {
-        return Vec::new();
-    };
-    let name = |file: std::io::Result<fs::DirEntry>| file.unwrap().file_name();
-    let mut names: Vec<String> = files.map(|f| name(f).into_string().unwrap()).collect();
-    names.sort();
-    names
 }
 
 fn set_handler(floor: &Floor<'_>, handler: TicketHandler) {
@@ -264,12 +250,12 @@ fn a_browser_comment_becomes_a_ticket_and_its_to_dos_end_it() {
         "Make it red\nAnd bigger.\n\n![screenshot.png](attachment:screenshot.png)\n\n\
          > Buy now\n\n```html\n<b>Buy</b>\n```"
     );
-    let folder = second
-        .state_folder()
-        .join(TICKETS_FOLDER)
-        .join(id.to_string());
+    let printer = second.view().printer.clone();
+    let stored = printer.get(view.attachments[0].file).unwrap();
+    assert_eq!(stored.file.owner, FileOwner::Browser);
+    assert_eq!(stored.tickets, [ticket_id]);
     let screenshot = view.attachments[0].path.clone();
-    assert_eq!(screenshot, folder.join("screenshot.png"));
+    assert_eq!(screenshot, stored.path);
     assert_eq!(fs::read(&screenshot).unwrap(), b"\x89PNG\r\n\x1a\n\0");
     assert!(
         second.prompts(lead).is_empty(),
@@ -336,8 +322,9 @@ fn a_browser_comment_becomes_a_ticket_and_its_to_dos_end_it() {
 
     change(&second, TicketChange::Delete { ticket: ticket_id });
     assert!(second.view().tickets.tickets.is_empty());
-    until("the files are gone", || (!folder.exists()).then_some(()));
-    assert!(folder.parent().unwrap().exists());
+    let left = second.view().printer.clone();
+    let left = &left.get(stored.file.id).unwrap().file;
+    assert!(left.dangling_since.is_some() && screenshot.exists());
     assert!(first.view().tickets.tickets.is_empty());
 }
 
@@ -543,7 +530,7 @@ fn a_ticket_is_new_after_a_crash_in_planning() {
     wait_row(&floor, ada, "#1: Colors");
     // The prompt is out, so the disk knows it. A kill at this moment leaves exactly this file.
     let crashed = fs::read(&file).unwrap();
-    let mut list = TicketList::parse(&crashed).unwrap();
+    let mut list = TicketList::parse(&crashed, |_| true).unwrap();
     assert_eq!(
         list.get(number(1)).unwrap().state,
         TicketState::Planning { handler: ada }
@@ -616,8 +603,8 @@ fn a_disk_error_loses_no_ticket_in_silence() {
         assert_eq!(status["error"], "Could not save the tickets.");
     });
     assert!(floor.view().tickets.tickets.is_empty());
-    let left = fs::read_dir(folder.join(TICKETS_FOLDER)).unwrap();
-    assert_eq!(left.count(), 0, "no files without a ticket");
+    assert!(floor.copies().is_empty(), "no files without a ticket");
+    assert!(floor.view().printer.newest().is_empty());
     fs::remove_dir_all(&file).unwrap();
     until("the disk works again", || {
         save(&floor, None, form("Good")).ok()
@@ -625,7 +612,7 @@ fn a_disk_error_loses_no_ticket_in_silence() {
 }
 
 #[test]
-fn a_ticket_has_its_own_copies_of_its_files() {
+fn the_printer_has_the_files_of_a_ticket() {
     let world = World::new();
     let floor = world.open();
     let ada = floor.hire("Ada", Harness::Claude, None);
@@ -663,16 +650,14 @@ fn a_ticket_has_its_own_copies_of_its_files() {
     assert_eq!(view.attachments.len(), 1);
     assert_eq!(view.attachments[0].name, "my-shot.png");
     assert_eq!(fs::read_to_string(&view.attachments[0].path).unwrap(), "c");
-    until("the old files are gone", || {
-        (files(&floor, id).len() == 1).then_some(())
-    });
+    assert_eq!(floor.copies().len(), 3, "the old files stay for a day");
 
     // A copy that fails makes no ticket and leaves no file.
     let good = world.path("good.txt");
     fs::write(&good, "x").unwrap();
     for (path, error) in [
         (world.path("missing.txt"), "missing.txt"),
-        (world.path("a"), "It is not a file."),
+        (world.path("a"), "It is not a file"),
     ] {
         let mut new = form("Bad");
         new.attach = [good.clone(), path]
@@ -689,8 +674,8 @@ fn a_ticket_has_its_own_copies_of_its_files() {
     }
     assert_eq!(floor.view().tickets.tickets.len(), 1);
     assert_eq!(ticket(&floor, id).ticket.title, "Shots");
-    assert_eq!(files(&floor, id).len(), 1);
-    assert!(files(&floor, number(2)).is_empty());
+    assert_eq!(floor.copies().len(), 3);
+    assert_eq!(floor.view().printer.newest().len(), 3);
     assert_eq!(create(&floor, "Next"), number(2));
 
     // The agent gets the path, and the ticket can change again after a new try.

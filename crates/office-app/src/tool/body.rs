@@ -1,7 +1,7 @@
 //! The text and the cards of an open tool call.
 
 use office_core::agent::DESK_COUNT;
-use office_core::ids::{AgentId, JobId};
+use office_core::ids::{AgentId, FileId, JobId};
 use office_core::todo::{TodoStatus, key as todo};
 use office_core::transcript::{ToolCall, ToolReport, ToolState};
 use office_machines::builtin;
@@ -64,6 +64,8 @@ pub enum Item {
     File {
         name: String,
         path: String,
+        /// The copy in the printer. An old record has none.
+        stored: Option<FileId>,
     },
 }
 
@@ -527,10 +529,11 @@ impl Body {
     }
 }
 
-pub fn file_item(path: &str) -> Item {
+pub fn file_item(path: &str, stored: Option<FileId>) -> Item {
     Item::File {
         name: base_name(path).to_owned(),
         path: path.to_owned(),
+        stored,
     }
 }
 

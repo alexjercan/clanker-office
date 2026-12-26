@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use office_core::printer::FileData;
 use office_core::ticket::{
     ATTACHMENT_LINK, AttachmentData, BrowserPage, NewAttachment, TicketForm, title_of,
 };
@@ -48,7 +49,7 @@ pub fn read(nonce: &str, message: &Value) -> Result<(TicketForm, BrowserPage), S
         let image = text(message, "image", IMAGE_MAX).ok_or(ERROR_INVALID)?;
         form.attach.push(NewAttachment {
             name: SCREENSHOT.to_owned(),
-            data: AttachmentData::Bytes(png(image).ok_or(ERROR_IMAGE)?),
+            data: AttachmentData::New(FileData::Bytes(png(image).ok_or(ERROR_IMAGE)?)),
         });
     }
     form.body = body(message, !form.attach.is_empty()).ok_or(ERROR_INVALID)?;

@@ -266,67 +266,6 @@ fn list_skills_reads_the_attached_skills() {
 }
 
 #[test]
-fn files_appear_in_the_printer_and_the_transcript() {
-    let world = World::new();
-    let project = world.project();
-    fs::write(project.join("a.txt"), "a").unwrap();
-    fs::write(project.join("b.png"), "b").unwrap();
-    let floor = world.open();
-    let ada = floor.hire("Ada", Harness::Claude, None);
-    let mcp = world.mcp(Harness::Claude);
-    mcp.ok(
-        "attach_files",
-        json!({"paths": ["a.txt", project.join("b.png")]}),
-    );
-    mcp.ok("preview_file", json!({"path": "b.png"}));
-    let files = floor.agent(ada).files;
-    let path = |name: &str| project.canonicalize().unwrap().join(name);
-    assert_eq!(files.len(), 2);
-    assert_eq!(
-        (&files[0].path, &files[1].path),
-        (&path("a.txt"), &path("b.png"))
-    );
-    let shown = floor.texts(ada, |body| match body {
-        RecordBody::Attach { paths } => Some(format!("attach {}", paths.len())),
-        RecordBody::Preview { paths } => Some(format!("preview {}", paths.len())),
-        _ => None,
-    });
-    assert_eq!(shown, ["attach 2", "preview 1"]);
-    let events = floor.api.drain_events().events;
-    let printed = events
-        .iter()
-        .filter(|event| matches!(event.activity, Activity::PresentFiles { .. }));
-    assert_eq!(printed.count(), 2);
-
-    assert_eq!(
-        mcp.error("attach_files", json!({"paths": ["none.txt"]})),
-        "A file path could not be resolved."
-    );
-    assert_eq!(
-        mcp.error("preview_file", json!({"path": "."})),
-        "A path is not a readable regular file."
-    );
-    let detach = Command::DetachFile {
-        agent: ada,
-        path: path("a.txt"),
-    };
-    floor.run(detach.clone());
-    assert_eq!(floor.agent(ada).files.len(), 1);
-    assert!(floor.error(detach).contains("not in the list"));
-    assert!(path("a.txt").exists(), "the file on the disk stays");
-
-    // A temporary file that is gone leaves the list. The conversation keeps its record.
-    let temporary = world.path("tmp").canonicalize().unwrap().join("c.txt");
-    fs::write(&temporary, "c").unwrap();
-    mcp.ok("attach_files", json!({"paths": [temporary]}));
-    assert_eq!(floor.agent(ada).files.len(), 2);
-    fs::remove_file(&temporary).unwrap();
-    floor.until("the file leaves the list", ada, |agent| {
-        agent.files.len() == 1
-    });
-}
-
-#[test]
 fn to_do_tools_change_the_list_and_the_change_is_on_the_disk() {
     let world = World::new();
     let floor = world.open();

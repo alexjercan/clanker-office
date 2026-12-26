@@ -3,15 +3,15 @@
 use office_core::agent::{AWAY_USER_HINT, AgentError, Desk, ProcessState, TurnState};
 use office_core::api::{AgentForm, Outcome};
 use office_core::content::check_skills;
-use office_core::floor::{InitialPrompt, PresentedFile, QueuedMessage};
+use office_core::floor::{InitialPrompt, QueuedMessage};
 use office_core::harness::{AUTO_COMPACT_MAX, AgentConfig, Harness, PI_MODEL_SEPARATOR, Thinking};
 use office_core::host::{AgentEdit, PresentKind};
-use office_core::ids::{AgentId, MessageId, QuestionId};
+use office_core::ids::{AgentId, FileId, MessageId, QuestionId};
 use office_core::question::{Answer, DismissReason, Question, QuestionItem};
 use office_core::text::{clean_name, has_control_characters};
 use office_core::time;
 use office_core::transcript::RecordBody;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::agent::{Agent, Origin, SteerOrigin};
 use crate::state::State;
@@ -146,7 +146,6 @@ impl State {
         if let Some(agent) = self.agent_mut(id) {
             agent.session = None;
             agent.transcript.clear();
-            agent.files.clear();
             agent.side_questions.clear();
             agent.notices.clear();
             agent.context = Default::default();
@@ -417,41 +416,26 @@ impl State {
 
     // Files.
 
-    pub fn present_files(
+    /// The files are in the printer and on the disk already.
+    pub fn show_files(
         &mut self,
         id: AgentId,
         kind: PresentKind,
-        files: Vec<PathBuf>,
+        paths: &[PathBuf],
+        files: Vec<FileId>,
     ) -> Result<(), String> {
         let agent = self.agent_mut(id).ok_or(text::UNKNOWN_AGENT)?;
-        let at = time::now();
-        for path in &files {
-            agent.files.retain(|file| file.path != *path);
-            agent.files.push(PresentedFile {
-                path: path.clone(),
-                at,
-            });
-        }
-        let paths = files
-            .iter()
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect();
+        let paths = paths.iter().map(|path| path.to_string_lossy().into_owned());
+        let paths = paths.collect();
         let body = match kind {
-            PresentKind::Attach => RecordBody::Attach { paths },
-            PresentKind::Preview => RecordBody::Preview { paths },
+            PresentKind::Attach => RecordBody::Attach { paths, files },
+            PresentKind::Preview => RecordBody::Preview { paths, files },
         };
-        agent.transcript.push(Some(at), body);
+        agent.transcript.push(Some(time::now()), body);
         if agent.turn.is_busy() && agent.turn != TurnState::Compacting {
             agent.current.has_reply = true;
         }
         Ok(())
-    }
-
-    pub fn detach_file(&mut self, id: AgentId, path: &Path) -> Done {
-        let agent = self.agent_mut(id).ok_or(text::UNKNOWN_AGENT)?;
-        let index = agent.files.iter().position(|file| file.path == path);
-        agent.files.remove(index.ok_or(text::FILE_GONE)?);
-        Ok(Outcome::Done)
     }
 
     /// The complete form for an edit that names only some values.

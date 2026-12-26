@@ -8,16 +8,17 @@ use std::thread::sleep;
 use office_core::harness::Harness;
 use office_core::ids::TicketId;
 use office_core::ticket::{
-    TICKETS_FILE, TICKETS_FOLDER, Ticket, TicketHandler, TicketList, TicketOrigin, TicketStatus,
+    TICKETS_FILE, Ticket, TicketHandler, TicketList, TicketOrigin, TicketStatus,
 };
 use office_core::todo::TodoTree;
 use serde_json::json;
 
 use crate::drop::drop_files;
+use crate::printer::{copy_path, stored};
 use crate::screen::*;
 use crate::world::*;
 
-const NEW_TICKET: (u32, u32) = (174, 38);
+pub const NEW_TICKET: (u32, u32) = (174, 38);
 const HIDE_DONE: (u32, u32) = (249, 38);
 const GOES_TO: (u32, u32) = (717, 38);
 /// The rows of the open selector.
@@ -26,31 +27,36 @@ const HANDLER_STEP: u32 = 23;
 /// The tabs. A finished one is wider.
 const X_NEW: (u32, u32) = (492, 96);
 const X_PLANNING: (u32, u32) = (568, 96);
-const DESCRIPTION: (u32, u32) = (650, 300);
+pub const DESCRIPTION: (u32, u32) = (650, 300);
 const WRITE: (u32, u32) = (741, 125);
 const PREVIEW: (u32, u32) = (794, 125);
 /// The buttons at the bottom.
-const LEFT_BUTTON: (u32, u32) = (500, 421);
-const RIGHT_BUTTON: (u32, u32) = (803, 421);
+pub const LEFT_BUTTON: (u32, u32) = (500, 421);
+pub const RIGHT_BUTTON: (u32, u32) = (803, 421);
 const KEEP: (u32, u32) = (720, 421);
 /// The first chip, and the button after one chip.
-const FIRST_CHIP: (u32, u32) = (520, 390);
+pub const FIRST_CHIP: (u32, u32) = (520, 390);
 const ATTACH: (u32, u32) = (640, 390);
 const PATH: (u32, u32) = (700, 69);
 const FIRST_ENTRY: (u32, u32) = (600, 98);
 /// The right part of the window.
-const PANE: ((usize, usize), (usize, usize)) = ((470, 60), (350, 380));
+pub const PANE: ((usize, usize), (usize, usize)) = ((470, 60), (350, 380));
 const LIST: ((usize, usize), (usize, usize)) = ((140, 60), (320, 380));
 
-fn list(world: &World) -> TicketList {
+pub fn list(world: &World) -> TicketList {
     let data = fs::read(world.state(&world.project()).join(TICKETS_FILE));
     data.map_or_else(
         |_| TicketList::default(),
-        |data| TicketList::parse(&data).unwrap(),
+        |data| TicketList::parse(&data, |_| true).unwrap(),
     )
 }
 
-fn wait_ticket(world: &World, id: u32, what: &str, is_it: impl Fn(&Ticket) -> bool) -> Arc<Ticket> {
+pub fn wait_ticket(
+    world: &World,
+    id: u32,
+    what: &str,
+    is_it: impl Fn(&Ticket) -> bool,
+) -> Arc<Ticket> {
     let id = TicketId::new(id).unwrap();
     until(what, || {
         let list = list(world);
@@ -63,14 +69,14 @@ fn status(ticket: &Ticket) -> TicketStatus {
     ticket.status(&TodoTree::default()).0
 }
 
-fn open(screen: &Screen) {
+pub fn open(screen: &Screen) {
     screen.click(TICKETS);
     screen.wait_window();
     sleep(MOMENT);
 }
 
 /// Write a ticket in the open window.
-fn create(screen: &Screen, title: &str, text: &str) {
+pub fn create(screen: &Screen, title: &str, text: &str) {
     screen.click(NEW_TICKET);
     screen.write(title);
     screen.key("Tab");
@@ -80,7 +86,7 @@ fn create(screen: &Screen, title: &str, text: &str) {
 }
 
 /// The picture of a part changes after an action.
-fn changes(screen: &Screen, part: ((usize, usize), (usize, usize)), act: impl FnOnce()) {
+pub fn changes(screen: &Screen, part: ((usize, usize), (usize, usize)), act: impl FnOnce()) {
     let before = screen.area(part.0, part.1);
     act();
     until("the picture changes", || {
@@ -176,7 +182,7 @@ fn connections(world: &World, harness: Harness) -> usize {
 }
 
 /// A picture with one color.
-fn png(width: u32, height: u32) -> Vec<u8> {
+pub fn png(width: u32, height: u32) -> Vec<u8> {
     let pixels = [0x30, 0x90, 0xd0, 0xff].repeat((width * height) as usize);
     office_app::preview::Pasted::new(width, height, pixels)
         .unwrap()
@@ -256,12 +262,19 @@ fn files_go_into_a_ticket_in_each_way() {
         ticket.body,
         format!("{shot} a@b.c {notes} {shot}{image} {trace}")
     );
-    let folder = world.state(&world.project()).join(TICKETS_FOLDER).join("1");
-    let read = |name: &str| fs::read(folder.join(name)).unwrap();
+    let copy = |name: &str| {
+        let mut files = ticket.attachments.iter();
+        let file = files.find(|file| file.name == name).unwrap().file;
+        stored(&world)
+            .get(file)
+            .map(|file| copy_path(&world, file))
+            .unwrap()
+    };
+    let read = |name: &str| fs::read(copy(name)).unwrap();
     assert_eq!(read("shot.png"), png(60, 30));
     assert_eq!(read("notes.md"), b"# Notes");
     assert_eq!(read("trace.txt"), b"a trace");
-    let pasted = image_size(&folder.join("image.png"));
+    let pasted = image_size(&copy("image.png"));
     assert_eq!(pasted, (50, 20));
     sleep(MOMENT);
     screen.save("tickets-with-files");
@@ -269,7 +282,7 @@ fn files_go_into_a_ticket_in_each_way() {
 }
 
 /// The width and the height in the header of a PNG file.
-fn image_size(path: &Path) -> (u32, u32) {
+pub fn image_size(path: &Path) -> (u32, u32) {
     let data = fs::read(path).unwrap();
     let number = |at: usize| u32::from_be_bytes(data[at..at + 4].try_into().unwrap());
     (number(16), number(20))

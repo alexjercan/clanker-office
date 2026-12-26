@@ -322,7 +322,9 @@ fn presented_files(
         .records()
         .iter()
         .flat_map(|record| match &record.body {
-            RecordBody::Attach { paths } | RecordBody::Preview { paths } => paths.as_slice(),
+            RecordBody::Attach { paths, .. } | RecordBody::Preview { paths, .. } => {
+                paths.as_slice()
+            }
             _ => &[],
         })
         .collect();
@@ -494,9 +496,11 @@ fn convert_record(record: &str, harness: Harness) -> Result<(Option<i64>, Record
         },
         OldLabel::Attach => RecordBody::Attach {
             paths: json::parse(text.as_bytes())?,
+            files: Vec::new(),
         },
         OldLabel::Preview => RecordBody::Preview {
             paths: json::parse(text.as_bytes())?,
+            files: Vec::new(),
         },
         OldLabel::Tool => unreachable!("tool records return above"),
     };

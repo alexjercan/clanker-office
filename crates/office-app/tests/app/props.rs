@@ -1,15 +1,13 @@
 //! The windows of the whiteboard, the server rack and the printer.
 
 use std::fs;
-use std::path::Path;
 use std::sync::Arc;
 
 use office_app::input::Key;
-use office_app::ui::canvas::{Draw, Picture, Point};
-use office_app::ui::prop::Page;
+use office_app::ui::canvas::Point;
 use office_core::agent::Desk;
 use office_core::api::{Command, FloorApi};
-use office_core::floor::PresentedFile;
+
 use office_core::ids::{JobId, TodoId};
 use office_core::job::{JobState, JobView};
 use office_core::todo::{TodoChange, TodoFields, TodoRecord, TodoStatus};
@@ -19,7 +17,7 @@ use crate::common::{FakeFloor, agent_id, todos};
 use crate::desktop::{Desktop, FLOOR, FRAME, HELD, PROJECT, floor};
 
 const UNSAVED: &str = "Save or discard your changes first.";
-const DETACH: &str = "\u{d7} Detach";
+
 const DELETE_JOB: &str = "\u{d7} Delete";
 /// Beside each window, but in the room.
 const OUTSIDE: Point = Point { x: 2.0, y: 2.0 };
@@ -54,7 +52,7 @@ fn status(status: TodoStatus) -> TodoFields {
 }
 
 impl Desktop {
-    fn close(&mut self) {
+    pub fn close(&mut self) {
         self.key(Key::KEY_ESCAPE);
         assert!(!self.has_window(), "{}", self.text());
     }
@@ -434,245 +432,28 @@ fn the_rack_shows_output_and_stops_jobs() {
     desktop.sees(&["No jobs"]);
 }
 
-/// The files of a printer in a private folder.
-struct Files {
-    folder: tempfile::TempDir,
-    floor: Arc<FakeFloor>,
-}
-
-impl Files {
-    fn new() -> Self {
-        Self {
-            folder: tempfile::tempdir().unwrap(),
-            floor: ada_bob(),
-        }
-    }
-
-    fn path(&self, name: &str) -> std::path::PathBuf {
-        self.folder.path().join(name)
-    }
-
-    fn present(&self, agent: u32, name: &str, at: i64) {
-        let path = self.path(name);
-        self.floor
-            .change_agent(agent, |agent| agent.files.push(PresentedFile { path, at }));
-    }
-}
-
-impl Desktop {
-    /// Another thread reads the file.
-    pub fn until(&mut self, label: &str, check: impl Fn(&Self) -> bool) {
-        for _ in 0..1000 {
-            self.wait(0.1);
-            if check(self) {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        panic!("{label}:\n{}", self.text());
-    }
-
-    pub fn settle(&mut self) {
-        self.until("the file is there", |desktop| !desktop.app.is_loading());
-    }
-
-    fn show_file(&mut self, name: &str) {
-        self.press("File", name);
-        self.settle();
-    }
-
-    /// The size of the picture in the window.
-    fn picture(&self) -> Option<(f32, f32)> {
-        let mut commands = self.app.ui.canvas.commands.iter();
-        commands.find_map(|command| match command {
-            Draw::Image {
-                picture: Picture::Pixels(_),
-                source,
-                ..
-            } => Some((source.width, source.height)),
-            _ => None,
-        })
-    }
-
-    fn preview_row(&self) -> usize {
-        match self.app.prop().map(|prop| prop.page()) {
-            Some(Page::Printer(files)) => files.scroll(),
-            page => panic!("{page:?}"),
-        }
-    }
-}
-
-fn picture(path: &Path, width: u32, height: u32) {
-    let picture = image::RgbImage::from_pixel(width, height, image::Rgb([200, 90, 40]));
-    picture.save(path).unwrap();
-}
-
-#[test]
-fn the_printer_has_the_newest_file_first() {
-    let files = Files::new();
-    let text: String = (0..LINES).map(|i| format!("Line {i}\n")).collect();
-    fs::write(files.path("report.md"), format!("# Report\n{text}")).unwrap();
-    picture(&files.path("picture.png"), 120, 80);
-    let mut desktop = Desktop::new(std::slice::from_ref(&files.floor));
-    let now = desktop.now;
-    desktop.point(desktop.prop(&PropKind::Printer));
-    desktop.sees(&["Printer", "files of all agents"]);
-    desktop.open(&PropKind::Printer);
-    desktop.sees(&["No agent has presented a file."]);
-    files.present(1, "report.md", now - 30);
-    files.present(1, "picture.png", now - 20);
-    files.present(1, "report.md", now - 20);
-    files.present(2, "picture.png", now - 10);
-    desktop.settle();
-    // Each file once for each agent.
-    assert_eq!(
-        desktop.items("File"),
-        ["picture.png", "report.md", "picture.png"]
-    );
-    desktop.sees(&["Files from the agents: 3"]);
-    desktop.show_file("report.md");
-    desktop.sees(&["# Report", "Line 1"]);
-    assert_eq!(desktop.picture(), None);
-    desktop.show_file("picture.png");
-    assert_eq!(desktop.picture(), Some((120.0, 80.0)));
-    desktop.sees(&["120 x 80"]);
-
-    // Detach removes one entry of one agent. The file stays on the disk.
-    desktop.press(DETACH, "report.md");
-    desktop.settle();
-    let path = files.path("report.md");
-    let agent = agent_id(1);
-    assert_eq!(
-        files.floor.take_commands(),
-        [Command::DetachFile {
-            agent,
-            path: path.clone()
-        }]
-    );
-    assert_eq!(desktop.items("File"), ["picture.png", "picture.png"]);
-    assert!(path.is_file() && desktop.message().is_empty());
-    // The last control is the entry of Ada. Bob presented the picture later.
-    desktop.press(DETACH, "picture.png");
-    desktop.settle();
-    assert_eq!(files.floor.view().agents[0].files, []);
-    assert_eq!(desktop.picture(), Some((120.0, 80.0)));
-    desktop.close();
-
-    // A file that the agent presents again is at the top.
-    files.present(1, "report.md", now);
-    desktop.open(&PropKind::Printer);
-    desktop.settle();
-    assert_eq!(desktop.items("File"), ["report.md", "picture.png"]);
-}
-
-#[test]
-fn a_file_opens_in_another_program_unless_it_is_gone() {
-    let files = Files::new();
-    fs::write(files.path("notes.txt"), "Some notes").unwrap();
-    let mut desktop = Desktop::new(std::slice::from_ref(&files.floor));
-    files.present(1, "notes.txt", desktop.now);
-    desktop.open(&PropKind::Printer);
-    desktop.settle();
-    desktop.press("Open", "");
-    let path = files.path("notes.txt");
-    assert_eq!(desktop.opened.as_deref(), Some(path.as_path()));
-    desktop.press("Copy path", "");
-    assert_eq!(desktop.copied.as_deref(), path.to_str());
-    assert_eq!(desktop.message(), "Copied the path.");
-
-    desktop.opened = None;
-    fs::remove_file(&path).unwrap();
-    desktop.until("the file is gone", |desktop| !desktop.shows("Some notes"));
-    if desktop.control("Open", "").is_some() {
-        desktop.press("Open", "");
-    }
-    assert_eq!(desktop.opened, None, "a file that is gone has no Open");
-    assert_eq!(desktop.items("File"), ["notes.txt"]);
-}
-
-#[test]
-fn the_printer_names_the_kind_of_a_file() {
-    let kinds = [
-        ("page.html", "Web page"),
-        ("drawing.svg", "Image"),
-        ("clip.mp4", "Video"),
-        ("bell.wav", "Sound"),
-        ("notes.txt", "Text"),
-        ("paper.pdf", "PDF"),
-        ("table.csv", "Data"),
-        ("tool.py", "Code"),
-        ("source.zip", "Archive"),
-        ("blob.bin", "File"),
-    ];
-    let files = Files::new();
-    let mut desktop = Desktop::new(std::slice::from_ref(&files.floor));
-    for (name, _) in kinds {
-        fs::write(files.path(name), "Example\n").unwrap();
-        files.present(1, name, desktop.now);
-    }
-    desktop.open(&PropKind::Printer);
-    for (name, kind) in kinds {
-        desktop.show_file(name);
-        desktop.sees(&[&format!("{kind}, presented Jan 01, 12:00")]);
-    }
-}
-
-#[test]
-fn the_bar_of_the_preview_follows_the_pointer() {
-    let files = Files::new();
-    let text: String = (0..LINES).map(|i| format!("Line {i}\n")).collect();
-    fs::write(files.path("report.md"), text).unwrap();
-    let mut desktop = Desktop::new(std::slice::from_ref(&files.floor));
-    files.present(1, "report.md", desktop.now);
-    desktop.open(&PropKind::Printer);
-    desktop.settle();
-    let view = desktop.control("Preview", "").unwrap();
-    let bar = view.right() - 5.0;
-    let middle = view.center().y;
-    desktop.hold(Point::new(bar, view.y + 6.0));
-    assert_eq!(desktop.preview_row(), 0);
-    desktop.drag_to(Point::new(bar, middle));
-    let half = desktop.preview_row();
-    assert!(half > 50, "{half}");
-    // The drag goes on outside the window.
-    desktop.drag_to(Point::new(5.0, 505.0));
-    let last = desktop.preview_row();
-    assert!(last > half + half / 2, "{half} {last}");
-    desktop.drag_to(Point::new(5.0, 5.0));
-    assert_eq!(desktop.preview_row(), 0);
-    desktop.point(Point::new(bar, middle));
-    assert_eq!(desktop.preview_row(), 0, "no drag after the release");
-    assert!(desktop.has_window());
-    // A click on the track jumps there.
-    desktop.click_at(Point::new(bar, view.bottom() - 4.0));
-    assert_eq!(desktop.preview_row(), last);
-    desktop.wheel(Point::new(bar, middle), 1.0);
-    let row = desktop.preview_row();
-    assert!(0 < row && row < last);
-}
-
 #[test]
 fn the_buttons_that_remove_something_are_red() {
-    let files = Files::new();
-    fs::write(files.path("notes.txt"), "Some notes").unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let notes = folder.path().join("notes.txt");
+    fs::write(&notes, "Some notes").unwrap();
+    let floor = &ada_bob();
     for theme in THEMES {
         for (size, height) in [((960, 512), 512), ((1920, 1052), 1052)] {
-            let floor = &files.floor;
             floor.set_theme(theme);
             floor.change(|view| {
                 for agent in &mut view.agents {
                     agent.jobs.clear();
-                    agent.files.clear();
                 }
             });
             let mut desktop = Desktop::new(std::slice::from_ref(floor));
             let now = desktop.now;
-            files.present(1, "notes.txt", now);
+            floor.present(1, &notes, now);
             start(floor, now, &job(1, 1, JobState::Running, 60, "server"));
             start(floor, now, &job(2, 1, JobState::Exited, 120, "short"));
             for (kind, rows, labels) in [
                 (PropKind::ServerRack, "Job", vec!["Stop", DELETE_JOB]),
-                (PropKind::Printer, "File", vec![DETACH]),
+                (PropKind::Printer, "File", vec!["Delete..."]),
             ] {
                 desktop.open(&kind);
                 desktop.size = size;

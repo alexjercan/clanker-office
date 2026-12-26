@@ -1,10 +1,9 @@
 //! The drawing of the conversation: messages, memos, and the cards of the tool calls.
 
-use std::path::PathBuf;
-
 use office_core::agent::Avatar;
 use office_core::api::AgentView;
-use office_core::ids::AgentId;
+use office_core::ids::{AgentId, FileId};
+use office_core::printer::PrinterView;
 use office_core::transcript::{RecordId, ToolState};
 
 use super::canvas::{Color, Rect, Shade};
@@ -46,6 +45,7 @@ const LEFT: &str = "Left the office";
 #[derive(Clone, Copy)]
 pub struct People<'a> {
     pub agents: &'a [AgentView],
+    pub printer: &'a PrinterView,
     /// The agent of this conversation.
     pub own: AgentId,
 }
@@ -781,7 +781,7 @@ impl Painter<'_> {
             match item {
                 Item::Agent { .. } => self.agent(item, card),
                 Item::Job { id, command, pill } => self.job(*id, command, pill, card),
-                Item::File { name, path } => over |= self.file(name, path, card),
+                Item::File { name, path, stored } => over |= self.file(name, path, *stored, card),
             }
         }
         over
@@ -878,7 +878,7 @@ impl Painter<'_> {
     }
 
     /// The name and the path of a file. Returns true if the pointer is on its button.
-    fn file(&mut self, name: &str, path: &str, area: Rect) -> bool {
+    fn file(&mut self, name: &str, path: &str, stored: Option<FileId>, area: Rect) -> bool {
         let theme = self.ui.theme.clone();
         let (cell, line, pad) = (self.ui.cell, self.ui.line, self.ui.border + CARD_GAP);
         self.ui.bordered(area, theme.tool_border, theme.tool);
@@ -886,7 +886,9 @@ impl Painter<'_> {
         let right = area.right() as i32 - pad;
         let (hover, clicked) = self.action(OPEN, OPEN, path, right, y + line / 2);
         if clicked {
-            self.ui.opened = Some(PathBuf::from(path));
+            // The agent can have changed or deleted its file. The copy is as it was.
+            let copy = stored.and_then(|file| self.people.printer.get(file));
+            self.ui.opened = Some(copy.map_or_else(|| path.into(), |view| view.path.clone()));
         }
         let space = (right - x) / cell - action_columns(OPEN) - 1;
         if space > 0 {

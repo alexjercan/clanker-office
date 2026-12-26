@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::harness::Harness;
-use crate::ids::{JobId, MessageId};
+use crate::ids::{FileId, JobId, MessageId};
 
 /// The name of the tool record for the first use of the initial instructions.
 pub const INITIAL_PROMPT_APPLIED: &str = "Initial instructions applied";
@@ -168,10 +168,16 @@ pub enum RecordBody {
         state: ToolState,
     },
     Attach {
+        /// The originals.
         paths: Vec<String>,
+        /// The files in the printer, in the same order. Older records have none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<FileId>,
     },
     Preview {
         paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<FileId>,
     },
 }
 

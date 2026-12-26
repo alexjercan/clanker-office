@@ -135,11 +135,7 @@ Coffee table: "Click for the team, a retro, or an all-hands".
 | --- | --- | --- |
 | ![hover-table, warm-amber](screenshots/hover-table-warm-amber.png) | ![hover-table, phosphor-green](screenshots/hover-table-phosphor-green.png) | ![hover-table, retro-90s](screenshots/hover-table-retro-90s.png) |
 
-Printer: "Click for the files of all agents".
-
-| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
-| --- | --- | --- |
-| ![hover-printer, warm-amber](screenshots/hover-printer-warm-amber.png) | ![hover-printer, phosphor-green](screenshots/hover-printer-phosphor-green.png) | ![hover-printer, retro-90s](screenshots/hover-printer-retro-90s.png) |
+Printer: only its name. The `hover-printer-*.png` pictures of the C app show an older text.
 
 Server rack with jobs.
 
@@ -171,7 +167,8 @@ An employee with a boss, and the line to the boss.
 | Desk of an away employee | "Away". Return time or "Manual Return". Reason. Detail. |
 | Whiteboard | "To-dos: a of b done", the open items with indentation, "+N more". Or "All work is done". Or "The board is empty". |
 | Server rack | "Background jobs", then "Name, state, duration: command" for each job. Or "No jobs". |
-| Clock, coffee table, door, printer | Name and the click text shown above. |
+| Clock, coffee table, door | Name and the click text shown above. |
+| Printer | Name. |
 
 State texts are "Idle", "Starting", "Working", "Cancelling", "Redirecting",
 "Compacting", "Has a question for you", "Waits for a background job",
@@ -829,83 +826,60 @@ Empty whiteboard.
 
 ## 4. Printer
 
-Sources: `office_ui_files.c`, `office_ui_paper.c`. Case label: "PRINTER".
+Source: `ui/files.rs`. Case label: "PRINTER". The printer has all files that get into
+the office. The rules of the store are in
+[v2-architecture.md](v2-architecture.md#35-printer).
 
-Text preview.
+**Known difference:** the window is new in v2. The pictures `printer-*.png` and
+`hover-printer-*.png` of the C app show the old window, and no scene compares with
+them. This command draws all states in the 3 themes as
+`target/captures/v2/v2-printer-*.png`:
 
-| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
+```fish
+nix develop .#ci --command tools/capture.sh
+```
+
+The window has no counts, filters, hints or explanations.
+
+### 4.1 List
+
+The list at the left has 48% of the width, with the newest file first. A row has the
+icon of the file kind, the name, the number of the newest ticket that uses it, who
+added it ("You", "Browser" or the name of the agent), and the time.
+
+Empty list: "The printer is empty."
+
+### 4.2 File
+
+The right side has the name, the facts, the preview and the buttons.
+
+| Fact | Text |
+| --- | --- |
+| From | Who, and the day and time: "Ada, today 12:02", "yesterday 16:05", "Dec 22, 16:05" |
+| Size | "131 B". An image has also its width and height. A long text adds "only the start is visible". "not readable" if the copy is gone |
+| Used in | Each ticket as `#id title`. A click on the number opens the ticket. More than 3 rows scroll |
+| Until | The end of the 24 hours. Only if no ticket uses the file and the user does not keep it |
+
+- Markdown shows as a document. Other text shows its source.
+- An image is scaled down to fit and centered.
+- Other kinds: "No preview available for this file type."
+- No copy: "File missing or inaccessible.", and Open is disabled.
+
+| Button | Shows for | Action |
 | --- | --- | --- |
-| ![printer-text, warm-amber](screenshots/printer-text-warm-amber.png) | ![printer-text, phosphor-green](screenshots/printer-text-phosphor-green.png) | ![printer-text, retro-90s](screenshots/printer-text-retro-90s.png) |
+| "Delete..." (danger) | A file that no ticket uses | The question "Delete <name>?" with Cancel and "Yes, delete". Escape is Cancel |
+| "Copy path" | All | The path of the copy. "Copied the path." |
+| Keep | A file that no ticket uses | The file stays. The button is then in the active look. One more click ends it, and 24 hours start |
+| Open (primary) | All | The default application |
 
-Image preview, scaled down to fit and centered.
+Messages and errors show in the line at the bottom. If the file goes away while the
+window shows it: "This file is not in the printer any more."
 
-| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
-| --- | --- | --- |
-| ![printer-image, warm-amber](screenshots/printer-image-warm-amber.png) | ![printer-image, phosphor-green](screenshots/printer-image-phosphor-green.png) | ![printer-image, retro-90s](screenshots/printer-image-retro-90s.png) |
+### 4.3 Add a file
 
-The title is "Files from the agents: N". The list at the left has 52% of the
-width, with the newest file first. A row has the icon of the file kind, the name,
-the owner (8 columns), the time, and a danger button with MULTIPLICATION SIGN and
-"Detach". Detach removes the entry only. The file stays on the disk.
-
-The right side has Open (primary), "Copy path" ("Copied the path."), the size,
-"Kind, presented <time>", the path in 2 rows, and the preview.
-
-- Kinds: File, Web page, Image, Video, Sound, Text, PDF, Data, Code, Archive.
-- Text and Markdown previews show the plain source. Markdown is not rendered
-  here. A long file adds "only the start is visible".
-- A video shows "Click Open to play this video.".
-- Other kinds show "No preview available for this file type.".
-- An entry stays for 24 hours after its last presentation.
-- An entry of a removed temporary file goes away. An entry of a removed project
-  file stays, with Open disabled and "File missing or inaccessible.".
-- Empty list: "No agent has presented a file.".
-
-A long file: only its start shows.
-
-| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
-| --- | --- | --- |
-| ![printer-long-text, warm-amber](screenshots/printer-long-text-warm-amber.png) | ![printer-long-text, phosphor-green](screenshots/printer-long-text-phosphor-green.png) | ![printer-long-text, retro-90s](screenshots/printer-long-text-retro-90s.png) |
-
-A video.
-
-| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
-| --- | --- | --- |
-| ![printer-video, warm-amber](screenshots/printer-video-warm-amber.png) | ![printer-video, phosphor-green](screenshots/printer-video-phosphor-green.png) | ![printer-video, retro-90s](screenshots/printer-video-retro-90s.png) |
-
-Empty printer.
-
-| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
-| --- | --- | --- |
-| ![printer-empty, warm-amber](screenshots/printer-empty-warm-amber.png) | ![printer-empty, phosphor-green](screenshots/printer-empty-phosphor-green.png) | ![printer-empty, retro-90s](screenshots/printer-empty-retro-90s.png) |
-
-Icons of the file kinds.
-
-| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
-| --- | --- | --- |
-| ![printer-kinds, warm-amber](screenshots/printer-kinds-warm-amber.png) | ![printer-kinds, phosphor-green](screenshots/printer-kinds-phosphor-green.png) | ![printer-kinds, retro-90s](screenshots/printer-kinds-retro-90s.png) |
-
-List after the retention check.
-
-![printer-retention](screenshots/printer-retention.png)
-
-List after Detach.
-
-| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
-| --- | --- | --- |
-| ![printer-detach, warm-amber](screenshots/printer-detach-warm-amber.png) | ![printer-detach, phosphor-green](screenshots/printer-detach-phosphor-green.png) | ![printer-detach, retro-90s](screenshots/printer-detach-retro-90s.png) |
-
-Pointer over Detach, and a missing file.
-
-| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
-| --- | --- | --- |
-| ![printer-missing, warm-amber](screenshots/printer-missing-warm-amber.png) | ![printer-missing, phosphor-green](screenshots/printer-missing-phosphor-green.png) | ![printer-missing, retro-90s](screenshots/printer-missing-retro-90s.png) |
-
-Drag of the list bar.
-
-| Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
-| --- | --- | --- |
-| ![printer-scroll, warm-amber](screenshots/printer-scroll-warm-amber.png) | ![printer-scroll, phosphor-green](screenshots/printer-scroll-phosphor-green.png) | ![printer-scroll, retro-90s](screenshots/printer-scroll-retro-90s.png) |
+A drop of files on the window and a paste of an image add them, from "You". The window
+then shows the new file. There is no button for it, because the user attaches a file
+where it is needed.
 
 ## 5. Server rack
 
@@ -1467,8 +1441,8 @@ the ticket or gave no result, the last tab is Declined or "Needs you".
 | Done | When, and the same to-dos | "Show on whiteboard" |
 | Declined, "Needs you" | Who, when, and the reason | "Try again" |
 
-- An image of the text shows in its place. Another file is a small button that opens
-  it. A link to a file that is not there shows "Missing attachment: <name>".
+- An image of the text shows in its place. Another file is a small button. A click on
+  one of them opens the Printer at that file. A link to a file that is not there shows "Missing attachment: <name>".
 - A line of the text is also a line of the view.
 - Steps that the transcript lost: "The transcript does not have these steps any more."
 - In a low window, the metadata scrolls with the text.
@@ -1493,5 +1467,12 @@ if the window closes.
 | `x` of an attachment | Remove it. If the text has it: "The text still uses <name>." |
 
 An image gets `![name](attachment:name)`, and another file gets
-`[name](attachment:name)`. The file picker has a path field, "Up" and the entries of
-the folder.
+`[name](attachment:name)`. The file picker has "Up", Printer, a path field and
+the entries of the folder.
+
+- If the text after the last `/` is a part of a name, the picker shows the entries that
+  fit. Large and small letters are the same. It reads the folder only once. Hidden
+  entries show if that text starts with a dot.
+- Enter takes the entry with this name, or the only one that fits.
+- Printer shows the files of the printer. The ticket then refers to that file, and
+  there is no second copy.

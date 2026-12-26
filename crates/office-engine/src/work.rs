@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use office_core::agent::{ProcessState, TurnState};
-use office_core::floor::PresentedFile;
+
 use office_core::ids::{AgentId, TodoId};
 use office_core::time;
 use office_core::todo::{TodoChange, TodoStatus};
@@ -61,6 +61,7 @@ impl State {
             for id in &ids {
                 self.prune_jobs(*id);
             }
+            self.expire_files();
             self.flush_transcripts();
         }
         self.announce();
@@ -336,32 +337,6 @@ impl State {
             self.stop(id, ProcessState::Sleeping, None);
             if restart {
                 self.start(id);
-            }
-        }
-    }
-
-    // Files.
-
-    /// Files that the agents presented, for a check of their age without the lock.
-    pub fn presented_files(&self) -> Vec<(AgentId, PresentedFile)> {
-        self.agents()
-            .flat_map(|agent| agent.files.iter().map(|file| (agent.id, file.clone())))
-            .collect()
-    }
-
-    pub fn update_files(&mut self, changes: Vec<(AgentId, PresentedFile, Option<i64>)>) {
-        for (id, file, at) in changes {
-            let Some(agent) = self.agent_mut(id) else {
-                continue;
-            };
-            let Some(index) = agent.files.iter().position(|old| *old == file) else {
-                continue;
-            };
-            match at {
-                Some(at) => agent.files[index].at = at,
-                None => {
-                    agent.files.remove(index);
-                }
             }
         }
     }

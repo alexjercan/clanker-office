@@ -73,7 +73,10 @@ class Session:
 
     def save(self):
         if self.keep:
-            self.file.write_text(json.dumps(self.prompts))
+            # A kill at this moment must leave a complete file.
+            part = self.file.with_suffix(f".{os.getpid()}")
+            part.write_text(json.dumps(self.prompts))
+            part.replace(self.file)
 
     def answer(self, prompt):
         if prompt == "recall":

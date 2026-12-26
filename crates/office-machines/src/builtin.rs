@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use office_core::event::Activity;
 use office_core::host::{FloorHost, PresentKind, TicketResult};
-use office_core::ids::{AgentId, JobId, MachineId, TicketId, TodoId};
+use office_core::ids::{AgentId, FileId, JobId, MachineId, TicketId, TodoId};
 use office_core::job::{ARGUMENT_LIMIT, DEFAULT_TIMEOUT_SECONDS, JobView, MAX_TIMEOUT_SECONDS};
 use office_core::machine::{
     Bay, Facing, Footprint, Inspector, MachineStatus, MachineTool, MachineView, Spot, Sprite,
 };
+use office_core::printer::{FileError, FileView, key as file};
 use office_core::ticket::{TicketError, TicketStatus, key as ticket};
 use office_core::todo::{
     TodoChange, TodoError, TodoFields, TodoFilter, TodoStatus, TodoTree, key as todo,
@@ -24,6 +25,8 @@ use crate::{Call, CallFuture, OfficeMachine};
 
 pub const ATTACH_FILES: &str = "attach_files";
 pub const PREVIEW_FILE: &str = "preview_file";
+pub const PRINTER_LIST: &str = "printer_list";
+pub const PRINTER_GET: &str = "printer_get";
 pub const BACKGROUND_START: &str = "background_start";
 pub const BACKGROUND_LIST: &str = "background_list";
 pub const BACKGROUND_OUTPUT: &str = "background_output";
@@ -54,21 +57,39 @@ const TODO_OR_NULL_RULE: &str = "use the ID of a to-do, or null";
 const AGENT_OR_NULL_RULE: &str = "use the ID of an agent, or null";
 const TODOS_RULE: &str = "use an array with the IDs of to-dos";
 const TICKET_RULE: &str = "use the ID of a ticket";
+const FILE_RULE: &str = "use the ID of a file in the printer";
 const JOB_RULE: &str = "use the ID of a background job";
 const INTERNAL: &str = "The tool stopped because of an internal error.";
 
 const PRINTER_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: ATTACH_FILES,
-        description: "Present one or more files as compact, expandable attachments. Prefer this for supporting files and deliverables.",
+        description: "Present one or more files as compact, expandable attachments. Prefer this for supporting files and deliverables. \
+            The printer keeps its own copy of each file. The result has the ID and the path of each copy.",
         fields: &[required(PATHS, Kind::Paths)],
         hint: Hint::None,
     },
     ToolSpec {
         name: PREVIEW_FILE,
-        description: "Present a single file as a large inline preview. Prefer this when the visual content is an important part of the response.",
+        description: "Present a single file as a large inline preview. Prefer this when the visual content is an important part of the response. \
+            The printer keeps its own copy. The result has its ID and path.",
         fields: &[required(PATH, Kind::Text)],
         hint: Hint::None,
+    },
+    ToolSpec {
+        name: PRINTER_LIST,
+        description: "List the files in the printer of this project, the newest first: \
+            files that agents presented, and files of the user. \
+            Each file has the path of a read-only copy that you can read.",
+        fields: &[],
+        hint: Hint::ReadOnly,
+    },
+    ToolSpec {
+        name: PRINTER_GET,
+        description: "Get one file of the printer: the path of its copy, its origin, and the tickets that use it. \
+            A file goes away at expires_at. Without expires_at it stays.",
+        fields: &[required(file::ID, Kind::Id)],
+        hint: Hint::ReadOnly,
     },
 ];
 
@@ -266,7 +287,17 @@ pub fn machines() -> [Builtin; id::ALL.len()] {
             },
             spots: const { &[Spot::new(21, 3, Up), Spot::new(22, 3, Up)] },
             tools: tools(PRINTER_TOOLS),
-            activity: |tool| Activity::PresentFiles { tool },
+            activity: |tool| {
+                if matches!(tool.as_str(), PRINTER_LIST | PRINTER_GET) {
+                    // The printer makes no print, so the agent stays at its place.
+                    Activity::Machine {
+                        machine: builtin_id(id::PRINTER),
+                        tool,
+                    }
+                } else {
+                    Activity::PresentFiles { tool }
+                }
+            },
             run: run_printer,
         },
         Builtin {
@@ -474,10 +505,33 @@ fn run_printer(
             arguments.finish(&[PATH])?;
             (PresentKind::Preview, vec![path])
         }
+        PRINTER_LIST => {
+            arguments.finish(&[])?;
+            return Ok(host.printer().list_json());
+        }
+        PRINTER_GET => {
+            let id = arguments.id(file::ID, FILE_RULE, FileId::new)?;
+            let id = need(id, file::ID)?;
+            arguments.finish(&[file::ID])?;
+            let printer = host.printer();
+            let found = printer.get(id).ok_or(FileError::NotFound);
+            return found
+                .map(FileView::detail_json)
+                .map_err(|error| error.to_string());
+        }
         tool => return Err(unknown_tool(tool)),
     };
-    host.present_files(agent, kind, paths.into_iter().map(PathBuf::from).collect())?;
-    Ok(json!({STATE: PRESENTED}))
+    let paths = paths.into_iter().map(PathBuf::from).collect();
+    let files = host.present_files(agent, kind, paths)?;
+    let entry = |view: &FileView| {
+        json!({
+            file::ID: view.file.id,
+            file::NAME: view.file.name,
+            file::PATH: view.path.display().to_string(),
+        })
+    };
+    let files: Vec<Value> = files.iter().map(entry).collect();
+    Ok(json!({STATE: PRESENTED, file::FILES: files}))
 }
 
 /// The form of a job in tool results. Only the agent that started the job sees it.
@@ -700,9 +754,12 @@ fn run_tickets(
         TICKET_GET => {
             let id = ticket_id(&mut arguments)?;
             arguments.finish(&[ticket::ID])?;
-            host.tickets()
+            let tickets = host.tickets();
+            // The printer still has the files of an earlier edit.
+            let printer = host.printer();
+            tickets
                 .get(id)
-                .map(|ticket| ticket.json(&host.todos(), &host.ticket_folder()))
+                .map(|ticket| ticket.json(&host.todos(), &printer))
                 .ok_or_else(|| TicketError::NotFound.to_string())
         }
         TICKET_PLAN => {

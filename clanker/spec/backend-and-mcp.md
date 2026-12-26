@@ -411,6 +411,9 @@ RO = `readOnlyHint:true`. D = `destructiveHint:true`.
 | `edit_agent` | `agent_id`! id, `name` text, `harness` harness, `provider` text, `model_id` text, `thinking` text, `initial_prompt` string | |
 | `attach_files` | `paths`! paths | |
 | `preview_file` | `path`! text | |
+| `printer_list` | none | RO |
+| `printer_get` | `id`! id | RO |
+
 | `background_start` | `argv`! argv, `timeout_seconds` timeout (default 3600) | |
 | `background_list` | none | RO |
 | `background_output` | `job_id`! id | RO |
@@ -441,7 +444,9 @@ app and are not part of the Office.
 | `list_skills` | `{skills:[{id, name, description, playbook}]}` |
 | `send_message` | `{message_id, state:"queued"}` |
 | `edit_agent` | `{agent_id, state:"edited"}` |
-| `attach_files`, `preview_file` | `{state:"presented"}` |
+| `attach_files`, `preview_file` | `{state:"presented", files:[{id, name, path}]}` |
+| `printer_list` | `{files:[{id, name, path, size, source, added_at, agent_id?, agent_name?, ticket_ids?}]}`, the newest first. `source` is `user`, `browser` or `agent` |
+| `printer_get` | one entry of the list, plus `original_path?`, `kept` and `expires_at?` |
 | `background_start`, `background_stop` | `{job_id, command, state, exit_code?, error?}` |
 | `background_output` | the same, plus `output` and `truncated` |
 | `background_list` | `{jobs:[...]}` |
@@ -528,7 +533,17 @@ empty", "the text has control characters". N and M start at 1.
 **attach_files, preview_file**
 
 - Relative paths start at the project folder. Only readable regular files. Errors:
-  "A file path could not be resolved."; "A path is not a readable regular file."
+  "A file path could not be resolved."; "The printer could not take NAME: REASON (PATH)".
+- New in v2: the printer makes a read-only copy before the tool answers. `path` is the
+  path of the copy. `files` has the order of the arguments.
+- The same path from the same agent with the same content is the same entry with a new
+  time. Changed content is a new entry.
+
+**printer_list, printer_get**
+
+- New in v2. All files of the printer, also those of the user, the browser and the
+  other agents. An unknown ID gives an error.
+
 
 **background_***
 
@@ -642,8 +657,9 @@ Sender name: NAME
   `autoClaimTodos` is true. It takes nothing while it has a to-do in progress. The
   prompt text is `TODO_AUTO_PROMPT` (`agent_manager.c:109`).
 - **Jobs:** removed one hour after the agent got the notice.
-- **Files:** removed from the printer list 24 hours after they were last shown, or
-  when a temporary file outside the project is gone. The file on disk stays.
+- **Files:** in C, removed from the printer list 24 hours after they were last shown,
+  or when a temporary file outside the project is gone. v2 has copies and other rules:
+  see [v2-architecture.md](v2-architecture.md#35-printer).
 - **Workspace lock:** one app holds `agents.lock` of a project. A second app cannot
   open the same project.
 - **Fire:** removes the agent and all agents below it, and unassigns their to-dos.

@@ -274,6 +274,7 @@ impl Computer {
             settings: place.settings,
             agent,
             agents: &place.view.agents,
+            printer: &place.view.printer,
         });
         if let (Some(chat), Some(context)) = (&mut self.chat, &context) {
             chat.begin(ui, context, &style);

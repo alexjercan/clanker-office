@@ -23,6 +23,7 @@ pub const NOT_READY: &str = "Agent is not ready to accept a prompt";
 pub const NO_SESSION_ID: &str = "Could not generate a provider session ID";
 pub const NOT_SAVED: &str = "Could not save project to-dos.";
 pub const TICKETS_NOT_SAVED: &str = "Could not save the tickets.";
+pub const FILES_NOT_SAVED: &str = "Could not save the files of the printer.";
 pub const NOT_OPEN: &str = "The office is not open any more.";
 pub const DELETE_NOT_SAVED: &str = "Could not save agent deletion and to-do unassignment.";
 
@@ -66,8 +67,6 @@ pub const QUESTION_CANCELLED: &str = "The question was cancelled because the age
 
 pub const FILE_COUNT: &str = "Invalid file count.";
 pub const FILE_PATH: &str = "A file path could not be resolved.";
-pub const FILE_KIND: &str = "A path is not a readable regular file.";
-pub const FILE_GONE: &str = "The file is not in the list any more.";
 
 pub const JOBS_RUNNING: &str = "This agent has four running background jobs.";
 pub const JOBS_FULL: &str =
@@ -160,4 +159,12 @@ pub fn job_prompt(job: JobId, state: &str, exit_code: Option<i32>) -> String {
 
 pub fn skill_missing(id: &str) -> String {
     format!("Attached skill {id} is missing or invalid: skills/{id}/SKILL.md.")
+}
+
+pub fn not_attached(name: &str, error: &str) -> String {
+    format!("Could not attach {name}: {error}")
+}
+
+pub fn not_added(name: &str, error: &str) -> String {
+    format!("The printer could not take {name}: {error}")
 }

@@ -12,12 +12,13 @@ use office_core::event::Activity;
 use office_core::harness::{Harness, Thinking};
 use office_core::host::{AgentEdit, AgentEntry, FloorHost, PresentKind, TicketResult};
 use office_core::ids::{
-    AgentId, FloorId, JobId, MachineId, MessageId, QuestionId, TicketId, TodoId,
+    AgentId, FileId, FloorId, JobId, MachineId, MessageId, QuestionId, TicketId, TodoId,
 };
 use office_core::job::{JobOutput, JobState, JobView};
 use office_core::machine::MachineStatus;
+use office_core::printer::{FileList, FileOwner, FileView, PrinterView, StoredFile};
 use office_core::question::QuestionItem;
-use office_core::state::Folders;
+use office_core::state::{Folders, sha256_hex};
 use office_core::ticket::{NewAttachment, TicketForm, TicketList, TicketSource};
 use office_core::todo::{TodoChange, TodoTree};
 use office_harnesses::environment::Environment;
@@ -33,8 +34,8 @@ use tokio::task::JoinHandle;
 
 const LIMIT: Duration = Duration::from_secs(10);
 const TOKEN: &str = "Bearer agent-one";
-/// The start of the only new part of the instructions.
-const TICKET_INSTRUCTIONS: &str = "The user writes tickets";
+/// The new parts of the instructions are between these texts.
+const NEW_INSTRUCTIONS: [&str; 2] = ["The user writes tickets", "Parallelize independent work"];
 
 /// A floor that remembers its calls.
 #[derive(Default)]
@@ -128,9 +129,27 @@ impl FloorHost for FakeFloor {
         _: AgentId,
         kind: PresentKind,
         paths: Vec<PathBuf>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<FileView>, String> {
         self.record(format!("present {kind:?} {paths:?}"));
-        Ok(())
+        let printer = self.printer();
+        Ok(printer.newest().into_iter().cloned().collect())
+    }
+    /// The printer has the file of the ticket #1.
+    fn printer(&self) -> Arc<PrinterView> {
+        let mut files = FileList::default();
+        files.add(StoredFile {
+            id: FileId::FIRST,
+            name: "a.png".into(),
+            size: 3,
+            hash: sha256_hex(b"png"),
+            owner: FileOwner::User,
+            at: 1,
+            path: None,
+            kept: false,
+            dangling_since: None,
+        });
+        let tickets = self.tickets();
+        Arc::new(PrinterView::new(&files, &tickets, Path::new("/files")))
     }
     fn ask_user(&self, _: AgentId, items: Vec<QuestionItem>) -> Result<QuestionId, String> {
         self.record(format!("ask {}", items.len()));
@@ -151,9 +170,7 @@ impl FloorHost for FakeFloor {
     fn tickets(&self) -> Arc<TicketList> {
         Arc::new(self.tickets.lock().unwrap().clone())
     }
-    fn ticket_folder(&self) -> PathBuf {
-        "/tickets".into()
-    }
+
     fn finish_ticket(
         &self,
         agent: AgentId,
@@ -529,8 +546,7 @@ async fn the_c_office_has_the_same_texts() {
         let params = json!({"protocolVersion": asked, "capabilities": {}});
         let mut result = office.rpc("initialize", params).await["result"].clone();
         let instructions = result["instructions"].as_str().unwrap();
-        let start = instructions.find(TICKET_INSTRUCTIONS).unwrap();
-        let end = start + instructions[start..].find("\n\n").unwrap() + 2;
+        let [start, end] = NEW_INSTRUCTIONS.map(|text| instructions.find(text).unwrap());
         let old = format!("{}{}", &instructions[..start], &instructions[end..]);
         result["instructions"] = json!(old);
         assert_eq!(
@@ -599,7 +615,7 @@ async fn an_agent_can_plan_or_decline_only_its_ticket() {
                 attach: vec![NewAttachment::from_file("/a.png".into(), &[])],
                 ..TicketForm::default()
             };
-            let files = vec!["a.png".into()];
+            let files = vec![FileId::FIRST];
             tickets
                 .create(id, form, files, TicketSource::User, 1)
                 .unwrap();
@@ -644,13 +660,27 @@ async fn an_agent_can_plan_or_decline_only_its_ticket() {
         assert!(error.contains(expected), "{tool} {arguments}: {error}");
     }
 
-    let path = Path::new("/tickets").join("1").join("a.png");
+    let path = Path::new("/files").join("1-a.png");
     let ticket = office.data("ticket_get", json!({"id": 1})).await;
     assert_eq!(
         ticket,
         json!({"id": 1, "title": "One", "status": "planning", "source": "user", "handler_id": 1,
-            "created_at": 1, "body": "Text", "attachments": [{"name": "a.png", "path": path}]})
+            "created_at": 1, "body": "Text", "attachments": [{"name": "a.png", "file_id": 1, "path": path}]})
     );
+    let file = json!({"id": 1, "name": "a.png", "path": path, "size": 3, "source": "user",
+        "added_at": 1, "ticket_ids": [1, 2, 3]});
+    let list = office.data("printer_list", json!({})).await;
+    assert_eq!(list, json!({"files": [file]}));
+    let found = office.data("printer_get", json!({"id": 1})).await;
+    assert_eq!(
+        (&found["path"], &found["kept"]),
+        (&json!(path), &json!(false))
+    );
+    let presented = office
+        .data("attach_files", json!({"paths": ["a.png"]}))
+        .await;
+    let file = json!({"id": 1, "name": "a.png", "path": path});
+    assert_eq!(presented, json!({"state": "presented", "files": [file]}));
     let planned = office
         .data("ticket_plan", json!({"id": 1, "todo_ids": [1]}))
         .await;
@@ -695,6 +725,8 @@ async fn wrong_arguments_name_the_field() {
         ),
         ("ask_user", json!({"questions": []}), "questions"),
         ("attach_files", json!({"paths": vec!["a"; 17]}), "16"),
+        ("printer_get", json!({"id": 9}), "File not found"),
+        ("printer_get", json!({}), "Missing id."),
         (
             "background_start",
             json!({"argv": ["make"], "timeout_seconds": 0}),
@@ -794,7 +826,7 @@ async fn external_machines_are_in_the_list_and_a_client_hears_of_changes() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names[21..23], ["ask_user", "tests__echo"]);
+    assert_eq!(names[23..25], ["ask_user", "tests__echo"]);
     assert_eq!(names.iter().collect::<HashSet<_>>().len(), names.len());
     let result = office.call("tests__echo", json!({"a": 1})).await;
     assert_eq!(result["structuredContent"], json!({"a": 1}));

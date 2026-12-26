@@ -266,6 +266,20 @@ pub fn is_private_file(file: &File) -> io::Result<bool> {
     Ok(is_kind(&data, false) && data.nNumberOfLinks == 1 && is_own(file)?)
 }
 
+/// Windows does not remove a read-only file.
+pub fn permit_removal(path: &Path) -> io::Result<()> {
+    let mut access = path.symlink_metadata()?.permissions();
+    if access.readonly() {
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "the access list of the file stays the same"
+        )]
+        access.set_readonly(false);
+        std::fs::set_permissions(path, access)?;
+    }
+    Ok(())
+}
+
 /// Windows has no such call for a folder. Its file system writes a rename to a journal.
 pub fn sync_folder(_: &Path) -> io::Result<()> {
     Ok(())

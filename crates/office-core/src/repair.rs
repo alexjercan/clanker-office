@@ -1,17 +1,19 @@
-//! The repair of a damaged `floor.json` or `tickets.json`. It keeps all that is valid, and it reports each change.
+//! The repair of a damaged `floor.json`, `tickets.json` or `printer.json`. It keeps all that is valid, and it reports each change.
 
 use serde_json::{Map, Value, json};
 
 use crate::agent::Desk;
 use crate::floor::{FloorFile, VERSION};
-use crate::ids::AgentId;
+use crate::ids::{AgentId, FileId};
 use crate::json;
+use crate::printer::{self, FileList};
 use crate::ticket::{self, TicketList};
 use crate::todo::{TodoFile, TodoTree};
 
 const AGENTS: &str = "agents";
 const TODOS: &str = "todos";
 const TICKETS: &str = "tickets";
+const FILES: &str = "files";
 const VERSION_FIELD: &str = "version";
 const ID: &str = "id";
 const PARENT: &str = "parent";
@@ -242,8 +244,28 @@ pub fn repair(data: &[u8], last_agent: Option<AgentId>) -> Repaired {
     }
 }
 
+/// Repair `printer.json` in memory. The second value has one line for each change.
+pub fn repair_printer(data: &[u8]) -> (FileList, Vec<String>) {
+    let mut changes = Vec::new();
+    let complete = |fields: &mut Map<String, Value>| {
+        fields
+            .entry(VERSION_FIELD)
+            .or_insert(json!(printer::VERSION));
+        fields.entry(FILES).or_insert(json!([]));
+        let used = ids(fields.get(FILES));
+        raise(fields, LAST_ID, used.into_iter());
+    };
+    let empty = "so the printer has no entries";
+    let list = mend_all(data, &mut changes, empty, complete, FileList::parse);
+    (list, changes)
+}
+
 /// Repair `tickets.json` in memory. The second value has one line for each change.
-pub fn repair_tickets(data: &[u8]) -> (TicketList, Vec<String>) {
+/// `is_stored` tells if the printer has a file.
+pub fn repair_tickets(
+    data: &[u8],
+    is_stored: impl Fn(FileId) -> bool,
+) -> (TicketList, Vec<String>) {
     let mut changes = Vec::new();
     let complete = |fields: &mut Map<String, Value>| {
         fields
@@ -254,7 +276,8 @@ pub fn repair_tickets(data: &[u8]) -> (TicketList, Vec<String>) {
         raise(fields, LAST_ID, used.into_iter());
     };
     let empty = "so there are no tickets";
-    let list = mend_all(data, &mut changes, empty, complete, TicketList::parse);
+    let parse = |data: &[u8]| TicketList::parse(data, &is_stored);
+    let list = mend_all(data, &mut changes, empty, complete, parse);
     (list, changes)
 }
 
@@ -360,10 +383,17 @@ mod tests {
     #[test]
     fn damaged_tickets_keep_their_text() {
         let list = crate::ticket::tests::list();
-        let cases: [(&str, Value, usize, &str); 9] = [
+        let is_stored = |file| file == FileId::FIRST;
+        let cases: [(&str, Value, usize, &str); 10] = [
             (
                 "/tickets/1/attachments/0/file",
-                json!("a/b"),
+                json!(7),
+                2,
+                "Removed \"shot.png\".",
+            ),
+            (
+                "/tickets/1/attachments/0/file",
+                json!("a"),
                 2,
                 "Removed \"shot.png\".",
             ),
@@ -399,13 +429,29 @@ mod tests {
         for (path, value, left, change) in cases {
             let mut file: Value = serde_json::from_slice(&list.to_json()).unwrap();
             *file.pointer_mut(path).unwrap() = value;
-            let (repaired, changes) = repair_tickets(file.to_string().as_bytes());
+            let (repaired, changes) = repair_tickets(file.to_string().as_bytes(), is_stored);
             assert_eq!(repaired.len(), left, "{path}: {changes:?}");
             assert!(changes.last().unwrap().ends_with(change), "{changes:?}");
         }
-        let (same, changes) = repair_tickets(&list.to_json());
+        let (same, changes) = repair_tickets(&list.to_json(), is_stored);
         assert_eq!((same, changes), (list, vec![]));
-        let (empty, changes) = repair_tickets(b"[");
+        let (empty, changes) = repair_tickets(b"[", is_stored);
         assert!(empty.is_empty() && changes[0].contains("so there are no tickets"));
+    }
+    #[test]
+    fn a_damaged_printer_keeps_the_other_entries() {
+        let list = crate::printer::tests::list();
+        let mut file: Value = serde_json::from_slice(&list.to_json()).unwrap();
+        file["files"][0]["hash"] = json!("x");
+        file["last_id"] = json!(1);
+        let (repaired, changes) = repair_printer(file.to_string().as_bytes());
+        assert_eq!(repaired.len(), 1);
+        assert!(
+            changes[0].ends_with("Removed \"hash\".")
+                && changes[1].ends_with("Removed \"shot.png\"."),
+            "{changes:?}"
+        );
+        assert_eq!(repaired.next_id(None).unwrap().get(), 3);
+        assert_eq!(repair_printer(&list.to_json()), (list, vec![]));
     }
 }
