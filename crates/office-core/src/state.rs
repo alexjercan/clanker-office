@@ -148,7 +148,15 @@ pub struct StateFolder {
 /// It holds an exclusive lock until it is dropped.
 #[derive(Debug)]
 pub struct StateLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for StateLock {
+    fn drop(&mut self) {
+        // Without this, the lock stays while a child process has a copy of the handle, before it starts
+        // its program. If the unlock fails, the close of the file still ends the lock.
+        let _ = self.file.unlock();
+    }
 }
 
 impl StateFolder {
@@ -304,7 +312,7 @@ impl StateFolder {
     pub fn try_lock(&self, name: &str) -> Result<Option<StateLock>> {
         let file = self.lock_file(name)?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(StateLock { _file: file })),
+            Ok(()) => Ok(Some(StateLock { file })),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => Err(StateError::io(&self.file(name))(error)),
         }
@@ -320,7 +328,7 @@ impl StateFolder {
             file => file?,
         };
         match file.try_lock() {
-            Ok(()) => Ok(Some(Some(StateLock { _file: file }))),
+            Ok(()) => Ok(Some(Some(StateLock { file }))),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => Err(StateError::io(&self.file(name))(error)),
         }
@@ -330,7 +338,7 @@ impl StateFolder {
     pub fn lock(&self, name: &str) -> Result<StateLock> {
         let file = self.lock_file(name)?;
         file.lock().map_err(StateError::io(&self.file(name)))?;
-        Ok(StateLock { _file: file })
+        Ok(StateLock { file })
     }
 }
 
@@ -409,6 +417,16 @@ mod tests {
         folder.remove_folder("inner").unwrap();
         folder.remove_folder("inner").unwrap();
         assert!(!inner.path().exists() && folder.file("x").exists());
+    }
+
+    #[test]
+    fn a_copy_of_the_handle_does_not_keep_the_lock() {
+        let (_root, folder) = folder();
+        let lock = folder.try_lock("l").unwrap().unwrap();
+        // A child process has such a copy until it starts its program.
+        let _copy = lock.file.try_clone().unwrap();
+        drop(lock);
+        assert!(folder.try_lock("l").unwrap().is_some());
     }
 
     #[test]
