@@ -27,6 +27,8 @@ const CLOCK: u32 = 4;
 const SECOND: &str = "1123456789012345678901234567890123456789";
 const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;
+/// After these seconds, the room has the same picture again.
+const ALL_REPEAT: f64 = 16.0;
 const APP: &str = "src/app.rs";
 const LOGO: &str = "assets/logo.png";
 const LONG: &str = "docs/notes.md";
@@ -275,10 +277,27 @@ fn approve(stage: &Stage, todo: u32) {
     });
 }
 
-fn approved(stage: &mut Stage) {
+/// The stamp starts to fall.
+fn approval(stage: &mut Stage) {
     ready(stage);
     stage.press("Approve");
     stage.move_to(5.0, 5.0);
+}
+
+fn stamp_falls(stage: &mut Stage) {
+    approval(stage);
+    stage.steps.push(Step::Wait(0.12));
+}
+
+/// The moment after the hit.
+fn stamp_hits(stage: &mut Stage) {
+    approval(stage);
+    stage.steps.push(Step::Wait(0.26));
+}
+
+fn approved(stage: &mut Stage) {
+    approval(stage);
+    stage.steps.push(Step::Wait(ALL_REPEAT));
 }
 
 fn whole_file(stage: &mut Stage) {
@@ -464,6 +483,8 @@ pub const WORK_SCENES: &[Scene] = themes! {
     "v2-work-send-back", send_back, ROOM;
     "v2-work-confirm", confirm, ROOM;
     "v2-work-failed", failed, ROOM;
+    "v2-work-stamp-falls", stamp_falls, ROOM;
+    "v2-work-stamp-hits", stamp_hits, ROOM;
     "v2-work-approved", approved, ROOM;
     "v2-work-file", whole_file, ROOM;
     "v2-work-many", many, ROOM;

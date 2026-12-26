@@ -207,6 +207,8 @@ pub struct Stamp {
     pub width: f32,
     pub height: f32,
     pub border: f32,
+    /// The size of the whole stamp. At rest it is 1.
+    pub scale: f32,
     /// In degrees, clockwise.
     pub angle: f32,
     pub fill: Color,

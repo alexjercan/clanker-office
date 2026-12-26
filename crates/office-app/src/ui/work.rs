@@ -72,6 +72,14 @@ const STAMP_SCALE: f32 = 1.5;
 const STAMP_SPACING: i32 = 3;
 const STAMP_MARGIN: i32 = 26;
 const STAMP_PAD: (i32, i32) = (12, 9);
+/// The seconds until the stamp hits the page, and until it rests.
+const STAMP_FALL: f64 = 0.2;
+const STAMP_SETTLE: f64 = 0.12;
+/// At the start of the fall.
+const STAMP_START_SCALE: f32 = 2.0;
+const STAMP_START_ALPHA: f32 = 0.35;
+/// The hit makes the stamp smaller for a moment.
+const STAMP_PRESS: f32 = 0.08;
 
 /// The agent whose computer shows the work of a to-do.
 pub fn worker(view: &FloorView, todo: &Todo) -> Option<AgentId> {
@@ -238,6 +246,47 @@ struct Choice {
     file: FileChange,
 }
 
+/// The approval that falls on the page while the user looks at it.
+#[derive(Debug, Default)]
+struct Drop {
+    /// The work of the last frame, and if it was approved.
+    seen: Option<(TodoId, bool)>,
+    start: Option<f64>,
+}
+
+impl Drop {
+    /// Only a change from open to approved starts the fall. Work that was approved before is at rest.
+    fn update(&mut self, now: Option<(TodoId, bool)>, elapsed: f64) {
+        if self.seen == now {
+            return;
+        }
+        let falls = match (self.seen, now) {
+            (Some((old, false)), Some((new, true))) => old == new,
+            _ => false,
+        };
+        self.start = falls.then_some(elapsed);
+        self.seen = now;
+    }
+
+    /// The scale and the alpha of the stamp. `None` if it is at rest.
+    fn pose(&self, elapsed: f64) -> Option<(f32, f32)> {
+        let time = elapsed - self.start?;
+        if time < STAMP_FALL {
+            // It gets faster until the hit.
+            let part = (time / STAMP_FALL) as f32;
+            let fallen = part * part;
+            let scale = STAMP_START_SCALE + (1.0 - STAMP_START_SCALE) * fallen;
+            let alpha = STAMP_START_ALPHA + (1.0 - STAMP_START_ALPHA) * fallen;
+            return Some((scale, alpha));
+        }
+        let part = (time - STAMP_FALL) / STAMP_SETTLE;
+        (part < 1.0).then(|| {
+            let press = (part * std::f64::consts::PI).sin() as f32;
+            (1.0 - STAMP_PRESS * press, 1.0)
+        })
+    }
+}
+
 /// The state of the page. It stays when the computer closes, so that no text gets lost.
 #[derive(Debug, Default)]
 pub struct Work {
@@ -260,6 +309,7 @@ pub struct Work {
     problem: Option<String>,
     /// Scroll to the open box for a comment.
     reveals: bool,
+    drop: Drop,
 }
 
 /// A row of the list at the left.
@@ -472,6 +522,7 @@ impl Work {
         self.problem = None;
         // The first answer of this visit must be new.
         self.known = None;
+        self.drop = Drop::default();
         self.changes.at = f64::NEG_INFINITY;
         if self.agent != Some(agent) || todo.is_some() {
             self.agent = Some(agent);
@@ -525,6 +576,9 @@ impl Work {
         let todo = self.find_todo(&view, agent);
         let work = todo.and_then(|todo| todo.record.work.as_ref());
         self.read(ui, place, todo, work);
+        let approval = todo.zip(work);
+        let approval = approval.map(|(todo, work)| (todo.id(), work.is_approved()));
+        self.drop.update(approval, ui.clock.elapsed);
 
         let (gap, button) = (GAP as f32, ui.button_height() as f32);
         let mut space = area;
@@ -997,9 +1051,14 @@ impl Work {
             self.draw_lines(ui, place, todo, work, view);
         }
         if work.is_some_and(WorkRecord::is_approved) {
-            ui.begin_clip(view);
-            draw_stamp(ui, view);
-            ui.end_clip();
+            if let Some((scale, alpha)) = self.drop.pose(ui.clock.elapsed) {
+                // It is above the page, so the edge of the page does not cut it.
+                draw_stamp(ui, view, scale, alpha);
+            } else {
+                ui.begin_clip(view);
+                draw_stamp(ui, view, 1.0, 1.0);
+                ui.end_clip();
+            }
         }
     }
 
@@ -1556,7 +1615,7 @@ fn draw_editor(ui: &mut Ui, note: &mut Note, area: Rect, is_busy: bool) -> Optio
     }
 }
 
-fn draw_stamp(ui: &mut Ui, area: Rect) {
+fn draw_stamp(ui: &mut Ui, area: Rect, scale: f32, alpha: f32) {
     let border = 2 * ui.border;
     let size = (ui.size as f32 * STAMP_SCALE) as i32;
     let step = (ui.cell as f32 * STAMP_SCALE) as i32 + STAMP_SPACING;
@@ -1577,10 +1636,11 @@ fn draw_stamp(ui: &mut Ui, area: Rect) {
         width,
         height,
         border: border as f32,
+        scale,
         angle: STAMP_ANGLE,
-        fill: theme.ok,
-        edge: theme.ok_border,
-        color: theme.ok_text,
+        fill: theme.ok.fade(alpha),
+        edge: theme.ok_border.fade(alpha),
+        color: theme.ok_text.fade(alpha),
     };
     ui.canvas.stamp(stamp);
 }
@@ -1613,6 +1673,31 @@ mod tests {
         assert!(rows("", 9).is_empty());
         let (_, sheet) = sheet("abcdefg\nab\n", 3);
         assert_eq!([0, 1].map(|line| sheet.spans_to(line)), [3, 4]);
+    }
+
+    #[test]
+    fn a_new_approval_falls_and_then_rests() {
+        let todo = |id| TodoId::new(id).unwrap();
+        let mut drop = Drop::default();
+        drop.update(Some((todo(1), false)), 1.0);
+        assert_eq!(drop.pose(1.0), None);
+        drop.update(Some((todo(1), true)), 2.0);
+        assert_eq!(drop.pose(2.0), Some((STAMP_START_SCALE, STAMP_START_ALPHA)));
+        drop.update(Some((todo(1), true)), 2.1);
+        let (scale, alpha) = drop.pose(2.1).unwrap();
+        assert!(1.0 < scale && scale < STAMP_START_SCALE);
+        assert!(STAMP_START_ALPHA < alpha && alpha < 1.0);
+        let (scale, alpha) = drop.pose(2.0 + STAMP_FALL + STAMP_SETTLE / 2.0).unwrap();
+        assert!(scale < 1.0 && alpha == 1.0);
+        assert_eq!(drop.pose(2.0 + STAMP_FALL + STAMP_SETTLE + 0.01), None);
+
+        // Another to-do, and work that was approved before.
+        drop.update(Some((todo(2), false)), 3.0);
+        drop.update(Some((todo(1), true)), 4.0);
+        assert_eq!(drop.pose(4.0), None);
+        let mut drop = Drop::default();
+        drop.update(Some((todo(1), true)), 5.0);
+        assert_eq!(drop.pose(5.0), None);
     }
 
     #[test]

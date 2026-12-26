@@ -419,13 +419,16 @@ impl Renderer {
             let origin = Vector2::new(width / 2.0, height / 2.0);
             target.draw_rectangle_pro(area, origin, stamp.angle, color(tint));
         };
-        turned(stamp.width, stamp.height, stamp.edge);
-        let edge = 2.0 * stamp.border;
-        turned(stamp.width - edge, stamp.height - edge, stamp.fill);
+        let (width, height) = (stamp.width * stamp.scale, stamp.height * stamp.scale);
+        turned(width, height, stamp.edge);
+        let edge = 2.0 * stamp.border * stamp.scale;
+        turned(width - edge, height - edge, stamp.fill);
         let Some(font) = self.fonts.get(&stamp.size) else {
             return;
         };
-        let (size, spacing) = (stamp.size as f32, stamp.spacing as f32);
+        // The letters of one size are enough. Another font for each step of a move is slow.
+        let size = stamp.size as f32 * stamp.scale;
+        let spacing = stamp.spacing as f32 * stamp.scale;
         let text = font.measure_text(stamp.text, size, spacing);
         let origin = Vector2::new(text.x / 2.0, text.y / 2.0);
         target.draw_text_pro(

@@ -1631,7 +1631,8 @@ reads the changes again 2 seconds after the last answer, on another thread.
   there are new comments.
 - Approve (primary). With new comments, the question is "Approve without the new comments?".
 
-Approved work has the stamp "APPROVED" and no buttons. A text that is not saved stays in
-memory if the window closes.
+Approved work has the stamp "APPROVED" and no buttons. If the approval comes while the page is
+open, the stamp falls on it in 0.32 seconds. Work that was approved before shows the stamp at
+rest. A text that is not saved stays in memory if the window closes.
 
 A mail about a to-do with work has the button "Show work".

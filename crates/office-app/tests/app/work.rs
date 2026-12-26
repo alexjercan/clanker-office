@@ -156,6 +156,15 @@ impl Desktop {
         commands.filter(|it| matches!(it, Draw::Stamp(_))).count()
     }
 
+    fn stamp_scale(&self) -> f32 {
+        let mut commands = self.app.ui.canvas.commands.iter();
+        let scale = commands.find_map(|it| match it {
+            Draw::Stamp(stamp) => Some(stamp.scale),
+            _ => None,
+        });
+        scale.expect("the work has a stamp")
+    }
+
     fn in_front(&self, prop: &PropKind) -> bool {
         self.app.computer().is_none()
             && self.app.prop().is_some_and(|open| match open.page() {
@@ -415,6 +424,47 @@ fn an_approval_without_comments_does_not_ask() {
     let mut desktop = desktop(&floor);
     desktop.press(APPROVE, "");
     assert_eq!(work(&floor, 4).state, WorkState::Approved);
+}
+
+#[test]
+fn the_stamp_falls_one_time() {
+    let floor = ready();
+    let mut desktop = desktop(&floor);
+    desktop.press(APPROVE, "");
+    let start = desktop.stamp_scale();
+    assert!(start > 1.0);
+    desktop.wait(0.1);
+    let later = desktop.stamp_scale();
+    assert!(1.0 < later && later < start);
+    desktop.wait(1.0);
+    assert_eq!(desktop.stamp_scale(), 1.0);
+
+    desktop.key(Key::KEY_ESCAPE);
+    assert!(desktop.app.computer().is_none());
+    desktop.open_work();
+    desktop.sees(&[TITLE]);
+    assert_eq!(desktop.stamp_scale(), 1.0);
+}
+
+#[test]
+fn the_stamp_falls_only_if_the_user_looks_at_the_work() {
+    let approve = |floor: &FakeFloor| {
+        floor.edit_work(4, |work| work.state = WorkState::Approved);
+    };
+    let floor = ready();
+    let mut desktop = desktop(&floor);
+    // The team lead approves.
+    approve(&floor);
+    desktop.frame();
+    assert!(desktop.stamp_scale() > 1.0);
+
+    let floor = ready();
+    let mut desktop = self::desktop(&floor);
+    desktop.press("Activity", "");
+    approve(&floor);
+    desktop.frame();
+    desktop.press(WORK, "");
+    assert_eq!(desktop.stamp_scale(), 1.0);
 }
 
 #[test]
