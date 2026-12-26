@@ -733,9 +733,16 @@ Computer of an away employee.
 
 ## 3. Whiteboard
 
-Source: `office_ui_todos.c`. Case label: "WHITEBOARD". Screen: 116 x 27 cells,
-as for all prop windows. X, Escape, or a click outside closes it. If another window
+Source: `ui/todos.rs` and `ui/tags.rs`. Case label: "WHITEBOARD". Screen: 148 x 30
+cells. The other prop windows have 116 x 27. X, Escape, or a click outside closes it. If another window
 opened it, see [14. Way back](#14-way-back).
+
+**Known difference:** the priority, the tags and the wider window are new in v2. The pictures
+`whiteboard-*.png` of the C app show the old window. This command draws the new states:
+
+```sh
+nix develop .#ci --command tools/capture.sh v2-whiteboard-tags-warm-amber v2-whiteboard-filter-open-warm-amber
+```
 
 Hierarchy with all status marks, and the editor.
 
@@ -743,8 +750,14 @@ Hierarchy with all status marks, and the editor.
 | --- | --- | --- |
 | ![whiteboard, warm-amber](screenshots/whiteboard-warm-amber.png) | ![whiteboard, phosphor-green](screenshots/whiteboard-phosphor-green.png) | ![whiteboard, retro-90s](screenshots/whiteboard-retro-90s.png) |
 
-The toolbar has "New to-do" (primary), "Hide completed" or "Show completed", and
-"a of b done". The list at the left has 48% of the width.
+The toolbar has "New to-do" (primary), "Hide completed" or "Show completed", and the
+filter. The list at the left has 60% of the width, or less if the editor needs the space.
+
+The filter is a box with "All tags" or the chosen tags. Its list has "All tags" and each tag
+that a to-do has, with `[x]` or `[ ]`. A click on a tag changes the mark, and the list stays
+open. Escape, the box, or a click outside closes it. A to-do needs one of the chosen tags. A
+parent without one stays in `muted` if a to-do below it has one. A filter that would hide
+unsaved changes is refused.
 
 | Mark | Status | Color key |
 | --- | --- | --- |
@@ -754,14 +767,30 @@ The toolbar has "New to-do" (primary), "Hide completed" or "Show completed", and
 | `[!]` | Blocked | `danger_border` |
 | `[-]` | Cancelled | `muted` |
 
-A row has the mark, `#id title` with 2 columns of indentation for each level, and
-the assignee in 12 columns. Completed and cancelled titles are `muted`. A click
+A row has one line: the mark, `#id title` with 2 columns of indentation for each level, the
+priority, at most 2 tags, and the assignee in 10 columns. "..." stands for more tags. The
+chosen tags of the filter come first. In a small window, the rows have no tags and 6 columns
+for the assignee. To-dos with the same parent are in the order of their priority, then of
+their ID. Completed and cancelled titles are `muted`. A click
 on the mark changes the to-do to completed or back. A click on the row opens it
 in the editor.
 
 The editor title is "To-do #N", "New to-do", or "New subtask of #N". Fields:
-Title ("What to do", one line, maximum 256 bytes), Status (5 choices), Assigned
-to (3 columns of names and "Nobody"), and Description ("Details for the agent").
+Title ("What to do", one line, maximum 256 bytes), Status (5 choices), Priority (4
+choices), Assigned to (a box with a list of the names and "Nobody"), Tags ("Add a tag"), and
+Description ("Details for the agent").
+
+| Priority | Color keys |
+| --- | --- |
+| `urgent` | `err`, `err_border`, `err_text` |
+| `high` | `run`, `run_border`, `run_text` |
+| `normal` | `text`, no box |
+| `low` | `muted`, no box |
+
+A space, a comma or Enter ends a tag. The `x` removes one, and Backspace in the empty field
+removes the last one. The field grows to 3 rows of tags, and then it scrolls. A wrong tag
+stays in the field, and the message line has the reason until the user corrects the tag. Save
+also takes a tag without its end.
 
 | Editor state | Buttons |
 | --- | --- |
@@ -770,8 +799,7 @@ to (3 columns of names and "Nobody"), and Description ("Details for the agent").
 | New | Discard and Add. Add needs a title |
 | Delete question | Keep and "Yes, delete" |
 
-New in v2: if the description has no space for 4 rows, for example at 640 x 360 with two rows of
-names, the fields scroll and the buttons stay.
+New in v2: if the description has no space for 4 rows, for example at 640 x 360, the fields scroll and the buttons stay.
 
 "Show work" opens the page of section 15. It is disabled if the to-do has no work or no
 assignee. If the work is not approved, the delete question names it: "Delete #4? The work of
@@ -826,8 +854,8 @@ Drag of the list bar.
 | ![whiteboard-scroll, warm-amber](screenshots/whiteboard-scroll-warm-amber.png) | ![whiteboard-scroll, phosphor-green](screenshots/whiteboard-scroll-phosphor-green.png) | ![whiteboard-scroll, retro-90s](screenshots/whiteboard-scroll-retro-90s.png) |
 
 Other texts: "Select a to-do, or add a new one.", "The board is empty.", "All
-to-dos are completed.", "Someone deleted this to-do.", "Could not read the
-to-dos.". Tab moves between title and description. Enter in the title saves.
+to-dos are completed.", "No to-do has these tags.", "Someone deleted this to-do.", "Could not read the
+to-dos.". Tab moves from the title to the tags and the description. Enter in the title saves.
 
 Empty whiteboard.
 
@@ -1381,6 +1409,8 @@ Loader status bar.
 | Lists | Up, Down, wheel | Move the selection, scroll |
 | Forms | Tab | Next field |
 | Whiteboard | Enter in the title | Save or add |
+| Whiteboard | Space, comma, Enter in the tags | Add the tag |
+| Whiteboard | Backspace in the empty field of the tags | Remove the last tag |
 | Ticket form, reply | `@` after a space or at the start of a line | List of files |
 | List of files | Up, Down, Enter, Tab, Escape | Move, insert, close the list only |
 | Ticket form, reply | Ctrl+V with an image, or a drop of files | Attach the files and insert them |

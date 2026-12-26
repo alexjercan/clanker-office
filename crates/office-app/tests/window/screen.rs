@@ -35,7 +35,7 @@ pub const COMPOSER: (u32, u32) = (400, 440);
 pub const SECOND_RECENT: (u32, u32) = (280, 188);
 pub const ENTER_OFFICE: (u32, u32) = (826, 447);
 pub const WHITEBOARD: (u32, u32) = (320, 32);
-pub const NEW_TODO: (u32, u32) = (171, 38);
+pub const NEW_TODO: (u32, u32) = (75, 38);
 pub const PRINTER: (u32, u32) = (704, 64);
 
 pub const RACK: (u32, u32) = (896, 64);

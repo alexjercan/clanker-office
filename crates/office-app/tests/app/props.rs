@@ -10,7 +10,7 @@ use office_core::api::{Command, FloorApi};
 
 use office_core::ids::{JobId, TodoId};
 use office_core::job::{JobState, JobView};
-use office_core::todo::{TodoChange, TodoFields, TodoRecord, TodoStatus};
+use office_core::todo::{TodoChange, TodoFields, TodoPriority, TodoRecord, TodoStatus};
 use office_sim::map::PropKind;
 
 use crate::common::{FakeFloor, agent_id, todos};
@@ -74,9 +74,12 @@ fn a_window_closes_in_three_ways() {
         desktop.press("X", "");
         assert!(!desktop.has_window(), "{kind:?}");
         // The room does not get the click outside, so the rack does not open.
-        desktop.open(&kind);
-        desktop.click_at(desktop.prop(&PropKind::ServerRack));
-        assert!(!desktop.has_window(), "{kind:?}");
+        // The whiteboard covers the rack.
+        if kind != PropKind::Whiteboard {
+            desktop.open(&kind);
+            desktop.click_at(desktop.prop(&PropKind::ServerRack));
+            assert!(!desktop.has_window(), "{kind:?}");
+        }
         desktop.open(&kind);
         desktop.click_at(OUTSIDE);
         assert!(!desktop.has_window(), "{kind:?}");
@@ -99,7 +102,8 @@ fn the_user_adds_a_todo_and_a_subtask() {
     desktop.write("Paint the wall");
     desktop.fill("Description", "Use blue");
     desktop.press("Status", "Blocked");
-    desktop.press("Assignee", "Ada");
+    desktop.press("Assigned to", "");
+    desktop.press("Choice", "Ada");
     desktop.press("Add", "");
     let wall = task(&floor, "Paint the wall").unwrap();
     assert_eq!(wall.status, TodoStatus::Blocked);
@@ -118,7 +122,8 @@ fn the_user_adds_a_todo_and_a_subtask() {
         (TodoStatus::Pending, None)
     );
     assert_eq!(desktop.items("To-do"), ["Paint the wall", "Buy paint"]);
-    desktop.sees(&["0 of 1 done", "To-do #2"]);
+    desktop.sees(&["To-do #2"]);
+    assert!(!desktop.shows(" done"), "no counts");
 
     // A title that is too long is an error. The text stays.
     let long = "x".repeat(300);
@@ -190,7 +195,7 @@ fn the_box_finishes_a_todo_and_opens_it_again() {
     desktop.open(&PropKind::Whiteboard);
     desktop.press("Mark", "Paint");
     assert_eq!(task(&floor, "Paint").unwrap().status, TodoStatus::Completed);
-    desktop.sees(&["[x]", "1 of 1 done"]);
+    desktop.sees(&["[x]"]);
     desktop.press("Mark", "Paint");
     assert_eq!(task(&floor, "Paint").unwrap().status, TodoStatus::Pending);
 
@@ -295,6 +300,200 @@ fn the_filter_changes_only_the_list() {
     desktop.sees(&["All to-dos are completed."]);
     desktop.press("Show completed", "");
     assert_eq!(desktop.items("To-do").len(), 4);
+}
+
+fn sort(priority: TodoPriority, tags: &[&str]) -> TodoFields {
+    TodoFields {
+        priority: Some(priority),
+        tags: Some(tags.iter().map(|tag| (*tag).to_owned()).collect()),
+        ..TodoFields::default()
+    }
+}
+
+/// A release with two subtasks, and a bug.
+fn tagged() -> Arc<FakeFloor> {
+    let floor = ada_bob();
+    let list = [
+        (1, "Release", TodoStatus::Pending, None, Some(1)),
+        (2, "Draw the clock", TodoStatus::Pending, Some(1), None),
+        (3, "Write the manual", TodoStatus::Pending, Some(1), None),
+        (4, "Lost click", TodoStatus::Pending, None, Some(2)),
+    ];
+    floor.change(|view| view.todos = Arc::new(todos(&list)));
+    update(&floor, id(2), sort(TodoPriority::Low, &["ui"]));
+    update(&floor, id(3), sort(TodoPriority::High, &["docs"]));
+    update(&floor, id(4), sort(TodoPriority::Urgent, &["bug", "ui"]));
+    floor
+}
+
+#[test]
+fn the_user_filters_by_several_tags() {
+    let floor = tagged();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open(&PropKind::Whiteboard);
+    let all = [
+        "Lost click",
+        "Release",
+        "Write the manual",
+        "Draw the clock",
+    ];
+    assert_eq!(desktop.items("To-do"), all);
+    desktop.press("Filter", "");
+    assert_eq!(desktop.items("Choice"), ["All tags", "bug", "docs", "ui"]);
+    // The list stays open for more tags. One of them is enough, and a parent stays for its subtask.
+    desktop.press("Choice", "bug");
+    desktop.press("Choice", "docs");
+    desktop.sees(&["[x] bug", "[x] docs", "[ ] ui", "bug, docs"]);
+    // Escape closes only the list.
+    desktop.key(Key::KEY_ESCAPE);
+    assert!(desktop.has_window() && desktop.items("Choice").is_empty());
+    let some = ["Lost click", "Release", "Write the manual"];
+    assert_eq!(desktop.items("To-do"), some);
+
+    // The filter does not hide a form with changes.
+    desktop.press("To-do", "Write the manual");
+    desktop.fill("Title", "Write the book");
+    desktop.press("Filter", "");
+    desktop.press("Choice", "docs");
+    assert_eq!(desktop.message(), UNSAVED);
+    desktop.sees(&["[x] docs"]);
+    // The box closes its list.
+    let filter = desktop.find("bug, docs").unwrap().center();
+    desktop.click_at(filter);
+    assert!(desktop.items("Choice").is_empty());
+    desktop.press("Discard", "");
+    desktop.press("Filter", "");
+    desktop.press("Choice", "docs");
+    desktop.key(Key::KEY_ESCAPE);
+    assert_eq!(desktop.items("To-do"), ["Lost click"]);
+    assert!(desktop.control("Title", "").is_none(), "no hidden form");
+
+    // The user can remove a tag from the filter that no to-do has now.
+    update(&floor, id(4), sort(TodoPriority::Urgent, &["ui"]));
+    desktop.press("Filter", "");
+    assert_eq!(desktop.items("Choice"), ["All tags", "bug", "docs", "ui"]);
+    desktop.sees(&["No to-do has these tags."]);
+    desktop.press("Choice", "All tags");
+    desktop.frame();
+    assert_eq!(desktop.items("Choice"), ["All tags", "docs", "ui"]);
+    desktop.key(Key::KEY_ESCAPE);
+    assert_eq!(desktop.items("To-do"), all);
+}
+
+#[test]
+fn the_form_changes_the_priority_and_the_tags() {
+    let floor = tagged();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open(&PropKind::Whiteboard);
+    desktop.press("To-do", "Lost click");
+    desktop.press("Priority", "Low");
+    desktop.press("Tags", "");
+    desktop.write("Input, engine");
+    desktop.key(Key::KEY_ENTER);
+    assert_eq!(
+        desktop.items("Remove tag"),
+        ["bug", "engine", "input", "ui"]
+    );
+    desktop.press("Remove tag", "bug");
+    desktop.press("Tags", "");
+    // Backspace in the empty field removes the last one.
+    desktop.key(Key::KEY_BACKSPACE);
+    // Save also takes a tag without its end.
+    desktop.write("mouse");
+    floor.take_commands();
+    desktop.press("Save", "");
+    let fields = sort(TodoPriority::Low, &["engine", "input", "mouse"]);
+    let change = TodoChange::Update { id: id(4), fields };
+    assert_eq!(floor.take_commands(), [Command::Todo(change)]);
+
+    // A wrong tag stays in the field with the reason.
+    desktop.press("Tags", "");
+    desktop.write("a.b ");
+    assert!(desktop.message().starts_with("Invalid tag"));
+    desktop.press("Save", "");
+    assert!(desktop.message().starts_with("Invalid tag"));
+    assert!(floor.take_commands().is_empty());
+    // The reason goes away when the text is right again.
+    desktop.press("Tags", "");
+    desktop.key(Key::KEY_BACKSPACE);
+    desktop.key(Key::KEY_BACKSPACE);
+    assert!(desktop.message().starts_with("Invalid tag"));
+    desktop.key(Key::KEY_BACKSPACE);
+    assert_eq!(desktop.message(), "");
+    desktop.write(".b");
+    desktop.key(Key::KEY_ENTER);
+    assert!(desktop.message().starts_with("Invalid tag"));
+    desktop.press("Discard", "");
+    assert!(!desktop.shows("a.b"));
+}
+
+#[test]
+fn the_tags_grow_to_three_rows_and_scroll() {
+    let floor = tagged();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open(&PropKind::Whiteboard);
+    desktop.press("To-do", "Lost click");
+    let top = |desktop: &Desktop| desktop.control("Description", "").unwrap().y;
+    let one = top(&desktop);
+    desktop.press("Tags", "");
+    let mut tops = vec![one];
+    for index in 0..30 {
+        desktop.write(&format!("tag-{index:02} "));
+        let new = top(&desktop);
+        if new != *tops.last().unwrap() {
+            tops.push(new);
+        }
+        // The field for the next tag stays visible.
+        desktop.frame();
+        assert!(desktop.control("Tags", "").is_some(), "{index}");
+    }
+    assert_eq!(tops, [one, one + 21.0, one + 42.0]);
+    let shown = desktop.items("Remove tag");
+    assert!(
+        !shown.contains(&"bug") && shown.contains(&"ui"),
+        "{shown:?}"
+    );
+    let area = desktop.control("Tags", "").unwrap();
+    desktop.wheel(area.center(), 30.0);
+    assert!(desktop.items("Remove tag").contains(&"bug"));
+    assert!(desktop.control("Tags", "").is_none());
+    // The next character brings the field back.
+    desktop.write("x");
+    desktop.frame();
+    assert!(desktop.control("Tags", "").is_some());
+}
+
+#[test]
+fn tab_goes_through_the_fields_of_the_form() {
+    let floor = tagged();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open(&PropKind::Whiteboard);
+    desktop.press("New to-do", "");
+    desktop.write("Sweep");
+    desktop.key(Key::KEY_TAB);
+    desktop.write("room");
+    desktop.key(Key::KEY_TAB);
+    desktop.write("Twice");
+    desktop.key(Key::KEY_TAB);
+    desktop.write(" the floor");
+    desktop.key(Key::KEY_ENTER);
+    let new = task(&floor, "Sweep the floor").unwrap();
+    assert_eq!(
+        (new.tags, new.description),
+        (vec!["room".into()], "Twice".into())
+    );
+}
+
+#[test]
+fn a_small_window_has_rows_without_tags() {
+    let floor = tagged();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open(&PropKind::Whiteboard);
+    desktop.sees(&["urgent", "bug", "Bob"]);
+    desktop.size = (640, 360);
+    desktop.frame();
+    desktop.sees(&["#4 Lost click", "urgent", "Bob"]);
+    assert!(!desktop.shows("bug"));
 }
 
 struct Job<'a> {
@@ -528,6 +727,8 @@ fn the_form_scrolls_in_a_small_window() {
     desktop.key(Key::KEY_TAB);
     assert_eq!(desktop.control("Title", ""), Some(title));
     desktop.write("Big ");
+    desktop.key(Key::KEY_TAB);
+    assert!(desktop.control("Tags", "").is_some());
     desktop.key(Key::KEY_TAB);
     assert_eq!(desktop.control("Description", ""), Some(field));
     desktop.write(" Loud.");

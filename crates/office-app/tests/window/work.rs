@@ -20,7 +20,7 @@ const NEW_LINE: (u32, u32) = (500, 206);
 const ADD_COMMENT: (u32, u32) = (758, 293);
 /// The to-do in the list of the whiteboard, and the button of its form.
 const TODO: (u32, u32) = (250, 69);
-const SHOW_WORK: (u32, u32) = (662, 421);
+const SHOW_WORK: (u32, u32) = (759, 421);
 /// The right side of the page, and the row of the buttons.
 const PANE: ((usize, usize), (usize, usize)) = ((380, 140), (430, 280));
 const BUTTONS: ((usize, usize), (usize, usize)) = ((380, 436), (440, 28));

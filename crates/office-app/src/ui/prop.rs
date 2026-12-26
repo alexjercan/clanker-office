@@ -18,9 +18,9 @@ use super::work::Work;
 use super::{GAP, Ui};
 use crate::input::Key;
 
-/// The largest size in text cells.
-const SCREEN_COLUMNS: i32 = 116;
-const SCREEN_ROWS: i32 = 27;
+/// The largest columns and rows of text.
+const SCREEN: (i32, i32) = (116, 27);
+const BOARD_SCREEN: (i32, i32) = (148, 30);
 const CLOSE: &str = "X";
 const WHITEBOARD: &str = "WHITEBOARD";
 const PRINTER: &str = "PRINTER";
@@ -364,7 +364,11 @@ impl Prop {
             };
         }
         let label = self.page.label();
-        let case = ui.case(label, SCREEN_COLUMNS * ui.cell, SCREEN_ROWS * ui.line);
+        let (columns, rows) = match self.page {
+            Page::Whiteboard => BOARD_SCREEN,
+            _ => SCREEN,
+        };
+        let case = ui.case(label, columns * ui.cell, rows * ui.line);
         let content = case.screen.shrink(gap);
         let mut right = content.right();
         let close = ui.from_right(&mut right, content.y, CLOSE);

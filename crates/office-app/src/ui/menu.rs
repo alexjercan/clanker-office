@@ -1,4 +1,4 @@
-//! A box that shows one value, and the list of values that opens below it.
+//! A box that shows a value, and the list that opens below it: for one choice, or for several.
 
 use super::canvas::Rect;
 use super::controls::{FIELD_PAD, LIST_BAR_SPACE};
@@ -8,6 +8,8 @@ use crate::input::Key;
 
 const ROWS: usize = 8;
 const LEADING: i32 = 2;
+const ON: &str = "[x]";
+const OFF: &str = "[ ]";
 /// The name of the rows for a click.
 pub const CHOICE: &str = "Choice";
 
@@ -25,13 +27,82 @@ pub struct Answer {
     pub closes: bool,
 }
 
+/// A row of an open list.
+struct Item<'a> {
+    name: &'a str,
+    text: String,
+    chosen: bool,
+}
+
+/// What the pointer did in an open list.
+struct Touch {
+    picked: Option<usize>,
+    popup: Rect,
+    over_bar: bool,
+}
+
 impl Menu {
     /// Draw the list below its box, or above it near the end of the screen. The controls behind it must
     /// not take the input.
     pub fn update(&mut self, ui: &mut Ui, names: &[&str], place: Rect, screen: Rect) -> Answer {
+        let items: Vec<_> = names
+            .iter()
+            .map(|name| Item {
+                name,
+                text: (*name).to_owned(),
+                chosen: false,
+            })
+            .collect();
+        let touch = self.draw(ui, &items, ROWS, place, screen);
+        let leaves = (ui.input.clicked() && !touch.over_bar) || ui.input.pressed(Key::KEY_ESCAPE);
+        Answer {
+            picked: touch.picked,
+            closes: ui.accept && leaves,
+        }
+    }
+
+    /// The same for several choices. The first row is `all`, and it stands for no choice. The list stays
+    /// open for more clicks, and it uses the height of the screen.
+    pub fn update_many(
+        &mut self,
+        ui: &mut Ui,
+        all: &str,
+        names: &[(&str, bool)],
+        place: Rect,
+        screen: Rect,
+    ) -> Answer {
+        let first = Item {
+            name: all,
+            text: all.to_owned(),
+            chosen: !names.iter().any(|(_, chosen)| *chosen),
+        };
+        let rest = names.iter().map(|&(name, chosen)| Item {
+            name,
+            text: format!("{} {name}", if chosen { ON } else { OFF }),
+            chosen,
+        });
+        let items: Vec<_> = std::iter::once(first).chain(rest).collect();
+        let space = (screen.bottom() - place.bottom()) as i32 - 2 * ui.border;
+        let rows = (space / (ui.line + LEADING)).max(1) as usize;
+        let touch = self.draw(ui, &items, rows, place, screen);
+        let outside = ui.input.clicked() && !touch.popup.contains(ui.input.mouse());
+        Answer {
+            picked: touch.picked,
+            closes: ui.accept && (outside || ui.input.pressed(Key::KEY_ESCAPE)),
+        }
+    }
+
+    fn draw(
+        &mut self,
+        ui: &mut Ui,
+        items: &[Item],
+        most: usize,
+        place: Rect,
+        screen: Rect,
+    ) -> Touch {
         let b = ui.border as f32;
         let row_height = ui.line + LEADING;
-        let shown = names.len().clamp(1, ROWS) as i32;
+        let shown = items.len().clamp(1, most) as i32;
         let height = (shown * row_height) as f32;
         let mut popup = Rect {
             y: place.bottom(),
@@ -42,23 +113,27 @@ impl Menu {
             popup.y = place.y - popup.height;
         }
         let wheel = Rect { height, ..popup };
-        ui.wheel_rows(wheel, row_height, names.len(), &mut self.first);
+        ui.wheel_rows(wheel, row_height, items.len(), &mut self.first);
         let border = ui.theme.border_active;
         ui.panel(popup, border);
         let mut rows = popup.shrink(b);
-        let size = (shown, names.len() as i32);
+        let size = (shown, items.len() as i32);
         let over_bar = ui.thin_scroll(rows, LIST_BAR_SPACE, size, &mut self.drag, &mut self.first);
         if size.1 > shown {
             rows.width -= LIST_BAR_SPACE as f32;
         }
         let mut picked = None;
-        for (i, name) in (0..shown).zip(names.iter().skip(self.first as usize)) {
+        for (i, item) in (0..shown).zip(items.iter().skip(self.first as usize)) {
             let row = Rect {
                 y: rows.y + (i * row_height) as f32,
                 height: row_height as f32,
                 ..rows
             };
-            let mut color = ui.theme.text;
+            let mut color = if item.chosen {
+                ui.theme.heading
+            } else {
+                ui.theme.text
+            };
             if ui.hovers(row) {
                 let accent = ui.theme.accent;
                 ui.fill(row, accent);
@@ -69,15 +144,15 @@ impl Menu {
                 width: row.width - (2 * FIELD_PAD) as f32,
                 ..row
             };
-            ui.label(name, text, color);
-            if ui.is_clicked(CHOICE, name, row) {
+            ui.label(&item.text, text, color);
+            if ui.is_clicked(CHOICE, item.name, row) {
                 picked = Some((self.first + i) as usize);
             }
         }
-        let leaves = (ui.input.clicked() && !over_bar) || ui.input.pressed(Key::KEY_ESCAPE);
-        Answer {
+        Touch {
             picked,
-            closes: ui.accept && leaves,
+            popup,
+            over_bar,
         }
     }
 }

@@ -452,11 +452,11 @@ impl TodoTree {
     }
 
     /// The next task in tree order. `None` starts at the first task.
-    fn next(&self, task: Option<&Todo>, skip_children: bool) -> Option<&Todo> {
+    fn next(&self, task: Option<&Todo>) -> Option<&Todo> {
         let Some(mut task) = task else {
             return self.first.map(|index| &self.tasks[index]);
         };
-        if let Some(child) = task.child.filter(|_| !skip_children) {
+        if let Some(child) = task.child {
             return Some(&self.tasks[child]);
         }
         loop {
@@ -469,25 +469,7 @@ impl TodoTree {
 
     /// All tasks in tree order.
     pub fn walk(&self) -> impl Iterator<Item = &Todo> {
-        std::iter::successors(self.next(None, false), |task| self.next(Some(task), false))
-    }
-
-    /// The tasks of a list on the screen, without the children of collapsed tasks.
-    /// `hide_completed` also hides completed tasks and all tasks below them.
-    pub fn walk_shown(&self, hide_completed: bool) -> impl Iterator<Item = &Todo> {
-        std::iter::successors(
-            self.shown(self.next(None, false), hide_completed),
-            move |task| self.shown(self.next(Some(task), task.record.collapsed), hide_completed),
-        )
-    }
-
-    fn shown<'a>(&'a self, mut task: Option<&'a Todo>, hide_completed: bool) -> Option<&'a Todo> {
-        while let Some(done) =
-            task.filter(|t| hide_completed && t.record.status == TodoStatus::Completed)
-        {
-            task = self.next(Some(done), true);
-        }
-        task
+        std::iter::successors(self.next(None), |task| self.next(Some(task)))
     }
 
     /// An agent can claim unassigned work, and work that is already assigned to it.
@@ -872,16 +854,11 @@ mod tests {
 
     #[test]
     fn the_walk_follows_the_tree() {
-        let mut tree = sample();
+        let tree = sample();
         assert_eq!(ids(tree.walk()), [1, 2, 4, 3, 5]);
         assert_eq!(ids(tree.roots()), [1, 5]);
         assert_eq!(tree.get(id(4)).unwrap().depth, 2);
         assert_eq!(tree.get(id(4)).unwrap().root, id(1));
-        tree.apply(TodoChange::ToggleTask(id(2))).unwrap();
-        assert_eq!(ids(tree.walk_shown(false)), [1, 2, 3, 5]);
-        set(&mut tree, id(1), TodoStatus::Completed);
-        assert_eq!(ids(tree.walk_shown(true)), [5]);
-        assert_eq!(ids(tree.walk()), [1, 2, 4, 3, 5]);
     }
 
     #[test]

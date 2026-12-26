@@ -61,6 +61,14 @@ pub enum BadgeKind {
     Error,
 }
 
+/// The colors of a small box in a row of text.
+#[derive(Clone, Copy, Debug)]
+pub struct Pill {
+    pub border: Color,
+    pub fill: Color,
+    pub text: Color,
+}
+
 /// The scroll position of an area, in pixels.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Scroll {
@@ -280,6 +288,21 @@ impl Ui {
         self.bordered(area, border, fill);
         self.label(label, Rect::new(area.x + cell, y, text, height), color);
         area.x
+    }
+
+    /// A small box in a row of text. `columns` is its width with one free column at each end.
+    pub fn pill(&mut self, label: &str, x: f32, row: Rect, columns: i32, look: Pill) -> Rect {
+        let (b, cell) = (self.border as f32, self.cell as f32);
+        let area = Rect::new(x, row.y + b, columns as f32 * cell, row.height - 2.0 * b);
+        self.fill(area, look.border);
+        self.fill(area.shrink((self.border / 2).max(1) as f32), look.fill);
+        let text = Rect {
+            x: x + cell,
+            width: area.width - 2.0 * cell,
+            ..row
+        };
+        self.label(label, text, look.text);
+        area
     }
 
     /// The box of a field or a list.
@@ -537,6 +560,32 @@ impl Ui {
             marks: None,
         };
         self.framed_field(editor, Text::Edit(text), &field, None);
+    }
+
+    /// The same without a box, for a field in a box with other parts.
+    pub fn bare_field(
+        &mut self,
+        name: &str,
+        editor: &mut Editor,
+        text: &mut String,
+        area: Rect,
+        placeholder: &str,
+    ) {
+        let height = area.height as i32;
+        let shape = Shape::Line { height };
+        let mut layout = Layout::default();
+        let place = (area.x, area.y as i32);
+        layout.place(self, text, place, area.width as i32, shape);
+        editor.keep_caret(text);
+        self.is_clicked(name, "", area);
+        if self.accept {
+            let mode = Mode {
+                enabled: true,
+                enter_adds_line: false,
+            };
+            editor.update(self, &mut Text::Edit(text), &mut layout, shape, mode);
+        }
+        editor.draw(self, &layout, text, placeholder, true);
     }
 
     /// A field with several lines. Enter adds a line.

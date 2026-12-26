@@ -31,6 +31,7 @@ pub mod picker;
 pub mod prop;
 pub mod scroll;
 pub mod settings;
+pub mod tags;
 pub mod tickets;
 pub mod toast;
 pub mod todos;

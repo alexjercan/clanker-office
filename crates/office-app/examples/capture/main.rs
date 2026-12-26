@@ -66,7 +66,7 @@ use crate::rack::RACK_SCENES;
 use crate::scenes::{NEW_SCENES, Pose, SCENES, Scene, Stage, Stand, Step};
 use crate::settings::{SETTINGS_ERRORS, SETTINGS_SCENES};
 use crate::tickets::{TICKET_ROOMS, TICKET_SCENES};
-use crate::whiteboard::WHITEBOARD_SCENES;
+use crate::whiteboard::{TAG_SCENES, WHITEBOARD_SCENES};
 use crate::work::WORK_SCENES;
 
 const FIT: &str = "--fit";
@@ -719,6 +719,7 @@ fn all_scenes() -> impl Iterator<Item = &'static Scene> {
         .chain(BACK_SCENES)
         .chain(WORK_SCENES)
         .chain(DEPTH_SCENES)
+        .chain(TAG_SCENES)
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -768,7 +769,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             .chain(MAIL_SCENES)
             .chain(BACK_SCENES)
             .chain(WORK_SCENES)
-            .chain(DEPTH_SCENES);
+            .chain(DEPTH_SCENES)
+            .chain(TAG_SCENES);
         if new_scenes.any(|new| new.name == scene.name) {
             if !is_fit {
                 let mut shot = Shot::new(&studio, scene, Layout::Second);

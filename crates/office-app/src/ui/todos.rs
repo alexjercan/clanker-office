@@ -1,23 +1,39 @@
 //! The whiteboard: the to-dos of all agents, and a form for one of them.
+use std::collections::BTreeSet;
+
 use office_core::api::{Command, Outcome};
 use office_core::ids::{AgentId, TodoId};
-use office_core::todo::{Todo, TodoChange, TodoFields, TodoStatus, TodoTree};
+use office_core::todo::{Todo, TodoChange, TodoFields, TodoPriority, TodoStatus, TodoTree};
 
 use super::canvas::{Color, Rect};
-use super::controls::{ButtonKind, FIELD_PAD, ListState, Scroll};
+use super::computer::Place;
+use super::controls::{ButtonKind, FIELD_PAD, LIST_BAR_SPACE, ListState, Pill, Scroll};
 use super::editor::Editor;
+use super::menu::Menu;
 use super::prop::{Frame, Go, Message, agent_name, agents_by_desk};
+use super::tags::{self, TagField};
 use super::tickets::ticket_of;
 use super::work::{self, SHOW_WORK};
 use super::{GAP, Ui, columns};
 use crate::input::Key;
 
-const LIST_PERCENT: f32 = 48.0;
+const LIST_PERCENT: f32 = 60.0;
+/// The status labels need this space in the form. The list gives it up in a small window.
+const FORM_COLUMNS: i32 = 54;
 const MARK_COLUMNS: i32 = 4;
 const INDENT_COLUMNS: i32 = 2;
-const NAME_COLUMNS: i32 = 12;
-/// The choices of the form in one row.
-const NAMES_IN_ROW: usize = 3;
+const NAME_COLUMNS: i32 = 10;
+/// In rows without tags, so that more of the title fits.
+const SHORT_NAME_COLUMNS: i32 = 6;
+/// The longest priority in its box, and a space.
+const PRIORITY_COLUMNS: i32 = 9;
+const TAGS_COLUMNS: i32 = 27;
+/// A row has no tags if its mark and its title have less than this.
+const TITLE_COLUMNS: i32 = 30;
+/// The box of the filter has space for some tags.
+const FILTER_COLUMNS: i32 = 33;
+/// The part of a row of the form. The other part is for the agent.
+const PRIORITY_PERCENT: f32 = 61.0;
 /// The form scrolls if the description has no space for these rows.
 const DESCRIPTION_ROWS: i32 = 4;
 /// The space between two choices.
@@ -25,9 +41,13 @@ const CHOICE_SPACE: f32 = 2.0;
 const NOBODY: &str = "Nobody";
 const EMPTY: &str = "The board is empty.";
 const ALL_HIDDEN: &str = "All to-dos are completed.";
+const NO_MATCH: &str = "No to-do has these tags.";
 pub const UNSAVED: &str = "Save or discard your changes first.";
 const DELETED: &str = "Someone deleted this to-do.";
 const NOT_SELECTED: &str = "Select a to-do, or add a new one.";
+const ALL_TAGS: &str = "All tags";
+/// The name of the box for a click.
+const FILTER: &str = "Filter";
 const HIDE_COMPLETED: &str = "Hide completed";
 const SHOW_COMPLETED: &str = "Show completed";
 const NEW: &str = "New to-do";
@@ -41,7 +61,9 @@ pub const KEEP: &str = "Keep";
 const SHOW_TICKET: &str = "Show ticket";
 const TITLE: &str = "Title";
 const STATUS: &str = "Status";
-const ASSIGNEE: &str = "Assignee";
+const PRIORITY: &str = "Priority";
+const ASSIGNED_TO: &str = "Assigned to";
+const TAGS: &str = "Tags";
 const DESCRIPTION: &str = "Description";
 /// The box of a row. A click finishes the to-do, or opens it again.
 const MARK: &str = "Mark";
@@ -52,6 +74,8 @@ struct Fields {
     title: String,
     description: String,
     status: TodoStatus,
+    priority: TodoPriority,
+    tags: Vec<String>,
     assignee: Option<AgentId>,
 }
 
@@ -76,6 +100,8 @@ impl Fields {
             title: record.title.clone(),
             description: record.description.clone(),
             status: record.status,
+            priority: record.priority,
+            tags: record.tags.clone(),
             assignee: record.assigned_to,
         }
     }
@@ -103,6 +129,7 @@ struct Form {
     saved: Fields,
     fields: Fields,
     title: Editor,
+    tags: TagField,
     description: Editor,
     scroll: Scroll,
 }
@@ -117,7 +144,11 @@ impl Form {
     }
 
     fn has_changes(&self) -> bool {
-        self.saved != self.fields
+        self.saved != self.fields || self.tags.has_text()
+    }
+
+    fn is_typing(&self) -> bool {
+        self.title.focused || self.tags.editor.focused || self.description.focused
     }
 
     fn selected(&self) -> Option<TodoId> {
@@ -143,6 +174,8 @@ impl Form {
             &new.description,
         );
         take(&saved.status, &mut fields.status, &new.status);
+        take(&saved.priority, &mut fields.priority, &new.priority);
+        take(&saved.tags, &mut fields.tags, &new.tags);
         take(&saved.assignee, &mut fields.assignee, &new.assignee);
         self.saved = new;
     }
@@ -157,9 +190,24 @@ impl Form {
                 .then(|| fields.description.clone()),
             status: (saved.status != fields.status).then_some(fields.status),
             assigned_to: (saved.assignee != fields.assignee).then_some(fields.assignee),
-            ..TodoFields::default()
+            priority: (saved.priority != fields.priority).then_some(fields.priority),
+            tags: (saved.tags != fields.tags).then(|| fields.tags.clone()),
         }
     }
+}
+
+/// The to-dos of the list.
+#[derive(Clone, Debug, Default)]
+struct Filter {
+    hides_completed: bool,
+    /// One of these is enough. Empty: all to-dos.
+    tags: BTreeSet<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Selector {
+    Filter,
+    Assignee,
 }
 
 /// The state of the whiteboard. It stays when the window closes, so that no text gets lost.
@@ -167,7 +215,8 @@ impl Form {
 pub struct Board {
     form: Form,
     list: ListState,
-    hides_completed: bool,
+    filter: Filter,
+    menu: Option<(Selector, Menu)>,
 }
 
 pub const fn mark(status: TodoStatus) -> &'static str {
@@ -256,9 +305,10 @@ fn draw_link(ui: &mut Ui, text: &str, row: Rect) -> bool {
 }
 
 impl Board {
-    /// Answer an open question about a deletion with No. Returns false if there is none.
+    /// Answer an open question about a deletion with No, or close a list. Returns false if there is none.
     pub fn keep(&mut self) -> bool {
-        std::mem::take(&mut self.form.confirms_delete)
+        let asked = std::mem::take(&mut self.form.confirms_delete);
+        self.menu.take().is_some() || asked
     }
 
     /// Show a to-do. Returns false if the form has changes that are not saved.
@@ -266,8 +316,8 @@ impl Board {
         let is_free = self.can_show(todo);
         if is_free {
             self.show(Subject::Todo(todo));
-            // A completed to-do can be hidden.
-            self.hides_completed = false;
+            // The filter can hide it.
+            self.filter = Filter::default();
         }
         is_free
     }
@@ -288,6 +338,7 @@ impl Board {
     /// Another window opens. An open question is then answered with no. Changes that are not saved stay here.
     pub fn leave(&mut self) -> Self {
         self.form.confirms_delete = false;
+        self.menu = None;
         self.clone()
     }
 
@@ -331,7 +382,10 @@ impl Board {
                 self.show(Subject::New { parent: None });
             }
         }
-        let filter = if self.hides_completed {
+        let accept = ui.accept;
+        let menu_was_open = self.menu.is_some();
+        ui.accept &= !menu_was_open;
+        let filter = if self.filter.hides_completed {
             SHOW_COMPLETED
         } else {
             HIDE_COMPLETED
@@ -342,17 +396,22 @@ impl Board {
             ..header
         };
         if ui.button(filter, "", toggle, true, ButtonKind::Plain) {
-            self.toggle_filter(&tree, message);
+            let mut filter = self.filter.clone();
+            filter.hides_completed = !filter.hides_completed;
+            self.set_filter(&tree, filter, message);
         }
-        let x = toggle.right() + 2.0 * gap;
-        let progress = tree.progress();
-        let done = format!("{} of {} done", progress.completed, progress.total);
-        let area = Rect::new(x, header.y, header.right() - x, header.height);
-        let color = ui.theme.heading;
-        ui.label(&done, area, color);
+        let x = toggle.right() + gap;
+        let width = ((FILTER_COLUMNS + 3) * ui.cell) as f32;
+        let filter_box = Rect {
+            x,
+            width: width.min(header.right() - gap - x),
+            ..header
+        };
+        self.draw_filter(ui, filter_box);
 
+        let most = body.width - 2.0 * gap - (FORM_COLUMNS * ui.cell) as f32;
         let list = Rect {
-            width: (body.width * LIST_PERCENT / 100.0).trunc(),
+            width: (body.width * LIST_PERCENT / 100.0).min(most).trunc(),
             ..body
         };
         let x = list.right() + 2.0 * gap;
@@ -369,35 +428,123 @@ impl Board {
         // A click in the list can change the to-dos.
         frame.body = form;
         let view = place.floor.view();
-        self.draw_form(ui, &view.todos, &mut frame);
+        let assignee_box = self.draw_form(ui, &view.todos, &mut frame);
+        if menu_was_open {
+            ui.accept = accept;
+            let screen = Rect {
+                y: header.y,
+                height: body.bottom() - header.y,
+                ..body
+            };
+            match (self.menu.map(|(selector, _)| selector), assignee_box) {
+                (Some(Selector::Filter), _) => {
+                    self.update_filter(ui, &tree, filter_box, screen, frame.message);
+                }
+                (Some(Selector::Assignee), Some(area)) => {
+                    self.update_assignee(ui, place, area, screen);
+                }
+                // The form went away.
+                _ => self.menu = None,
+            }
+        }
     }
 
-    fn toggle_filter(&mut self, tree: &TodoTree, message: &mut Message) {
-        let hides = !self.hides_completed;
-        let is_listed = |id| tree.walk_shown(hides).any(|todo| todo.id() == id);
-        let loses_selection = self.form.selected().is_some_and(|id| !is_listed(id));
-        if hides && loses_selection {
+    /// Changes that are not saved must not get lost behind the filter.
+    fn set_filter(&mut self, tree: &TodoTree, filter: Filter, message: &mut Message) {
+        let is_listed = |id| rows(tree, &filter).iter().any(|row| row.todo.id() == id);
+        if self.form.selected().is_some_and(|id| !is_listed(id)) {
             if self.form.has_changes() {
                 message.error(UNSAVED);
                 return;
             }
             self.show(Subject::Nothing);
         }
-        self.hides_completed = hides;
+        self.filter = filter;
         self.list.scroll = 0;
         message.clear();
     }
 
+    fn draw_filter(&mut self, ui: &mut Ui, area: Rect) {
+        let tags: Vec<&str> = self.filter.tags.iter().map(String::as_str).collect();
+        let value = if tags.is_empty() {
+            ALL_TAGS.to_owned()
+        } else {
+            tags.join(", ")
+        };
+        let is_open = matches!(self.menu, Some((Selector::Filter, _)));
+        if ui.select_box(FILTER, &value, area, is_open, true) {
+            self.menu = Some((Selector::Filter, Menu::default()));
+        }
+    }
+
+    fn update_filter(
+        &mut self,
+        ui: &mut Ui,
+        tree: &TodoTree,
+        area: Rect,
+        screen: Rect,
+        message: &mut Message,
+    ) {
+        let Some((_, menu)) = &mut self.menu else {
+            return;
+        };
+        // A chosen tag can be gone from all to-dos.
+        let used = tree.iter().flat_map(|todo| &todo.record.tags);
+        let tags: BTreeSet<&String> = used.chain(&self.filter.tags).collect();
+        let names: Vec<_> = tags
+            .iter()
+            .map(|tag| (tag.as_str(), self.filter.tags.contains(*tag)))
+            .collect();
+        let answer = menu.update_many(ui, ALL_TAGS, &names, area, screen);
+        if let Some(picked) = answer.picked {
+            let mut filter = self.filter.clone();
+            match picked.checked_sub(1).map(|index| names[index].0) {
+                None => filter.tags.clear(),
+                Some(tag) if filter.tags.remove(tag) => {}
+                Some(tag) => {
+                    filter.tags.insert(tag.to_owned());
+                }
+            }
+            self.set_filter(tree, filter, message);
+        }
+        if answer.closes {
+            self.menu = None;
+        }
+    }
+
+    fn update_assignee(&mut self, ui: &mut Ui, place: &Place, area: Rect, screen: Rect) {
+        let Some((_, menu)) = &mut self.menu else {
+            return;
+        };
+        let agents = agents_by_desk(place);
+        let names = agents.iter().map(|agent| agent.name.as_str());
+        let names: Vec<_> = std::iter::once(NOBODY).chain(names).collect();
+        let answer = menu.update(ui, &names, area, screen);
+        if let Some(picked) = answer.picked {
+            let agent = picked.checked_sub(1).map(|index| agents[index].id);
+            self.form.fields.assignee = agent;
+        }
+        if answer.closes {
+            self.menu = None;
+        }
+    }
+
     fn draw_list(&mut self, ui: &mut Ui, tree: &TodoTree, frame: &mut Frame) {
         let cell = ui.cell as f32;
-        let todos: Vec<&Todo> = tree.walk_shown(self.hides_completed).collect();
+        let rows = rows(tree, &self.filter);
         let selected = self.form.selected();
-        let selected = todos.iter().position(|todo| Some(todo.id()) == selected);
+        let selected = rows.iter().position(|row| Some(row.todo.id()) == selected);
         self.list.selected = selected;
-        let keys = !self.form.title.focused && !self.form.description.focused;
-        let list = ui.list(frame.body, todos.len(), false, keys, &mut self.list);
-        if todos.is_empty() {
-            let text = if tree.is_empty() { EMPTY } else { ALL_HIDDEN };
+        let keys = !self.form.is_typing();
+        let list = ui.list(frame.body, rows.len(), false, keys, &mut self.list);
+        if rows.is_empty() {
+            let text = if tree.is_empty() {
+                EMPTY
+            } else if self.filter.tags.is_empty() {
+                ALL_HIDDEN
+            } else {
+                NO_MATCH
+            };
             let mut row = list.row(0);
             row.x += cell;
             let color = ui.theme.muted;
@@ -405,7 +552,8 @@ impl Board {
         }
         let mut next = self.list.selected;
         let mut toggled = None;
-        for (i, todo) in todos.iter().enumerate().take(list.end).skip(list.first) {
+        for (i, shown) in rows.iter().enumerate().take(list.end).skip(list.first) {
+            let Row { todo, fits } = *shown;
             let row = list.row(i);
             let record = &todo.record;
             let is_selected = Some(i) == selected;
@@ -419,18 +567,35 @@ impl Board {
             let color = status_color(ui, record.status);
             ui.label(mark(record.status), box_area, color);
             let x = box_area.right();
-            let mut title = Rect {
+            // The columns have their places from the right end.
+            let mut right = row.right();
+            let mut column = |columns: i32| {
+                right -= cell * (columns + 1) as f32;
+                Rect {
+                    x: right,
+                    width: cell * columns as f32,
+                    ..row
+                }
+            };
+            let rest = row.width as i32 / ui.cell - (NAME_COLUMNS + 1) - (PRIORITY_COLUMNS + 1);
+            let has_tags = rest - (TAGS_COLUMNS + 1) >= TITLE_COLUMNS;
+            let name = column(if has_tags {
+                NAME_COLUMNS
+            } else {
+                SHORT_NAME_COLUMNS
+            });
+            let tags = has_tags.then(|| column(TAGS_COLUMNS));
+            let priority = column(PRIORITY_COLUMNS - 1);
+            let title = Rect {
                 x,
-                width: row.right() - x - cell,
+                width: priority.x - cell - x,
                 ..row
             };
+            draw_priority(ui, record.priority, priority, fits);
+            if let Some(area) = tags {
+                tags::draw_tags(ui, &record.tags, &self.filter.tags, area, fits);
+            }
             if let Some(agent) = record.assigned_to {
-                title.width -= cell * (NAME_COLUMNS + 1) as f32;
-                let name = Rect {
-                    x: title.right() + cell,
-                    width: cell * NAME_COLUMNS as f32,
-                    ..row
-                };
                 let color = ui.theme.muted;
                 ui.label(
                     agent_name(frame.place, agent).unwrap_or(NOBODY),
@@ -441,7 +606,7 @@ impl Board {
             let theme = &ui.theme;
             let color = if is_selected {
                 theme.accent_text
-            } else if is_finished(record.status) {
+            } else if is_finished(record.status) || !fits {
                 theme.muted
             } else {
                 theme.text
@@ -452,12 +617,15 @@ impl Board {
                 ..title
             };
             if ui.is_clicked(MARK, &record.title, box_area) {
-                toggled = Some(*todo);
+                toggled = Some(todo);
             } else if ui.is_clicked(ROW, &record.title, rest) {
                 next = Some(i);
             }
         }
-        if let Some(todo) = next.filter(|_| next != selected).map(|next| todos[next]) {
+        if let Some(todo) = next
+            .filter(|_| next != selected)
+            .map(|next| rows[next].todo)
+        {
             if self.form.has_changes() {
                 frame.message.error(UNSAVED);
             } else {
@@ -481,7 +649,8 @@ impl Board {
         }
     }
 
-    fn draw_form(&mut self, ui: &mut Ui, tree: &TodoTree, frame: &mut Frame) {
+    /// Returns the box of the agent if there is a form.
+    fn draw_form(&mut self, ui: &mut Ui, tree: &TodoTree, frame: &mut Frame) -> Option<Rect> {
         let area = frame.body;
         let todo = self.form.selected().and_then(|id| tree.get(id));
         if todo.is_none() && self.form.selected().is_some() {
@@ -496,7 +665,7 @@ impl Board {
                 };
                 let color = ui.theme.muted;
                 ui.label(NOT_SELECTED, row, color);
-                return;
+                return None;
             }
             Subject::Todo(id) => format!("To-do #{id}"),
             Subject::New { parent: Some(id) } => format!("New subtask of #{id}"),
@@ -532,21 +701,17 @@ impl Board {
             let color = ui.theme.danger_text;
             ui.paragraph(&question, at, width, None, color);
         }
-        let names = agents_by_desk(place);
-        let names = std::iter::once((None, NOBODY)).chain(
-            names
-                .iter()
-                .map(|agent| (Some(agent.id), agent.name.as_str())),
-        );
-        let names: Vec<_> = names.collect();
         // The labels, and all controls above the description.
-        let choices = names.len().div_ceil(NAMES_IN_ROW) as f32 * button;
-        let above = 4.0 * ui.line as f32 + field + button + choices + 3.0 * gap;
+        let above = |tags| 5.0 * ui.line as f32 + field + 2.0 * button + tags + 4.0 * gap;
         let least = (DESCRIPTION_ROWS * ui.line + 2 * FIELD_PAD) as f32;
-        let scrolls = above + least > space.height;
+        let mut tags_height = self.form.tags.height(ui, &fields.tags, space.width);
+        let scrolls = above(tags_height) + least > space.height;
         if scrolls {
-            self.form.scroll.yields = self.form.description.takes_wheel;
-            let content = above + least;
+            let width = space.width - LIST_BAR_SPACE as f32;
+            tags_height = self.form.tags.height(ui, &fields.tags, width);
+            self.form.scroll.yields =
+                self.form.description.takes_wheel || self.form.tags.takes_wheel;
+            let content = above(tags_height) + least;
             let view = ui.pane(space, content as i32, &mut self.form.scroll);
             ui.begin_clip(view);
             space = Rect {
@@ -559,6 +724,7 @@ impl Board {
             height: ui.line as f32,
             ..space
         };
+        let top = space.y;
         draw_label(ui, &label, &mut space);
         if let Some(todo) = todo
             && let Some(ticket) = ticket_of(&place.view.tickets, tree, todo)
@@ -577,9 +743,52 @@ impl Board {
         ui.line_field(TITLE, title, &mut fields.title, row, "What to do");
         draw_label(ui, STATUS, &mut space);
         let row = take_row(&mut space, button, gap);
-        draw_statuses(ui, &mut fields.status, row);
-        draw_label(ui, "Assigned to", &mut space);
-        draw_assignees(ui, &mut fields.assignee, &names, &mut space);
+        let statuses = TodoStatus::ALL.map(|status| (status, status.label()));
+        if let Some(status) = draw_choices(ui, STATUS, &statuses, fields.status, row) {
+            fields.status = status;
+        }
+        let width = (space.width * PRIORITY_PERCENT / 100.0).trunc();
+        let x = space.x + width + gap;
+        let mut right = Rect {
+            x,
+            width: space.right() - x,
+            ..space
+        };
+        draw_label(ui, ASSIGNED_TO, &mut right);
+        draw_label(ui, PRIORITY, &mut space);
+        let row = take_row(&mut space, button, gap);
+        let priorities = TodoPriority::ALL.map(|priority| (priority, priority.label()));
+        let left = Rect {
+            width: width + CHOICE_SPACE,
+            ..row
+        };
+        if let Some(priority) = draw_choices(ui, PRIORITY, &priorities, fields.priority, left) {
+            fields.priority = priority;
+        }
+        let assignee_box = Rect {
+            height: button,
+            ..right
+        };
+        let name = fields.assignee.and_then(|agent| agent_name(place, agent));
+        let is_open = matches!(self.menu, Some((Selector::Assignee, _)));
+        if ui.select_box(
+            ASSIGNED_TO,
+            name.unwrap_or(NOBODY),
+            assignee_box,
+            is_open,
+            true,
+        ) {
+            self.menu = Some((Selector::Assignee, Menu::default()));
+        }
+        let tags_top = (space.y - top) as i32;
+        draw_label(ui, TAGS, &mut space);
+        let row = take_row(&mut space, tags_height, gap);
+        let tags = &mut self.form.tags;
+        match tags.update(ui, TAGS, &mut fields.tags, row) {
+            Ok(false) => {}
+            Ok(true) => frame.message.clear(),
+            Err(error) => frame.message.error(error.to_string()),
+        }
         draw_label(ui, DESCRIPTION, &mut space);
         ui.text_field(
             DESCRIPTION,
@@ -590,23 +799,25 @@ impl Board {
         );
         let elapsed = ui.clock.elapsed;
         if ui.accept && ui.input.pressed(Key::KEY_TAB) {
-            let Form {
-                title, description, ..
-            } = &mut self.form;
-            let (from, to) = if title.focused {
-                (title, description)
-            } else {
-                (description, title)
-            };
-            from.focused = false;
-            to.focus(elapsed);
-            let to_end = self.form.description.focused;
-            self.form.scroll.offset = if to_end { i32::MAX } else { 0 };
+            let form = &mut self.form;
+            let mut fields = [
+                (&mut form.title, 0),
+                (&mut form.tags.editor, tags_top),
+                (&mut form.description, i32::MAX),
+            ];
+            let focused = fields.iter().position(|(field, _)| field.focused);
+            let next = focused.map_or(0, |at| (at + 1) % fields.len());
+            for (field, _) in &mut fields {
+                field.focused = false;
+            }
+            fields[next].0.focus(elapsed);
+            form.scroll.offset = fields[next].1;
         }
         if scrolls {
             ui.end_clip();
         }
         self.draw_buttons(ui, tree, todo, buttons, frame);
+        Some(assignee_box)
     }
 
     fn draw_buttons(
@@ -695,6 +906,11 @@ impl Board {
     }
 
     fn save(&mut self, frame: &mut Frame) {
+        // A tag that the user did not finish.
+        if let Err(error) = self.form.tags.finish(&mut self.form.fields.tags) {
+            frame.message.error(error.to_string());
+            return;
+        }
         let fields = self.form.changes();
         let change = match self.form.subject {
             Subject::Nothing => return,
@@ -713,43 +929,149 @@ impl Board {
     }
 }
 
-fn draw_statuses(ui: &mut Ui, chosen: &mut TodoStatus, row: Rect) {
-    // Longer labels get wider boxes.
-    let text = |status: TodoStatus| (columns(status.label()) * ui.cell) as f32;
-    let widths = TodoStatus::ALL.map(text);
+/// Choices in one row. Longer labels get wider boxes. Returns the choice of a click.
+fn draw_choices<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    name: &str,
+    choices: &[(T, &str)],
+    chosen: T,
+    row: Rect,
+) -> Option<T> {
+    let text = |label: &str| (columns(label) * ui.cell) as f32;
+    let widths: Vec<f32> = choices.iter().map(|(_, label)| text(label)).collect();
     let spare = (row.width - widths.iter().sum::<f32>()) / widths.len() as f32;
     let mut x = row.x;
-    for (status, width) in TodoStatus::ALL.into_iter().zip(widths) {
+    let mut picked = None;
+    for ((choice, label), width) in choices.iter().zip(widths) {
         let width = width + spare;
         let area = Rect::new(x.trunc(), row.y, width.trunc() - CHOICE_SPACE, row.height);
         x += width;
-        if ui.choice(STATUS, status.label(), area, *chosen == status) {
-            *chosen = status;
+        if ui.choice(name, label, area, *choice == chosen) {
+            picked = Some(*choice);
         }
     }
+    picked
 }
 
-/// Take the rows from the top of the space.
-fn draw_assignees(
-    ui: &mut Ui,
-    chosen: &mut Option<AgentId>,
-    names: &[(Option<AgentId>, &str)],
-    space: &mut Rect,
-) {
-    let height = ui.button_height() as f32;
-    let rows = names.len().div_ceil(NAMES_IN_ROW);
-    let area = take_row(space, rows as f32 * height, GAP as f32);
-    let width = area.width / NAMES_IN_ROW as f32;
-    for (i, (agent, name)) in names.iter().enumerate() {
-        let (column, row) = (i % NAMES_IN_ROW, i / NAMES_IN_ROW);
-        let place = Rect::new(
-            area.x + (column as f32 * width).trunc(),
-            area.y + row as f32 * height,
-            width.trunc() - CHOICE_SPACE,
-            height - CHOICE_SPACE,
-        );
-        if ui.choice(ASSIGNEE, name, place, chosen == agent) {
-            *chosen = *agent;
+fn draw_priority(ui: &mut Ui, priority: TodoPriority, row: Rect, fits: bool) {
+    let theme = &ui.theme;
+    let look = match priority {
+        TodoPriority::Urgent if fits => Pill {
+            border: theme.err_border,
+            fill: theme.err,
+            text: theme.err_text,
+        },
+        TodoPriority::High if fits => Pill {
+            border: theme.run_border,
+            fill: theme.run,
+            text: theme.run_text,
+        },
+        TodoPriority::Normal if fits => {
+            let color = theme.text;
+            return ui.label(priority.id(), row, color);
         }
+        _ => {
+            let color = theme.muted;
+            return ui.label(priority.id(), row, color);
+        }
+    };
+    ui.pill(priority.id(), row.x, row, columns(priority.id()) + 2, look);
+}
+
+/// A row of the list.
+struct Row<'a> {
+    todo: &'a Todo,
+    /// It has a chosen tag. If not, it is only here for a subtask that has one.
+    fits: bool,
+}
+
+/// The rows in tree order. The to-dos with the same parent are in the order of their priority.
+fn rows<'a>(tree: &'a TodoTree, filter: &Filter) -> Vec<Row<'a>> {
+    fn add<'a>(
+        rows: &mut Vec<Row<'a>>,
+        tree: &'a TodoTree,
+        mut siblings: Vec<&'a Todo>,
+        filter: &Filter,
+    ) {
+        siblings
+            .retain(|todo| !filter.hides_completed || todo.record.status != TodoStatus::Completed);
+        siblings.sort_by_key(|todo| (todo.record.priority, todo.id()));
+        for todo in siblings {
+            let tags = &todo.record.tags;
+            let fits = filter.tags.is_empty() || tags.iter().any(|tag| filter.tags.contains(tag));
+            let at = rows.len();
+            rows.push(Row { todo, fits });
+            add(rows, tree, tree.children(todo).collect(), filter);
+            if !fits && rows.len() == at + 1 {
+                rows.pop();
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    add(&mut rows, tree, tree.roots().collect(), filter);
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn todo(tree: &mut TodoTree, parent: Option<u32>, priority: TodoPriority, tags: &[&str]) {
+        let fields = TodoFields {
+            title: Some("Task".into()),
+            priority: Some(priority),
+            tags: Some(tags.iter().map(|tag| (*tag).to_owned()).collect()),
+            ..TodoFields::default()
+        };
+        let parent = parent.and_then(TodoId::new);
+        let change = TodoChange::Create {
+            fields,
+            parent,
+            created_by: None,
+        };
+        tree.apply(change).unwrap();
+    }
+
+    fn shown(tree: &TodoTree, tags: &[&str], hides_completed: bool) -> Vec<(u32, bool)> {
+        let filter = Filter {
+            hides_completed,
+            tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+        };
+        let rows = rows(tree, &filter);
+        rows.iter()
+            .map(|row| (row.todo.id().get(), row.fits))
+            .collect()
+    }
+
+    #[test]
+    fn the_rows_follow_the_priority_and_the_tags() {
+        use TodoPriority::{High, Low, Normal, Urgent};
+        let mut tree = TodoTree::default();
+        todo(&mut tree, None, Normal, &["ui"]);
+        todo(&mut tree, Some(1), Low, &["bug"]);
+        todo(&mut tree, Some(1), Urgent, &[]);
+        todo(&mut tree, None, High, &["docs"]);
+        todo(&mut tree, None, Normal, &["bug", "ui"]);
+        todo(&mut tree, Some(2), Normal, &["docs"]);
+        let all = [4, 1, 3, 2, 6, 5].map(|id| (id, true));
+        assert_eq!(shown(&tree, &[], false), all);
+        // A parent without the tag stays for its subtask.
+        let docs = [(4, true), (1, false), (2, false), (6, true)];
+        assert_eq!(shown(&tree, &["docs"], false), docs);
+        // One of the tags is enough.
+        let some = [(1, false), (2, true), (5, true)];
+        assert_eq!(shown(&tree, &["bug"], false), some);
+        let some = [(1, true), (2, true), (5, true)];
+        assert_eq!(shown(&tree, &["bug", "ui"], false), some);
+        assert_eq!(shown(&tree, &["other"], false), []);
+
+        // The subtasks of a completed to-do are hidden too.
+        let fields = TodoFields {
+            status: Some(TodoStatus::Completed),
+            ..TodoFields::default()
+        };
+        let id = TodoId::new(2).unwrap();
+        tree.apply(TodoChange::Update { id, fields }).unwrap();
+        assert_eq!(shown(&tree, &["docs"], true), [(4, true)]);
     }
 }

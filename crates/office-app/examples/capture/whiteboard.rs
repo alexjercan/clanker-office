@@ -1,7 +1,8 @@
 //! The scenes of the whiteboard.
 
 use office_app::input::Key;
-use office_core::todo::{TodoChange, TodoFields, TodoStatus};
+use office_core::ids::TodoId;
+use office_core::todo::{TodoChange, TodoFields, TodoPriority, TodoStatus};
 
 use crate::common::{Task, todos};
 use crate::computer::themes;
@@ -20,14 +21,27 @@ impl Stage {
     }
 
     fn describe(&self, id: u32, text: &str) {
-        let change = TodoChange::Update {
-            id: office_core::ids::TodoId::new(id).unwrap(),
-            fields: TodoFields {
-                description: Some(text.into()),
-                ..TodoFields::default()
-            },
+        let fields = TodoFields {
+            description: Some(text.into()),
+            ..TodoFields::default()
         };
-        self.floor.change_todos(change).unwrap();
+        self.update(id, fields);
+    }
+
+    fn update(&self, id: u32, fields: TodoFields) {
+        let id = TodoId::new(id).unwrap();
+        self.floor
+            .change_todos(TodoChange::Update { id, fields })
+            .unwrap();
+    }
+
+    fn sort(&self, id: u32, priority: TodoPriority, tags: &[&str]) {
+        let fields = TodoFields {
+            priority: Some(priority),
+            tags: Some(tags.iter().map(|tag| (*tag).to_owned()).collect()),
+            ..TodoFields::default()
+        };
+        self.update(id, fields);
     }
 
     pub fn open_board(&mut self) {
@@ -170,6 +184,100 @@ fn scroll(stage: &mut Stage) {
     stage.steps.push(Step::Wheel(-5.0));
 }
 
+/// The to-dos of the approved mock.
+fn tagged(stage: &mut Stage) {
+    use TodoPriority::{High, Low, Normal, Urgent};
+    use TodoStatus::{Blocked, Cancelled, Completed, InProgress, Pending};
+    stage.hire(1, "Ada", 1);
+    stage.hire(2, "Bob", 2);
+    stage.hire(3, "Cleo", 3);
+    let keyboard = "Read the mail with the keyboard only";
+    stage.tasks(&[
+        (1, "Release version 2", InProgress, None, Some(1)),
+        (2, "Draw the interface", InProgress, Some(1), Some(2)),
+        (3, "Pick the colors", Completed, Some(2), None),
+        (4, "Draw the clock", InProgress, Some(2), Some(3)),
+        (5, "Write the documents", Blocked, Some(1), None),
+        (6, "Old plan", Cancelled, None, None),
+        (7, "Fix the lost click", InProgress, None, Some(2)),
+        (8, "Add a night shift", Pending, None, None),
+        (9, "Printer keeps old files", Pending, None, Some(3)),
+        (10, "Remove files after 24 hours", Pending, Some(9), Some(3)),
+        (11, keyboard, Pending, None, Some(1)),
+        (12, "Draw the moon", Pending, Some(8), None),
+    ]);
+    stage.sort(1, High, &["sprint-1"]);
+    stage.sort(2, High, &["feature", "sprint-1", "ui"]);
+    stage.sort(3, Low, &["ui"]);
+    stage.sort(4, Normal, &["feature", "ui"]);
+    stage.sort(5, Urgent, &["docs", "sprint-1"]);
+    stage.sort(6, Low, &["backlog"]);
+    stage.sort(7, Urgent, &["bug", "input", "sprint-1"]);
+    stage.sort(8, Normal, &["backlog", "feature"]);
+    stage.sort(9, High, &["bug"]);
+    stage.sort(10, High, &["bug", "engine", "sprint-1"]);
+    stage.sort(11, Normal, &["accessibility", "feature", "sprint-2"]);
+    stage.sort(12, Low, &["backlog", "ui"]);
+    let text = "A fast click on a button does nothing.\n\nTry it with a slow frame.";
+    stage.describe(7, text);
+    stage.open_board();
+    stage.choose(ROW, "Fix the lost click");
+}
+
+fn choose_tags(stage: &mut Stage, tags: [&'static str; 2]) {
+    tagged(stage);
+    stage.press("Filter");
+    for tag in tags {
+        stage.choose("Choice", tag);
+    }
+}
+
+fn filter_open(stage: &mut Stage) {
+    choose_tags(stage, ["bug", "sprint-1"]);
+    stage.hover("Choice", "feature");
+}
+
+fn filter_many(stage: &mut Stage) {
+    choose_tags(stage, ["bug", "ui"]);
+    stage.key(Key::KEY_ESCAPE);
+    stage.steps.push(Step::Point(5.0, 5.0));
+}
+
+fn assignee(stage: &mut Stage) {
+    tagged(stage);
+    stage.press("Assigned to");
+    stage.hover("Choice", "Cleo");
+}
+
+fn tags_grow(stage: &mut Stage) {
+    tagged(stage);
+    stage.press("Tags");
+    stage.steps.push(Step::Text("mouse, windows, slow-frame,"));
+}
+
+fn tags_scroll(stage: &mut Stage) {
+    tags_grow(stage);
+    let more = "accessibility, engine, feature, linux, room, sound, sprint-2, tests, tool";
+    stage.steps.push(Step::Text(more));
+}
+
+fn tagged_small(stage: &mut Stage) {
+    tagged(stage);
+    stage.steps.push(Step::Resize(640, 360));
+}
+
+fn tags_small(stage: &mut Stage) {
+    tagged_small(stage);
+    stage
+        .steps
+        .extend([Step::Hover(TITLE, ""), Step::Wheel(-2.0)]);
+}
+
+fn filter_small(stage: &mut Stage) {
+    tagged_small(stage);
+    stage.press("Filter");
+}
+
 const ADA: &[Stand] = &[lounge(1)];
 const ADA_BOB: &[Stand] = &[lounge(1), lounge(2)];
 const TEAM: &[Stand] = &[lounge(1), lounge(2), rest(3)];
@@ -185,4 +293,17 @@ pub const WHITEBOARD_SCENES: &[Scene] = themes! {
     "whiteboard-scroll", scroll, ADA;
     "whiteboard-subtask", subtask, TEAM;
     "whiteboard-unsaved", unsaved, ADA_BOB;
+};
+
+/// The scenes of the tags. They are new in version 2.
+pub const TAG_SCENES: &[Scene] = themes! {
+    "v2-whiteboard-tags", tagged, TEAM;
+    "v2-whiteboard-filter-open", filter_open, TEAM;
+    "v2-whiteboard-filter-many", filter_many, TEAM;
+    "v2-whiteboard-assignee", assignee, TEAM;
+    "v2-whiteboard-tags-grow", tags_grow, TEAM;
+    "v2-whiteboard-tags-scroll", tags_scroll, TEAM;
+    "v2-whiteboard-small", tagged_small, TEAM;
+    "v2-whiteboard-small-tags", tags_small, TEAM;
+    "v2-whiteboard-small-filter", filter_small, TEAM;
 };
