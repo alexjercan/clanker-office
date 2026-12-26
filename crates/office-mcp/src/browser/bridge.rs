@@ -1,84 +1,67 @@
-//! The side of the app: it takes comments from the extension and gives them to the agents.
+//! The side of the app: it makes a ticket from each comment of the extension.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use office_core::ids::{AgentId, FloorId};
+use office_core::ids::{FloorId, TicketId};
 use office_core::state::{Folders, StateLock};
-use serde::Serialize;
+use office_core::ticket::{BrowserPage, TicketForm};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use super::comment;
 use super::install::BrowserFolders;
-use super::prompt::{self, Capture};
 use super::{
     ADDRESS_FILE, Address, FRAME_MAX, HELLO, HELLO_MAX, LOCK_FILE, TOKEN_LENGTH, key, read_frame,
     state_folder, write_frame,
 };
 
 const CLIENT_LIMIT: usize = 8;
-const SEND_LIMIT: usize = 64;
 const CLAIM_INTERVAL: Duration = Duration::from_secs(2);
-const DELIVERY_INTERVAL: Duration = Duration::from_millis(100);
 const HELLO_TIME: Duration = Duration::from_secs(5);
 const NONCE_LENGTH: usize = 36;
 
 const ISSUE_OTHER_APP: &str = "Another app has browser review.";
 const ISSUE_UNAVAILABLE: &str = "Browser review is not available.";
-const ERROR_INVALID: &str = "The app rejected the request.";
-const ERROR_AGENT: &str =
-    "The pinned agent is not in the connected app. Choose an agent for this tab again.";
-const ERROR_STOPPED: &str = "The pinned agent is not running.";
-const ERROR_DELIVERY: &str = "The app could not deliver the message.";
-const ERROR_CAPTURE: &str = "The app could not save the screenshot.";
-const ERROR_BUSY: &str = "The app has too many browser messages in progress.";
+pub const ERROR_INVALID: &str = "The app rejected the request.";
+const ERROR_OUTDATED: &str =
+    "This extension does not fit the app. Reload the extension in the browser.";
+const ERROR_FLOOR: &str = "The office of this tab is not open. Open it, or choose another office.";
 
-/// An agent that the extension can choose.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ReviewAgent {
-    pub id: AgentId,
-    pub name: String,
-    /// The agent can take a message. A sleeping agent can, because the message wakes it.
-    pub running: bool,
+/// The types of the messages.
+mod kind {
+    pub const FLOORS: &str = "floors";
+    pub const SEND: &str = "send";
+    pub const STATUS: &str = "status";
 }
 
+/// The result of a comment.
+mod result {
+    pub const CREATED: &str = "created";
+    pub const FAILED: &str = "failed";
+}
+
+/// An office that the extension can choose.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewFloor {
     pub id: FloorId,
     pub path: PathBuf,
-    pub agents: Vec<ReviewAgent>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Delivery {
-    /// The agent works.
-    Waiting,
-    /// The agent waits for an answer of the user.
-    Question,
-    /// The agent has the message, but its command line tool did not confirm it yet.
-    Sending,
-    Sent,
-    Failed,
-}
-
-impl Delivery {
-    const fn is_settled(self) -> bool {
-        matches!(self, Self::Sent | Self::Failed)
-    }
-}
-
-/// The live floors, as the bridge sees them.
+/// The live floors, as the bridge sees them. The bridge calls the functions with files on threads that can wait.
 pub trait ReviewHost: Send + Sync {
     fn floors(&self) -> Vec<ReviewFloor>;
-    /// Save an image in the state folder of the floor. The name has no folder parts.
-    fn save_capture(&self, floor: FloorId, name: &str, data: &[u8]) -> Result<PathBuf, String>;
-    /// Move one message on. `started` is true after this function gave `Sending`.
-    fn deliver(&self, floor: FloorId, agent: AgentId, prompt: &str, started: bool) -> Delivery;
+    /// Make a ticket, and wait until it is on the disk. The same comment gives the same ticket again.
+    fn create_ticket(
+        &self,
+        floor: FloorId,
+        form: TicketForm,
+        page: BrowserPage,
+    ) -> Result<TicketId, String>;
 }
 
 pub struct BridgeOptions {
@@ -184,12 +167,10 @@ async fn run(options: BridgeOptions, issue: Arc<Mutex<Option<&'static str>>>) {
     let mut office = Office {
         host: options.host,
         clients: HashMap::new(),
-        sends: Vec::new(),
     };
     let (sender, mut events) = mpsc::channel(CLIENT_LIMIT);
     let token: Arc<str> = claim.token.into();
     let mut last_client = 0;
-    let mut tick = tokio::time::interval(DELIVERY_INTERVAL);
     loop {
         tokio::select! {
             connection = claim.listener.accept() => {
@@ -205,12 +186,11 @@ async fn run(options: BridgeOptions, issue: Arc<Mutex<Option<&'static str>>>) {
             }
             // This task keeps one sender, so the channel stays open.
             Some((client, frame)) = events.recv() => match frame {
-                Some(frame) => office.receive(client, &frame).await,
+                Some(frame) => office.receive(client, &frame),
                 None => {
                     office.clients.remove(&client);
                 }
             },
-            _ = tick.tick() => office.deliver(),
         }
     }
 }
@@ -274,35 +254,9 @@ async fn serve(
     let _ = events.send((client, None)).await;
 }
 
-/// One comment. It stays in the list after its delivery, so that a second try does not reach the agent again.
-struct Comment {
-    nonce: String,
-    floor: FloorId,
-    agent: AgentId,
-    client: ClientId,
-    prompt: String,
-    state: Delivery,
-    error: Option<&'static str>,
-}
-
-impl Comment {
-    fn status(&self) -> Value {
-        status(&self.nonce, self.state, self.error)
-    }
-}
-
-fn status(nonce: &str, state: Delivery, error: Option<&str>) -> Value {
-    let mut message = json!({key::TYPE: "status", "nonce": nonce, "status": state});
-    if state == Delivery::Failed {
-        message[key::ERROR] = json!(error.unwrap_or(ERROR_DELIVERY));
-    }
-    message
-}
-
 struct Office {
     host: Arc<dyn ReviewHost>,
     clients: HashMap<ClientId, Client>,
-    sends: Vec<Comment>,
 }
 
 fn is_nonce(text: &str) -> bool {
@@ -312,161 +266,95 @@ fn is_nonce(text: &str) -> bool {
             .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f' | b'-'))
 }
 
-fn number(message: &Value, key: &str) -> Option<u32> {
-    message[key]
-        .as_u64()
-        .and_then(|number| u32::try_from(number).ok())
-}
-
 impl Office {
-    fn send(&self, client: ClientId, message: Value) {
-        if let Some(client) = self.clients.get(&client) {
-            // A closed client is removed with its last event.
-            let _ = client.outgoing.send(message);
-        }
-    }
-
-    async fn receive(&mut self, client: ClientId, frame: &[u8]) {
+    fn receive(&mut self, id: ClientId, frame: &[u8]) {
+        let Some(client) = self.clients.get(&id) else {
+            return;
+        };
+        let outgoing = client.outgoing.clone();
         let message: Value = serde_json::from_slice(frame).unwrap_or_default();
-        match message[key::TYPE].as_str() {
-            Some("agents") => self.send(client, self.agents()),
-            Some("send") if message["nonce"].as_str().is_some_and(is_nonce) => {
-                let answer = self.accept(client, message).await;
-                self.send(client, answer);
+        let nonce = message["nonce"].as_str().filter(|nonce| is_nonce(nonce));
+        let answer = match (message[key::TYPE].as_str(), nonce) {
+            (Some(kind::FLOORS), _) => floors(self.host.as_ref()),
+            (Some(kind::SEND), Some(nonce)) => {
+                let (host, nonce) = (Arc::clone(&self.host), nonce.to_owned());
+                // It waits for the disk. The other clients do not wait with it.
+                tokio::task::spawn_blocking(move || {
+                    let created = accept(host.as_ref(), &nonce, &message);
+                    // The tab can be closed already. The ticket stays.
+                    let _ = outgoing.send(status(&nonce, created));
+                });
+                return;
             }
             // The extension never sends this.
-            _ => {
-                self.clients.remove(&client);
+            (Some(kind::SEND) | None, _) => {
+                self.clients.remove(&id);
+                return;
             }
-        }
-    }
-
-    fn agents(&self) -> Value {
-        let workspaces: Vec<Value> = self
-            .host
-            .floors()
-            .into_iter()
-            .map(|floor| {
-                json!({
-                    "id": floor.id,
-                    "path": floor.path.to_string_lossy(),
-                    "agents": floor.agents,
-                })
-            })
-            .collect();
-        json!({key::TYPE: "agents", "workspaces": workspaces})
-    }
-
-    /// Take a new comment. The result is its status.
-    async fn accept(&mut self, client: ClientId, message: Value) -> Value {
-        let nonce = message["nonce"].as_str().unwrap_or_default().to_owned();
-        if let Some(known) = self.sends.iter_mut().find(|send| send.nonce == nonce) {
-            known.client = client;
-            return known.status();
-        }
-        let refuse = |error| status(&nonce, Delivery::Failed, Some(error));
-        let (Some(workspace), Some(agent), true) = (
-            number(&message, "workspace"),
-            number(&message, "agent").and_then(AgentId::new),
-            message["target"].is_object(),
-        ) else {
-            return refuse(ERROR_INVALID);
+            // For example the extension of an earlier version.
+            (Some(_), _) => json!({key::TYPE: key::ERROR, key::ERROR: ERROR_OUTDATED}),
         };
-        let floor = FloorId::new(workspace).filter(|id| {
-            self.host.floors().iter().any(|floor| {
-                floor.id == *id
-                    && message["path"].as_str() == Some(floor.path.to_string_lossy().as_ref())
-                    && floor.agents.iter().any(|known| known.id == agent)
-            })
-        });
-        let Some(floor) = floor else {
-            return refuse(ERROR_AGENT);
-        };
-        if !self.make_room() {
-            return refuse(ERROR_BUSY);
-        }
-        let capture = match prompt::capture(&message) {
-            Capture::None => None,
-            Capture::Invalid => return refuse(ERROR_INVALID),
-            Capture::Damaged => return refuse(ERROR_CAPTURE),
-            Capture::Png(data) => {
-                let host = Arc::clone(&self.host);
-                let name = format!("browser-{nonce}.png");
-                let saved =
-                    tokio::task::spawn_blocking(move || host.save_capture(floor, &name, &data))
-                        .await;
-                match saved {
-                    Ok(Ok(path)) => Some(path),
-                    _ => return refuse(ERROR_CAPTURE),
-                }
-            }
-        };
-        let Some(prompt) = prompt::compose(&message, capture.as_deref()) else {
-            return refuse(ERROR_INVALID);
-        };
-        let comment = Comment {
-            nonce: nonce.clone(),
-            floor,
-            agent,
-            client,
-            prompt,
-            state: Delivery::Waiting,
-            error: None,
-        };
-        let answer = comment.status();
-        self.sends.push(comment);
-        answer
-    }
-
-    /// Forget the oldest comment that ended. The others keep their order.
-    fn make_room(&mut self) -> bool {
-        if self.sends.len() < SEND_LIMIT {
-            return true;
-        }
-        let ended = self.sends.iter().position(|send| send.state.is_settled());
-        ended.map(|i| self.sends.remove(i)).is_some()
-    }
-
-    fn deliver(&mut self) {
-        // One agent gets its comments one after the other.
-        let mut busy: Vec<(FloorId, AgentId)> = Vec::new();
-        let mut changes = Vec::new();
-        for send in &mut self.sends {
-            let target = (send.floor, send.agent);
-            if send.state.is_settled() || busy.contains(&target) {
-                continue;
-            }
-            let started = send.state == Delivery::Sending;
-            let state = self
-                .host
-                .deliver(send.floor, send.agent, &send.prompt, started);
-            if !state.is_settled() {
-                busy.push(target);
-            }
-            if state == send.state {
-                continue;
-            }
-            send.state = state;
-            if state == Delivery::Failed {
-                send.error = Some(failure(self.host.as_ref(), send));
-            }
-            changes.push((send.client, send.status()));
-        }
-        for (client, message) in changes {
-            self.send(client, message);
-        }
+        // A closed client is removed with its last event.
+        let _ = outgoing.send(answer);
     }
 }
 
-fn failure(host: &dyn ReviewHost, send: &Comment) -> &'static str {
-    let floors = host.floors();
-    let agent = floors
-        .iter()
-        .find(|floor| floor.id == send.floor)
-        .and_then(|floor| floor.agents.iter().find(|agent| agent.id == send.agent));
-    match agent {
-        None => ERROR_AGENT,
-        Some(agent) if !agent.running => ERROR_STOPPED,
-        Some(_) => ERROR_DELIVERY,
+fn floors(host: &dyn ReviewHost) -> Value {
+    let floors: Vec<Value> = host
+        .floors()
+        .into_iter()
+        .map(|floor| {
+            json!({
+                "id": floor.id,
+                "path": floor.path.to_string_lossy(),
+                "name": office_name(&floor.path),
+            })
+        })
+        .collect();
+    json!({key::TYPE: kind::FLOORS, "floors": floors})
+}
+
+/// The name of an office is the last folder of its path.
+fn office_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
+struct Created {
+    ticket: TicketId,
+    office: String,
+}
+
+fn status(nonce: &str, created: Result<Created, String>) -> Value {
+    let mut message = json!({key::TYPE: kind::STATUS, "nonce": nonce});
+    match created {
+        Ok(created) => {
+            message["status"] = json!(result::CREATED);
+            message["ticket"] = json!(created.ticket);
+            message["office"] = json!(created.office);
+        }
+        Err(error) => {
+            message["status"] = json!(result::FAILED);
+            message[key::ERROR] = json!(error);
+        }
     }
+    message
+}
+
+fn accept(host: &dyn ReviewHost, nonce: &str, message: &Value) -> Result<Created, String> {
+    let (form, page) = comment::read(nonce, message)?;
+    let (Some(id), Some(path)) = (message["floor"].as_u64(), message["path"].as_str()) else {
+        return Err(ERROR_INVALID.to_owned());
+    };
+    // Another project can have the number after a restart of the app.
+    let floor = host
+        .floors()
+        .into_iter()
+        .find(|floor| u64::from(floor.id.get()) == id && floor.path.to_string_lossy() == path)
+        .ok_or(ERROR_FLOOR)?;
+    let ticket = host.create_ticket(floor.id, form, page)?;
+    Ok(Created {
+        ticket,
+        office: office_name(&floor.path),
+    })
 }

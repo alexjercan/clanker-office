@@ -141,6 +141,7 @@ impl State {
             return Err(text::RESET_BUSY.to_owned());
         }
         self.release_claim(id);
+        self.release_ticket(id);
         self.drop_messages(id);
         if let Some(agent) = self.agent_mut(id) {
             agent.session = None;
@@ -176,6 +177,7 @@ impl State {
         }
         for id in &tree {
             self.release_claim(*id);
+            self.release_ticket(*id);
             self.drop_messages(*id);
             self.stop(*id, ProcessState::Sleeping, None);
         }

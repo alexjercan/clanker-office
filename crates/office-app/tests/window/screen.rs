@@ -47,8 +47,9 @@ pub const CLOCK: (u32, u32) = (432, 16);
 pub const PHOSPHOR_THEME: (u32, u32) = (480, 219);
 pub const COZY_THEME: (u32, u32) = (480, 260);
 pub const AMBER_THEME: (u32, u32) = (480, 301);
-/// The first bay for a machine.
-pub const MACHINE: (u32, u32) = (96, 448);
+/// The first bay for the machines of a project. The tickets are in the bay before it.
+pub const MACHINE: (u32, u32) = (256, 448);
+pub const TICKETS: (u32, u32) = (96, 448);
 /// Inside each window of a prop, and inside the clock window.
 pub const CONTENT: ((usize, usize), (usize, usize)) = ((250, 120), (450, 280));
 pub const APPROVE: (u32, u32) = (721, 447);

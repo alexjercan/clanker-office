@@ -1,4 +1,4 @@
-//! The window of an external machine, and the offer to restart agents.
+//! The window of a machine, and the offer to restart agents.
 
 use std::sync::Arc;
 
@@ -9,6 +9,7 @@ use office_core::machine::{
     Bay, MachineApproval, MachineCall, MachineStatus, MachineTool, MachineView, MachinesView,
     SecretVariable, Skin, Sprite,
 };
+use office_machines::{OfficeMachine, builtin};
 use office_sim::map::PropKind;
 
 use crate::common::{FakeFloor, agent_id, machine};
@@ -86,7 +87,9 @@ fn changes(floor: &FakeFloor) -> Vec<MachineChange> {
 }
 
 fn open(floor: &Arc<FakeFloor>, machine: MachineView) -> Desktop {
-    let kind = PropKind::Machine(machine.id.clone(), Bay::all().next().unwrap());
+    let mut bays = Bay::all();
+    let bay = bays.find(|bay| bay.footprint() == machine.footprint);
+    let kind = PropKind::Machine(machine.id.clone(), bay.unwrap());
     install(floor, machine);
     let mut desktop = Desktop::new(std::slice::from_ref(floor));
     desktop.open(&kind);
@@ -171,6 +174,24 @@ fn the_user_tests_and_restarts_a_machine() {
     assert!(desktop.control("Run test", "").is_none());
     desktop.press("Start again", "");
     assert_eq!(changes(&floor), [MachineChange::Refresh]);
+}
+
+#[test]
+fn the_tickets_have_no_program_to_start_or_test() {
+    let machines = office_machines::builtin::machines();
+    let mut views = machines.iter().map(OfficeMachine::view);
+    let tickets = views.find(|view| view.id.as_str() == builtin::id::TICKETS);
+    let floor = alpha();
+    let mut desktop = open(&floor, tickets.unwrap());
+    desktop.sees(&["Tickets: Ready", "No calls yet."]);
+    assert!(desktop.control("Refresh", "").is_none());
+    assert!(desktop.control("Revoke approval", "").is_none());
+    desktop.press("Tab", "Tools");
+    let tools = ["ticket_list", "ticket_get", "ticket_plan", "ticket_decline"];
+    assert_eq!(desktop.items("Tool"), tools);
+    assert!(desktop.control("Run test", "").is_none());
+    desktop.press("Tab", "Secrets");
+    desktop.sees(&["This machine has no secret variables."]);
 }
 
 #[test]

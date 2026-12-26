@@ -23,7 +23,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::agent::{
-    Agent, CheckKind, Origin, Outgoing, ReviewState, SteerOrigin, Steering, ToolRow, Turn, Waiting,
+    Agent, CheckKind, Origin, Outgoing, SteerOrigin, Steering, ToolRow, Turn, Waiting, Work,
 };
 use crate::state::{Effect, StartRequest, State};
 use crate::text::{self, status};
@@ -216,6 +216,19 @@ impl State {
         if let Some(session) = agent.session_live.take() {
             agent.ending = Some(session.stop());
         }
+        if let Some(detail) = &detail {
+            let claim = agent.claim.map(|claim| claim.work);
+            let asks = agent.question.is_some();
+            if matches!(claim, Some(Work::Ticket(_))) {
+                self.release_claim(id);
+            }
+            if !asks {
+                self.fail_ticket(id, detail);
+            }
+        }
+        let Some(agent) = self.agent_mut(id) else {
+            return;
+        };
         agent.run += 1;
         agent.process = process;
         agent.credential = None;
@@ -249,7 +262,6 @@ impl State {
             }
             match waiting.origin {
                 Origin::User => agent.return_text(&waiting.text),
-                Origin::Review => agent.review = Some(ReviewState::Failed),
                 // The question is still open, and the others are not texts of the user.
                 Origin::Answer | Origin::Event | Origin::Notice => {}
             }
@@ -324,7 +336,7 @@ impl State {
         }
         agent.turn = TurnState::Active;
         agent.current = Turn {
-            direct: matches!(origin, Origin::User | Origin::Answer | Origin::Review),
+            direct: matches!(origin, Origin::User | Origin::Answer),
             answers: origin == Origin::Answer,
             revision,
             ..Turn::default()
@@ -336,9 +348,7 @@ impl State {
         let shown = agent.hide(prompt);
         let row = match (peer, origin) {
             (Some(peer), _) => Some(agent.peer_row(peer)),
-            (None, Origin::User | Origin::Answer | Origin::Review) => {
-                Some(RecordBody::User { text: shown })
-            }
+            (None, Origin::User | Origin::Answer) => Some(RecordBody::User { text: shown }),
             (None, Origin::Event | Origin::Notice) => None,
         };
         if let Some(row) = row {
@@ -391,7 +401,7 @@ impl State {
         let Some(agent) = self.agent_mut(id) else {
             return;
         };
-        let record = matches!(origin, Origin::User | Origin::Review).then(|| {
+        let record = (origin == Origin::User).then(|| {
             let text = agent.hide(&prompt);
             agent.transcript.push(None, RecordBody::Queued { text })
         });
@@ -437,7 +447,6 @@ impl State {
             return;
         };
         match result {
-            Ok(()) if waiting.origin == Origin::Review => agent.review = Some(ReviewState::Sent),
             Ok(()) => {}
             Err(error) => {
                 agent.set_status(error);
@@ -551,14 +560,11 @@ impl State {
             agent.transcript.remove(record);
         }
         match steering.origin {
-            SteerOrigin::User | SteerOrigin::Review => {
+            SteerOrigin::User => {
                 let text = agent.hide(&steering.text);
                 agent
                     .transcript
                     .push(Some(time::now()), RecordBody::User { text });
-                if steering.origin == SteerOrigin::Review {
-                    agent.review = Some(ReviewState::Sent);
-                }
             }
             SteerOrigin::Peer(message) => {
                 if let Some(queued) = agent.messages.iter().find(|queued| queued.id == message) {
@@ -589,13 +595,9 @@ impl State {
                 _ if stopped => agent.drop_steering(steering, true),
                 // The message is still in its queue.
                 SteerOrigin::Peer(_) => {}
-                SteerOrigin::User | SteerOrigin::Review => agent.waiting.push_back(Waiting {
+                SteerOrigin::User => agent.waiting.push_back(Waiting {
                     text: steering.text,
-                    origin: if steering.origin == SteerOrigin::User {
-                        Origin::User
-                    } else {
-                        Origin::Review
-                    },
+                    origin: Origin::User,
                     record: steering.record,
                 }),
             }
@@ -627,6 +629,19 @@ impl State {
                 Some(message)
             }
             _ => None,
+        };
+        let stopped = agent.question.is_none()
+            && (agent.turn == TurnState::Cancelling
+                || cancelled && agent.turn == TurnState::Active);
+        let failed = !completed && !cancelled && agent.turn == TurnState::Active;
+        if stopped {
+            self.fail_ticket(id, text::TICKET_STOPPED);
+        } else if failed {
+            let reason = error.as_deref().unwrap_or(text::TICKET_UNUSUAL);
+            self.fail_ticket(id, reason);
+        }
+        let Some(agent) = self.agent_mut(id) else {
+            return;
         };
         if completed {
             agent.turn_failures = 0;
@@ -1071,7 +1086,6 @@ impl Agent {
         }
         match steering.origin {
             SteerOrigin::User if to_user => self.return_text(&steering.text),
-            SteerOrigin::Review => self.review = Some(ReviewState::Failed),
             SteerOrigin::User | SteerOrigin::Peer(_) => {}
         }
     }

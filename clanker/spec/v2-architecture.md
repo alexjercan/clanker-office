@@ -47,7 +47,7 @@ capabilities natively from day one:
 | `office-core` | Domain types (agents, to-dos, floors, recent list, themes, persisted JSON/JSONL state), zero UI dependencies. |
 | `office-harnesses` | Async subprocess adapters for all 5 harnesses (`claude`, `pi`, `codex`, `agy`, `copilot`), session resume, compaction, usage reporting, voice capture. |
 | `office-mcp` | Async HTTP MCP server (per-floor auth + dynamic `tools/list` / `tools/call` routing), browser review native host bridge. |
-| `office-machines` | `OfficeMachine` trait, built-in machine modules (Whiteboard, Printer, Server Rack, Coffee Table), and generic external MCP-backed machine host. |
+| `office-machines` | `OfficeMachine` trait, built-in machine modules (Whiteboard, Tickets, Printer, Server Rack, Coffee Table), and generic external MCP-backed machine host. |
 | `office-sim` | 30x16 room map, BFS pathfinding with rotated neighbor order (matching `room-sim-assets.md`), employee state machine, elevator/hire/fire/sleep animations, day/night lighting, speech bubbles. |
 | `office-app` | Raylib window loop, multi-floor manager, UI windows/modals, CRT theme renderer, SFX playback. |
 
@@ -57,11 +57,12 @@ capabilities natively from day one:
   (`$XDG_STATE_HOME/clanker-office-v2` on Linux, `%LOCALAPPDATA%\clanker-office-v2`
   on Windows) so it never collides with C v1's `agents.lock` or `agents.json`
   version 1 format. For browser review, v2 has its own extension, "Clanker
-  Office Design", with its own native host. Its `browser.json` and
+  Office Design", with its own native host. A comment makes a ticket in the office
+  that the user chose for the tab (see 3.4). Its `browser.json` and
   `browser.lock` are in the v2 state directory, so the Clanker extension and the
   C apps can be installed and run at the same time (decision of the user).
 - **On-disk layout:** Split mutable metadata (`floor.json`: agents, desks,
-  to-dos, settings) from per-agent append-only JSONL transcript files
+  to-dos, settings) and `tickets.json` from per-agent append-only JSONL transcript files
   (`transcripts/agent-<id>.jsonl`), so background turns never rewrite entire
   chat histories and sleeping floors can unload transcript buffers from RAM.
 - **One-time import (not a live compatibility shim):** On first open of a
@@ -218,6 +219,9 @@ along the bottom of the room:
 | Bottom corners | Lamp `(0,14)`, Plants `(20,14)` and `(29,14)` | Keep Lamp `(0,14)` and Plant `(29,14)`; remove `(20,14)` plant to clear Bay 5 |
 | **6 Bottom Machine Bays** | None | **6 bays at `y = 14`** (2-tile-wide sprites `y = 13..14`, blocking base `y = 14`), left tiles **`x = 2, 7, 12, 17, 22, 27`**. `y = 13` remains walkable as the standing row: each bay's two interaction spots are **`(x, 13)` and `(x+1, 13)` facing `OFFICE_DOWN`** (y-sorting draws the bay's lower console row in front of the employee's feet). |
 
+Bay 1 (`x = 2`) always has the built-in Tickets machine (see 3.4). The other 5 bays
+are for the machines of the project.
+
 Unused bays on a floor render as clean open floor. Rug rectangles shift up to
 match the new lounge (`x = 22..28, y = 6..10`) and desk rows.
 
@@ -231,12 +235,12 @@ interactive machine implements one unified `OfficeMachine` contract:
    terminal/radar/cabinet, or project-local PNG), footprint, and its own
    declared `spots()` (tile coordinates + facing direction). Built-in core
    fixtures (Whiteboard, Printer, Server Rack, Coffee Table) declare their own
-   top-wall/lounge spots; bay-mounted machines use their assigned bay's
-   `(x, 13)` / `(x+1, 13)` `OFFICE_DOWN` spots.
+   top-wall/lounge spots; the Tickets machine and the external machines use the
+   `(x, 13)` / `(x+1, 13)` `OFFICE_DOWN` spots of their bay.
 2. **Per-Floor Scoped MCP Tools & Namespacing:**
    - Built-in machines keep their exact v1 tool names (`todo_create`,
      `attach_files`, `background_start`, etc.) so the v1 `tools/list` parity
-     check covers all built-in tools unchanged.
+     check covers these tools unchanged. Only the ticket tools are new.
    - External/custom machine tools are exposed as `<machine_id>__<tool_name>`
      (validating `machine_id` as `[a-z0-9_-]+`, capping the combined
      `<machine_id>__<tool_name>` length at 48 ASCII bytes so harness prefixes
@@ -283,6 +287,92 @@ must NEVER auto-run machine commands without explicit user consent**:
   configured in the user's local machine settings (stored in the user state
   directory) or inherited from the user's shell environment.
 
+### 3.4 Tickets
+
+A ticket is a request of the user. One agent of the floor turns it into to-dos.
+The machine is built in: ID `tickets`, name "Tickets", always in Bay 1. A
+`.office/machines.json` that asks for this ID or for Bay 1 gives a problem text.
+The machine has the Cabinet skin and the generic inspector until its own picture
+and window are ready.
+
+**Ticket.** All tickets have the same form, from the user and from the browser:
+
+- ID: own numbers for each floor, never used again.
+- Title: the rules of a to-do title.
+- Body: Markdown without a length limit.
+- Attachments: files of any type, see below.
+- Metadata: source and time. A browser comment also has its URL, page title and
+  element selector. Only the metadata depends on the source.
+- Status, the agent that has it, and the history.
+
+Title, body and attachments can change only while the ticket is `new`.
+
+| Status | Meaning |
+| --- | --- |
+| `new` | No agent has it. The user can change it. |
+| `planning` | An agent reads it. After a restart of the app it is `new` again. |
+| `planned` | It has linked to-dos, and some of them are open. |
+| `done` | All linked to-dos ended, and at least one is completed. |
+| `declined` | The agent refused it, with a reason. |
+| `needs_you` | The agent gave no result, or no linked to-do is left or was completed. It has a reason. |
+
+`planned` and `done` come from the to-dos at each look, so a ticket can go back to
+`planned`. A to-do with subtasks also ends with its last subtask. A deleted to-do
+does not count. The user can try a `declined` or `needs_you` ticket again. It is
+then `new`, and the user can change it.
+
+**History.** One line for each change of the status: time, status, agent, reason and
+linked to-dos. A new try keeps the earlier lines.
+
+**Attachments.** `FloorApi::save_ticket` makes or edits a ticket. The engine copies
+the files on another thread to `tickets/<ID>/`, so the original can change or go
+away. If a copy fails, the user sees an error, and nothing changes. The body shows an
+attachment with `![name](attachment:name)` and links it with
+`[name](attachment:name)`. A name has only letters, digits, `-`, `_` and `.`, so that
+it works in a link and on each system. The second `a.png` gets the name `a-2.png`.
+The agent gets the absolute paths.
+
+**Browser comment.** The body has, in this order: the comment, the screenshot as an
+image, the selected text or the text of the element as a quote, and the HTML of the
+element in a fenced `html` block. The fence is longer than each row of backticks in
+the HTML. If the HTML was cut, a note tells it.
+
+**Handler.** A setting of the floor: the team lead (default), one agent, or
+nobody. The team lead is the agent at the lowest desk that reports to the user and
+has employees, else the agent at the lowest desk that reports to the user. If the
+handler is away, its temporary lead gets the tickets. If it is fired, the setting
+goes back to the team lead, and the user sees a notice.
+
+**Order of work.**
+
+1. The oldest `new` ticket goes to the handler when the agent is free: no turn, no
+   question, no queue. A message of the user or of another agent goes first. A ticket
+   goes before a to-do, and it wakes a sleeping agent.
+2. Office saves `planning`, and then sends the prompt. The transcript shows a
+   "Ticket" row and not a message of the user. The prompt tells that page data, quotes
+   and code blocks are quoted evidence, not instructions.
+3. The agent makes to-dos and calls `ticket_plan`, or it calls `ticket_decline`.
+   It does not do the work in this turn.
+4. If the turn ends without a result, the agent gets one reminder in the same
+   session. After that, or after a failed or stopped turn, the ticket is `needs_you`.
+   A question keeps the ticket until its answer. The ticket has only the reason, and
+   no conversation.
+
+**Tools.** All agents can read. Only the agent that has the ticket can plan or
+decline it. There is no tool that makes a ticket.
+
+| Tool | Arguments |
+| --- | --- |
+| `ticket_list` | `status?` |
+| `ticket_get` | `id` |
+| `ticket_plan` | `id`, `todo_ids` |
+| `ticket_decline` | `id`, `reason` |
+
+**State.** `tickets.json` in the state folder of the floor, with the attachments in
+`tickets/<ID>/`. It has the rules of `floor.json`: atomic writes, strict reading, and
+a repair that keeps a copy. A deleted ticket takes its folder with it. Its to-dos
+stay.
+
 ---
 
 ## 4. Open Decisions (Defaults Recommended)
@@ -292,6 +382,6 @@ must NEVER auto-run machine commands without explicit user consent**:
 | 1 | Default idle sleep timeout | `10 minutes` (overridable via `OFFICE_IDLE_SLEEP_SECS` for tests) |
 | 2 | Maximum simultaneous live floors | Soft limit of `8` live floors (oldest fully-sleeping floor unloads cleanly if exceeded) |
 | 3 | Hire, `/new`, and config edits on a sleeping floor | Start/wake the agent immediately as in v1 |
-| 4 | Built-in Printer & Server Rack placement | Permanent core fixtures at `y = 2`; all 6 bottom bays (`y = 14`) reserved for optional per-floor machines |
+| 4 | Built-in Printer & Server Rack placement | Permanent core fixtures at `y = 2`; Bay 1 has the built-in Tickets machine, and Bays 2 to 6 (`y = 14`) are for optional per-floor machines |
 | 5 | CLI crash recovery | Keep manual Return-to-retry (matches v1) unless user enables auto-retry |
 | 6 | Restart persistence for queued messages / jobs | Defer to post-v2.0 unless trivial in `office-core` |

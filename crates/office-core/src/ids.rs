@@ -61,6 +61,10 @@ number_id!(
     TodoId
 );
 number_id!(
+    /// A ticket of one floor. IDs are never used again.
+    TicketId
+);
+number_id!(
     /// A background job of one agent.
     JobId
 );

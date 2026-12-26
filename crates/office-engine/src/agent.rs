@@ -11,7 +11,7 @@ use office_core::content::SkillId;
 use office_core::credential::Credential;
 use office_core::floor::{AgentRecord, InitialPrompt, PresentedFile, QueuedMessage, SavedSession};
 use office_core::harness::{AgentConfig, ContextUsage};
-use office_core::ids::{AgentId, JobId, MessageId, TodoId};
+use office_core::ids::{AgentId, JobId, MessageId, TicketId, TodoId};
 use office_core::question::Question;
 use office_core::time;
 use office_core::transcript::{RecordId, Transcript};
@@ -29,9 +29,7 @@ pub(crate) enum Origin {
     User,
     /// The answer to a question. The question closes when the harness gets it.
     Answer,
-    /// A comment from the browser.
-    Review,
-    /// A claimed to-do. It has no record of the user.
+    /// A claimed to-do or a ticket. It has no record of the user.
     Event,
     /// A report about a message or a job. It does not carry the initial instructions.
     Notice,
@@ -50,7 +48,6 @@ pub(crate) struct Waiting {
 pub(crate) enum SteerOrigin {
     User,
     Peer(MessageId),
-    Review,
 }
 
 /// A text for the running turn that the harness did not confirm yet.
@@ -119,12 +116,26 @@ pub(crate) enum CheckKind {
     EmptyTurn,
 }
 
-/// How far a comment of the browser is.
+/// Work that Clanker gives to an agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReviewState {
-    Sending,
-    Sent,
-    Failed,
+pub(crate) enum Work {
+    Todo(TodoId),
+    Ticket(TicketId),
+}
+
+/// The prompt for the work goes after the change with this mark is on the disk.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Claim {
+    pub work: Work,
+    pub mark: u64,
+}
+
+/// The ticket that an agent got.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Reading {
+    pub id: TicketId,
+    /// The agent ended a turn without a result, and it got a second prompt.
+    pub reminded: bool,
 }
 
 #[derive(Debug)]
@@ -186,14 +197,13 @@ pub(crate) struct Agent {
     pub steering: Vec<Steering>,
     /// Reports about messages that did not arrive.
     pub notices: String,
-    pub review: Option<ReviewState>,
     /// The user asked a sleeping agent to compact.
     pub compact_request: Option<Option<String>>,
     pub auto_compact_attempted: bool,
     /// A new threshold wakes a sleeping agent for a compaction.
     pub compact_wake: bool,
-    /// A claimed to-do. Its prompt goes after the change with this number is on the disk.
-    pub claim: Option<(TodoId, u64)>,
+    pub claim: Option<Claim>,
+    pub ticket: Option<Reading>,
     pub todo_failed: bool,
     pub side_questions: Vec<SideQuestion>,
     pub last_active: Instant,
@@ -263,11 +273,11 @@ impl Agent {
             waiting: VecDeque::new(),
             steering: Vec::new(),
             notices: String::new(),
-            review: None,
             compact_request: None,
             auto_compact_attempted: false,
             compact_wake: false,
             claim: None,
+            ticket: None,
             todo_failed: false,
             side_questions: Vec::new(),
             last_active: now,
@@ -481,6 +491,7 @@ impl Agent {
             || !self.notices.is_empty()
             || self.compact_request.is_some()
             || self.claim.is_some()
+            || self.ticket.is_some()
             || !self.side_questions.is_empty()
     }
 
@@ -538,7 +549,6 @@ mod tests {
             }),
             ("an answer", |agent| wait(agent, Origin::Answer)),
             ("a prompt", |agent| wait(agent, Origin::User)),
-            ("a browser comment", |agent| wait(agent, Origin::Review)),
             ("a queued message", |agent| {
                 let message = json!({"id": 1, "sender": 2, "sender_name": "Bob", "text": "Hi"});
                 let message = serde_json::from_value(message).unwrap();
@@ -547,7 +557,15 @@ mod tests {
             ("a delivery notice", |agent| agent.notices.push('x')),
             ("a compaction", |agent| agent.compact_request = Some(None)),
             ("a claimed to-do", |agent| {
-                agent.claim = Some((TodoId::new(1).unwrap(), 1));
+                let work = Work::Todo(TodoId::new(1).unwrap());
+                agent.claim = Some(Claim { work, mark: 1 });
+            }),
+            ("a ticket", |agent| {
+                let id = TicketId::new(1).unwrap();
+                agent.ticket = Some(Reading {
+                    id,
+                    reminded: false,
+                });
             }),
             ("a side question", |agent| {
                 let record = agent

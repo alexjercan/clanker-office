@@ -134,10 +134,10 @@ fn attributes(access: &Local) -> SECURITY_ATTRIBUTES {
     }
 }
 
-/// Create an empty private file if it is missing. The standard library cannot give an access list.
-pub fn create_file(path: &Path) -> io::Result<()> {
+/// Create an empty private file. False if the name is in use. The standard library cannot give an access list.
+pub fn create_file(path: &Path) -> io::Result<bool> {
     if path.symlink_metadata().is_ok() {
-        return Ok(());
+        return Ok(false);
     }
     let access = private_access()?;
     let attributes = attributes(&access);
@@ -157,14 +157,14 @@ pub fn create_file(path: &Path) -> io::Result<()> {
         let error = io::Error::last_os_error();
         // Another thread or process can be faster.
         return if error.kind() == io::ErrorKind::AlreadyExists {
-            Ok(())
+            Ok(false)
         } else {
             Err(error)
         };
     }
     // SAFETY: the call above gave this handle to us.
     drop(unsafe { OwnedHandle::from_raw_handle(file) });
-    Ok(())
+    Ok(true)
 }
 
 /// Create a folder and its missing parents.

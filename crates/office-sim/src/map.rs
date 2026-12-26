@@ -115,7 +115,7 @@ pub enum PropKind {
     Lamp,
     Window,
     Clock,
-    /// An external machine in a bay.
+    /// The tickets or an external machine, in a bay.
     Machine(MachineId, Bay),
 }
 
@@ -350,7 +350,7 @@ impl RoomMap {
     }
 
     fn add_machine(&mut self, machine: &MachineView) {
-        // The machine module checks that each external machine has its own bay.
+        // The machine module checks that each of these machines has its own bay.
         let Some(bay) = Bay::all().find(|bay| bay.footprint() == machine.footprint) else {
             return;
         };

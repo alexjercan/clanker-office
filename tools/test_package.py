@@ -141,16 +141,15 @@ def one_comment(manifest, run, env, state):
             assert message["type"] != "error", message
             return message
 
-        send({"type": "agents"})
-        [floor] = receive()["workspaces"]
-        [agent] = floor["agents"]
-        assert agent["name"] == "Ada", agent
-        send({"type": "send", "nonce": "00000000-0000-0000-0000-000000000001", "workspace": floor["id"],
-              "path": floor["path"], "agent": agent["id"], "prompt": "Make it red", "url": "https://example.com/",
-              "target": {"kind": "element", "selector": "button", "label": "Buy"}})
-        while (status := receive())["status"] != "sent":
-            assert status["status"] != "failed", status
-        until("the answer to the comment", lambda: transcript_has(state, "Echo: Browser feedback"))
+        send({"type": "floors"})
+        [floor] = receive()["floors"]
+        send({"type": "send", "nonce": "00000000-0000-0000-0000-000000000001", "floor": floor["id"],
+              "path": floor["path"], "prompt": "Make it red", "url": "https://example.com/",
+              "target": {"selector": "button", "text": "Buy", "html": "<button>Buy</button>", "html_length": 20}})
+        status = receive()
+        assert (status["status"], status.get("ticket"), status.get("office")) == ("created", 1, floor["name"]), status
+        # The team lead gets the ticket. The fake tool only repeats the text.
+        until("the ticket in the transcript", lambda: transcript_has(state, "Echo: Clanker gave you ticket #1"))
         host.stdin.close()
         assert host.wait(timeout=20) == 0, host.returncode
 

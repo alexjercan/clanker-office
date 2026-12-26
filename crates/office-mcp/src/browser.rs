@@ -1,12 +1,12 @@
-//! Browser review: the browser extension sends a comment about a web page to an agent.
+//! Browser review: the browser extension makes a ticket from a comment about a web page.
 //!
 //! The browser starts `clanker-office-design-host`. This small program reads the address of the running app from the
 //! state folder, and then moves frames between the extension and the app. Only one Office has the connection.
 
 pub mod bridge;
+mod comment;
 pub mod install;
 pub mod native;
-pub mod prompt;
 
 use std::io;
 

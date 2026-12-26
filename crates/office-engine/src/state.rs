@@ -1,7 +1,7 @@
 //! The state of one floor. The floor holds it behind a mutex, so no function here waits or does I/O.
 //! Work that needs I/O is an `Effect`: the floor runs it after it released the lock.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,9 +13,10 @@ use office_core::credential::Credential;
 use office_core::event::{Activity, EventQueue};
 use office_core::floor::{AgentRecord, FloorFile, VERSION, draft_file, job_log_file, unsent_file};
 use office_core::harness::{AgentConfig, Harness};
-use office_core::ids::{AgentId, FloorId, MessageId, QuestionId, TodoId};
+use office_core::ids::{AgentId, FloorId, MessageId, QuestionId, TicketId, TodoId};
 use office_core::machine::MachinesView;
 use office_core::settings::FloorSettings;
+use office_core::ticket::{TicketList, TicketsView};
 use office_core::todo::{TodoChange, TodoError, TodoFile, TodoTree};
 use office_core::transcript::{RecordBody, RecordId, ToolState, UnsavedRecords};
 use office_harnesses::protocol::OpenSession;
@@ -76,9 +77,17 @@ pub(crate) enum Effect {
 
 /// A change that must be on the disk before the next step.
 #[derive(Debug)]
-struct Ticket {
+struct SaveMark {
     change: u64,
     saved: Option<bool>,
+}
+
+/// A state that is on the disk now.
+pub(crate) struct Saved {
+    pub change: u64,
+    pub todos: Arc<TodoTree>,
+    pub tickets: Arc<TicketList>,
+    pub leaving: Vec<AgentId>,
 }
 
 /// All that the saver writes for one change.
@@ -86,6 +95,7 @@ pub(crate) struct Snapshot {
     pub change: u64,
     pub floor: FloorFile,
     pub todos: Arc<TodoTree>,
+    pub tickets: Arc<TicketList>,
     /// Their to-dos lose the assignment.
     pub leaving: Vec<AgentId>,
     pub transcripts: Vec<(AgentId, UnsavedRecords)>,
@@ -96,6 +106,16 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
+    /// The part that the state needs after the save.
+    pub fn saved(&self) -> Saved {
+        Saved {
+            change: self.change,
+            todos: Arc::clone(&self.todos),
+            tickets: Arc::clone(&self.tickets),
+            leaving: self.leaving.clone(),
+        }
+    }
+
     /// The to-dos as they go to the disk.
     pub fn saved_todos(&self) -> TodoFile {
         if self.leaving.is_empty() {
@@ -119,6 +139,14 @@ pub(crate) struct State {
     pub todos: Arc<TodoTree>,
     /// The to-dos on the disk.
     saved_todos: Arc<TodoTree>,
+    pub tickets: Arc<TicketList>,
+    /// The tickets on the disk.
+    saved_tickets: Arc<TicketList>,
+    tickets_view: Option<CachedTickets>,
+    /// The folder with the attachments of all tickets.
+    pub ticket_folder: PathBuf,
+    /// The numbers of new tickets whose files are on their way.
+    pub reserved_tickets: BTreeSet<TicketId>,
     presets: Vec<Prompt>,
     pub settings: FloorSettings,
     pub settings_problem: Option<String>,
@@ -136,8 +164,8 @@ pub(crate) struct State {
     save_error: Option<String>,
     /// A tool or the user waits for the save.
     pub urgent: bool,
-    tickets: BTreeMap<u64, Ticket>,
-    last_ticket: u64,
+    marks: BTreeMap<u64, SaveMark>,
+    last_mark: u64,
 
     view: Arc<FloorView>,
     view_change: u64,
@@ -150,10 +178,20 @@ pub(crate) struct State {
     pub next_second: Instant,
 }
 
+/// The tickets for the user interface, and all that they depend on.
+struct CachedTickets {
+    tickets: Arc<TicketList>,
+    todos: Arc<TodoTree>,
+    handler: Option<AgentId>,
+    view: Arc<TicketsView>,
+}
+
 /// The state that comes from the disk.
 pub(crate) struct Loaded {
     pub file: FloorFile,
     pub todos: TodoTree,
+    pub tickets: TicketList,
+    pub ticket_folder: PathBuf,
     pub agents: Vec<Agent>,
     pub settings: FloorSettings,
     pub settings_problem: Option<String>,
@@ -164,12 +202,15 @@ impl State {
         let Loaded {
             file,
             todos,
+            tickets,
+            ticket_folder,
             mut agents,
             settings,
             settings_problem,
         } = loaded;
         agents.sort_by_key(|agent| agent.id);
         let todos = Arc::new(todos);
+        let tickets = Arc::new(tickets);
         let questions = agents.iter().filter_map(|agent| agent.question.as_ref());
         let last_question = questions.map(|question| question.id).max();
         let mut state = Self {
@@ -182,6 +223,11 @@ impl State {
             last_question,
             todos: Arc::clone(&todos),
             saved_todos: Arc::clone(&todos),
+            saved_tickets: Arc::clone(&tickets),
+            tickets,
+            tickets_view: None,
+            ticket_folder,
+            reserved_tickets: BTreeSet::new(),
             presets: file.prompt_presets,
             settings,
             settings_problem,
@@ -195,8 +241,8 @@ impl State {
             saved_change: 0,
             save_error: None,
             urgent: false,
-            tickets: BTreeMap::new(),
-            last_ticket: 0,
+            marks: BTreeMap::new(),
+            last_mark: 0,
             view: Arc::new(FloorView {
                 floor: id,
                 path,
@@ -204,6 +250,7 @@ impl State {
                 selected: None,
                 agents: Vec::new(),
                 todos,
+                tickets: Arc::default(),
                 presets: Vec::new(),
                 browser_issue: None,
                 availability_checks: false,
@@ -231,6 +278,11 @@ impl State {
 
     pub fn agent(&self, id: AgentId) -> Option<&Agent> {
         self.agents().find(|agent| agent.id == id)
+    }
+
+    /// Also true for an agent that leaves.
+    pub fn has_agent(&self, id: AgentId) -> bool {
+        self.agents.iter().any(|agent| agent.id == id)
     }
 
     /// An agent for a change that the view or the disk can show.
@@ -293,31 +345,37 @@ impl State {
         }
         let result = Arc::make_mut(&mut self.todos).apply(change)?;
         self.touch();
+        self.log_tickets();
         Ok(result)
     }
 
-    /// The ticket tells if the changes until now are on the disk.
-    pub fn new_ticket(&mut self) -> u64 {
-        self.last_ticket += 1;
-        self.tickets.insert(
-            self.last_ticket,
-            Ticket {
+    /// The mark tells if the changes until now are on the disk.
+    pub fn new_mark(&mut self) -> u64 {
+        self.last_mark += 1;
+        self.marks.insert(
+            self.last_mark,
+            SaveMark {
                 change: self.change,
                 saved: None,
             },
         );
         self.urgent = true;
-        self.last_ticket
+        self.last_mark
     }
 
-    /// `None`: the save did not run yet. After a result the ticket is gone.
-    pub fn take_ticket(&mut self, ticket: u64) -> Option<bool> {
+    /// `None`: the save did not run yet. After a result the mark is gone.
+    pub fn take_mark(&mut self, mark: u64) -> Option<bool> {
         let saved = self
-            .tickets
-            .get(&ticket)
-            .map_or(Some(false), |ticket| ticket.saved)?;
-        self.tickets.remove(&ticket);
+            .marks
+            .get(&mark)
+            .map_or(Some(false), |mark| mark.saved)?;
+        self.marks.remove(&mark);
         Some(saved)
+    }
+
+    /// The last save had an error, so the state can go back to the one on the disk.
+    pub fn save_fails(&self) -> bool {
+        self.save_error.is_some()
     }
 
     pub fn needs_save(&self) -> bool {
@@ -362,6 +420,7 @@ impl State {
                 prompt_presets: self.presets.clone(),
             },
             todos: Arc::clone(&self.todos),
+            tickets: Arc::clone(&self.tickets),
             leaving,
             transcripts,
             texts,
@@ -381,25 +440,32 @@ impl State {
         }
     }
 
-    pub fn saved(&mut self, change: u64, todos: Arc<TodoTree>, leaving: &[AgentId]) {
+    pub fn saved(&mut self, saved: Saved) {
+        let Saved {
+            change,
+            todos,
+            tickets,
+            leaving,
+        } = saved;
         self.saved_change = change;
         self.save_error = None;
         self.saved_todos = todos;
-        for ticket in self.tickets.values_mut() {
-            if ticket.change <= change {
-                ticket.saved.get_or_insert(true);
+        self.saved_tickets = tickets;
+        for mark in self.marks.values_mut() {
+            if mark.change <= change {
+                mark.saved.get_or_insert(true);
             }
         }
         for agent in leaving {
-            Arc::make_mut(&mut self.saved_todos).unassign(*agent);
-            self.remove_agent(*agent);
+            Arc::make_mut(&mut self.saved_todos).unassign(agent);
+            self.remove_agent(agent);
         }
     }
 
-    /// The disk has the old state, so the to-dos go back to it.
+    /// The disk has the old state, so the to-dos and the tickets go back to it.
     pub fn not_saved(&mut self, error: &str) {
-        for ticket in self.tickets.values_mut() {
-            ticket.saved.get_or_insert(false);
+        for mark in self.marks.values_mut() {
+            mark.saved.get_or_insert(false);
         }
         if self.save_error.as_deref() != Some(error) {
             // The saver tries again each second. One notice is enough.
@@ -409,6 +475,10 @@ impl State {
         if self.todos != self.saved_todos {
             self.todos = Arc::clone(&self.saved_todos);
             self.notice(text::NOT_SAVED.to_owned());
+        }
+        if self.tickets != self.saved_tickets {
+            self.tickets = Arc::clone(&self.saved_tickets);
+            self.notice(text::TICKETS_NOT_SAVED.to_owned());
         }
         let mut stays = false;
         for agent in &mut self.agents {
@@ -467,6 +537,7 @@ impl State {
         self.closing = true;
         for id in self.ids() {
             self.release_claim(id);
+            self.release_ticket(id);
             self.abandon_jobs(id);
             let away = self.agent(id).is_some_and(|agent| agent.away.is_some());
             let process = if away {
@@ -557,6 +628,7 @@ impl State {
             return Arc::clone(&self.view);
         }
         self.view_change = self.change;
+        let tickets = self.view_tickets();
         let agents: Vec<AgentView> = self.agents().map(Agent::view).collect();
         let mut view = FloorView {
             floor: self.id,
@@ -566,6 +638,7 @@ impl State {
             availability_checks: agents.iter().any(|agent| agent.summary.checking),
             agents,
             todos: Arc::clone(&self.todos),
+            tickets,
             presets: self.presets.clone(),
             browser_issue: browser_issue.map(str::to_owned),
             machines: Arc::clone(machines),
@@ -576,5 +649,30 @@ impl State {
         }
         self.view = Arc::new(view);
         Arc::clone(&self.view)
+    }
+
+    /// The tickets with their status. The result is new only after a change.
+    fn view_tickets(&mut self) -> Arc<TicketsView> {
+        let handler = self.ticket_handler();
+        if let Some(cached) = &self.tickets_view
+            && Arc::ptr_eq(&cached.tickets, &self.tickets)
+            && Arc::ptr_eq(&cached.todos, &self.todos)
+            && cached.handler == handler
+        {
+            return Arc::clone(&cached.view);
+        }
+        let view = Arc::new(TicketsView::new(
+            &self.tickets,
+            &self.todos,
+            &self.ticket_folder,
+            handler,
+        ));
+        self.tickets_view = Some(CachedTickets {
+            tickets: Arc::clone(&self.tickets),
+            todos: Arc::clone(&self.todos),
+            handler,
+            view: Arc::clone(&view),
+        });
+        view
     }
 }

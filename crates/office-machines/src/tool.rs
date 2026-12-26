@@ -3,6 +3,7 @@
 use office_core::harness::Harness;
 use office_core::job::{ARGUMENT_LIMIT, MAX_TIMEOUT_SECONDS};
 use office_core::question::{OPTION_LIMIT, QUESTION_LIMIT};
+use office_core::ticket::TicketStatus;
 use office_core::todo::{TITLE_MAX, TodoStatus};
 use serde_json::{Map, Value, json};
 
@@ -49,6 +50,8 @@ pub mod question {
 pub enum Kind {
     Id,
     IdOrNull,
+    /// A list without repeats.
+    Ids,
     /// It has at least one character.
     Text,
     String,
@@ -56,6 +59,7 @@ pub enum Kind {
     Harness,
     Title,
     Status,
+    TicketStatus,
     Paths,
     Argv,
     Timeout,
@@ -173,12 +177,16 @@ impl Kind {
                 json!({"type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_SECONDS})
             }
             Self::IdOrNull => json!({"anyOf": [Self::Id.schema(), {"type": "null"}]}),
+            Self::Ids => json!({
+                "type": "array", "minItems": 1, "uniqueItems": true, "items": Self::Id.schema(),
+            }),
             Self::Text => json!({"type": "string", "minLength": 1}),
             Self::String => json!({"type": "string"}),
             Self::Bool => json!({"type": "boolean"}),
             Self::Title => json!({"type": "string", "minLength": 1, "maxLength": TITLE_MAX}),
             Self::Harness => json!({"enum": HARNESSES.map(Harness::id)}),
             Self::Status => json!({"enum": TodoStatus::ALL.map(TodoStatus::id)}),
+            Self::TicketStatus => json!({"enum": TicketStatus::ALL.map(TicketStatus::id)}),
             Self::Paths => array_schema(PATH_LIMIT, Self::Text.schema()),
             Self::Argv => array_schema(
                 ARGUMENT_LIMIT,

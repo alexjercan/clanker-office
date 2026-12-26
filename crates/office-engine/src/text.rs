@@ -1,7 +1,7 @@
 //! The texts of the engine for the user and for the agents. Most of them are the ones of the C version.
 
 use office_core::floor::QueuedMessage;
-use office_core::ids::{JobId, MessageId, TodoId};
+use office_core::ids::{JobId, MessageId, TicketId, TodoId};
 
 pub const UNKNOWN_AGENT: &str = "Unknown agent";
 
@@ -22,7 +22,15 @@ pub const SAVED_SESSION: &str = "Saved provider session ID is missing or invalid
 pub const NOT_READY: &str = "Agent is not ready to accept a prompt";
 pub const NO_SESSION_ID: &str = "Could not generate a provider session ID";
 pub const NOT_SAVED: &str = "Could not save project to-dos.";
+pub const TICKETS_NOT_SAVED: &str = "Could not save the tickets.";
+pub const NOT_OPEN: &str = "The office is not open any more.";
 pub const DELETE_NOT_SAVED: &str = "Could not save agent deletion and to-do unassignment.";
+
+pub const TICKET_HANDLER_GONE: &str =
+    "The agent for the tickets is not here any more. The team lead gets the tickets now.";
+pub const TICKET_NO_RESULT: &str = "The agent ended its turn without a plan and without a refusal.";
+pub const TICKET_STOPPED: &str = "The turn of the agent was stopped before it planned the ticket.";
+pub const TICKET_UNUSUAL: &str = "The turn of the agent did not end normally.";
 
 pub const PROMPT_EMPTY: &str = "Enter a prompt first";
 pub const WAIT_FOR_STOP: &str = "Wait for the agent to stop";
@@ -105,6 +113,34 @@ pub fn todo_prompt(id: TodoId) -> String {
         If you cannot take it, leave a reason and mark it blocked or ask the user. \
         Leave it in progress while related work is running."
     )
+}
+
+/// The prompt for a new ticket. `ticket` is its full text.
+pub fn ticket_prompt(id: TicketId, ticket: &str) -> String {
+    format!(
+        "Clanker gave you ticket #{id} of the user. Turn it into project to-dos.\n\n\
+        {ticket}\n\
+        What to do:\n\
+        1. Read the project as far as you need it to understand the ticket. Read its attachments too.\n\
+        2. Use todo_list to find to-dos that cover the ticket already. Do not make duplicates.\n\
+        3. Create the missing to-dos with todo_create. Write enough context for the agent that does the work. \
+        Use subtasks and assign agents where that helps.\n\
+        4. Call ticket_plan with ticket #{id} and the IDs of its to-dos. A parent to-do is enough for all its subtasks.\n\
+        If the ticket needs no work, or if you cannot plan it, call ticket_decline with the reason instead.\n\
+        Do not do the work of the ticket in this turn."
+    )
+}
+
+/// The second and last prompt for a ticket without a result.
+pub fn ticket_reminder(id: TicketId) -> String {
+    format!(
+        "Ticket #{id} has no result yet. Call ticket_plan with the IDs of its to-dos, \
+        or ticket_decline with the reason. If you do neither now, Clanker gives the ticket back to the user."
+    )
+}
+
+pub fn ticket_not_sent(error: &str) -> String {
+    format!("The agent did not get the ticket: {error}")
 }
 
 pub fn todo_not_started(id: TodoId, error: &str) -> String {

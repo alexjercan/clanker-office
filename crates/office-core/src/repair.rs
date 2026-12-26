@@ -1,4 +1,4 @@
-//! The repair of a damaged `floor.json`. It keeps all that is valid, and it reports each change.
+//! The repair of a damaged `floor.json` or `tickets.json`. It keeps all that is valid, and it reports each change.
 
 use serde_json::{Map, Value, json};
 
@@ -6,10 +6,12 @@ use crate::agent::Desk;
 use crate::floor::{FloorFile, VERSION};
 use crate::ids::AgentId;
 use crate::json;
+use crate::ticket::{self, TicketList};
 use crate::todo::{TodoFile, TodoTree};
 
 const AGENTS: &str = "agents";
 const TODOS: &str = "todos";
+const TICKETS: &str = "tickets";
 const VERSION_FIELD: &str = "version";
 const ID: &str = "id";
 const PARENT: &str = "parent";
@@ -85,6 +87,20 @@ fn default_field(state: &Value, agent: usize, field: &str) -> Option<Value> {
     }
 }
 
+/// A value that is always valid for this field of a ticket.
+fn default_ticket_field(state: &Value, ticket: usize, field: &str) -> Option<Value> {
+    match field {
+        "title" => {
+            let id = state.get(TICKETS)?.get(ticket)?.get(ID)?.as_u64()?;
+            Some(json!(format!("Ticket {id}")))
+        }
+        "body" => Some(json!("")),
+        "source" => Some(json!("user")),
+        "state" => Some(json!({"status": "new"})),
+        _ => None,
+    }
+}
+
 /// Raise a counter of IDs to the greatest ID that is in use.
 fn raise(object: &mut Map<String, Value>, field: &str, ids: impl Iterator<Item = u64>) {
     let greatest = ids.filter(|id| *id <= u32::MAX.into()).max();
@@ -94,11 +110,12 @@ fn raise(object: &mut Map<String, Value>, field: &str, ids: impl Iterator<Item =
     }
 }
 
+fn ids(list: Option<&Value>) -> Vec<u64> {
+    let items = list.and_then(Value::as_array).into_iter().flatten();
+    items.filter_map(|item| item.get(ID)?.as_u64()).collect()
+}
+
 fn raise_counters(state: &mut Map<String, Value>) {
-    let ids = |list: Option<&Value>| -> Vec<u64> {
-        let items = list.and_then(Value::as_array).into_iter().flatten();
-        items.filter_map(|item| item.get(ID)?.as_u64()).collect()
-    };
     let agents = ids(state.get(AGENTS));
     raise(state, LAST_AGENT, agents.into_iter());
     let all = state.get(AGENTS).and_then(Value::as_array);
@@ -132,9 +149,12 @@ fn mend(state: &mut Value, error: &str) -> String {
     {
         steps.push(Step::Field((*link).to_owned()));
     }
-    if let [Step::Field(list), Step::Index(agent), Step::Field(field)] = steps.as_slice()
-        && list == AGENTS
-        && let Some(value) = default_field(state, *agent, field)
+    if let [Step::Field(list), Step::Index(index), Step::Field(field)] = steps.as_slice()
+        && let Some(value) = match list.as_str() {
+            AGENTS => default_field(state, *index, field),
+            TICKETS => default_ticket_field(state, *index, field),
+            _ => None,
+        }
         && let Some(old) = find(state, &steps)
         && *old != value
     {
@@ -159,46 +179,31 @@ fn mend(state: &mut Value, error: &str) -> String {
         }
     }
     *state = json!({});
-    "Nothing in the file is usable, so the floor is empty.".to_owned()
+    "Nothing in the file is usable.".to_owned()
 }
 
-/// Repair the file in memory. `last_agent` is the greatest agent ID with a transcript on the disk:
-/// a new agent must not get such an ID.
-pub fn repair(data: &[u8], last_agent: Option<AgentId>) -> Repaired {
-    let mut changes = Vec::new();
+/// Change the file until `parse` takes it. `complete` adds what is always necessary.
+fn mend_all<T>(
+    data: &[u8],
+    changes: &mut Vec<String>,
+    empty: &str,
+    complete: impl Fn(&mut Map<String, Value>),
+    parse: impl Fn(&[u8]) -> Result<T, String>,
+) -> T {
     let mut state = json::parse::<Value>(data).unwrap_or_else(|error| {
-        changes.push(format!(
-            "The file is not valid JSON, so the floor is empty: {error}"
-        ));
+        changes.push(format!("The file is not valid JSON, {empty}: {error}"));
         json!({})
     });
     if !state.is_object() {
-        changes.push("The file has no JSON object, so the floor is empty.".to_owned());
+        changes.push(format!("The file has no JSON object, {empty}."));
         state = json!({});
     }
     loop {
         if let Some(fields) = state.as_object_mut() {
-            let mut default = |name: &str, value| {
-                fields.entry(name).or_insert(value);
-            };
-            default(VERSION_FIELD, json!(VERSION));
-            default(AGENTS, json!([]));
-            default(TODOS, json!(TodoFile::default()));
-            raise(
-                fields,
-                LAST_AGENT,
-                last_agent.map(|id| id.get().into()).into_iter(),
-            );
-            raise_counters(fields);
+            complete(fields);
         }
-        match FloorFile::parse(state.to_string().as_bytes()) {
-            Ok((file, todos)) => {
-                return Repaired {
-                    file,
-                    todos,
-                    changes,
-                };
-            }
+        match parse(state.to_string().as_bytes()) {
+            Ok(value) => return value,
             // Each step removes or replaces something, so this loop ends.
             Err(error) => {
                 let change = mend(&mut state, &error);
@@ -208,6 +213,49 @@ pub fn repair(data: &[u8], last_agent: Option<AgentId>) -> Repaired {
             }
         }
     }
+}
+
+/// Repair the file in memory. `last_agent` is the greatest agent ID with a transcript on the disk:
+/// a new agent must not get such an ID.
+pub fn repair(data: &[u8], last_agent: Option<AgentId>) -> Repaired {
+    let mut changes = Vec::new();
+    let complete = |fields: &mut Map<String, Value>| {
+        let mut default = |name: &str, value| {
+            fields.entry(name).or_insert(value);
+        };
+        default(VERSION_FIELD, json!(VERSION));
+        default(AGENTS, json!([]));
+        default(TODOS, json!(TodoFile::default()));
+        raise(
+            fields,
+            LAST_AGENT,
+            last_agent.map(|id| id.get().into()).into_iter(),
+        );
+        raise_counters(fields);
+    };
+    let empty = "so the floor is empty";
+    let (file, todos) = mend_all(data, &mut changes, empty, complete, FloorFile::parse);
+    Repaired {
+        file,
+        todos,
+        changes,
+    }
+}
+
+/// Repair `tickets.json` in memory. The second value has one line for each change.
+pub fn repair_tickets(data: &[u8]) -> (TicketList, Vec<String>) {
+    let mut changes = Vec::new();
+    let complete = |fields: &mut Map<String, Value>| {
+        fields
+            .entry(VERSION_FIELD)
+            .or_insert(json!(ticket::VERSION));
+        fields.entry(TICKETS).or_insert(json!([]));
+        let used = ids(fields.get(TICKETS));
+        raise(fields, LAST_ID, used.into_iter());
+    };
+    let empty = "so there are no tickets";
+    let list = mend_all(data, &mut changes, empty, complete, TicketList::parse);
+    (list, changes)
 }
 
 #[cfg(test)]
@@ -307,5 +355,57 @@ mod tests {
             assert_eq!(result.file.last_agent, AgentId::new(3));
             assert_eq!(result.changes.is_empty(), data == "{}", "{data}");
         }
+    }
+
+    #[test]
+    fn damaged_tickets_keep_their_text() {
+        let list = crate::ticket::tests::list();
+        let cases: [(&str, Value, usize, &str); 9] = [
+            (
+                "/tickets/1/attachments/0/file",
+                json!("a/b"),
+                2,
+                "Removed \"shot.png\".",
+            ),
+            (
+                "/tickets/1/history/0/status",
+                json!("lost"),
+                2,
+                "Removed this entry.",
+            ),
+            (
+                "/tickets/0/title",
+                json!(""),
+                2,
+                "The new value is \"Ticket 1\".",
+            ),
+            (
+                "/tickets/0/state",
+                json!({"status": "x"}),
+                2,
+                "The new value is {\"status\":\"new\"}.",
+            ),
+            (
+                "/tickets/1/source/browser/title",
+                json!(4),
+                2,
+                "Removed \"title\".",
+            ),
+            ("/tickets/1/created_at", json!("x"), 1, "Removed \"Two\"."),
+            ("/tickets/1/id", json!(1), 1, "Removed \"Two\"."),
+            ("/handler", json!("boss"), 2, "Removed \"handler\"."),
+            ("/tickets", json!(4), 0, "Removed \"tickets\"."),
+        ];
+        for (path, value, left, change) in cases {
+            let mut file: Value = serde_json::from_slice(&list.to_json()).unwrap();
+            *file.pointer_mut(path).unwrap() = value;
+            let (repaired, changes) = repair_tickets(file.to_string().as_bytes());
+            assert_eq!(repaired.len(), left, "{path}: {changes:?}");
+            assert!(changes.last().unwrap().ends_with(change), "{changes:?}");
+        }
+        let (same, changes) = repair_tickets(&list.to_json());
+        assert_eq!((same, changes), (list, vec![]));
+        let (empty, changes) = repair_tickets(b"[");
+        assert!(empty.is_empty() && changes[0].contains("so there are no tickets"));
     }
 }

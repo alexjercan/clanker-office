@@ -9,11 +9,10 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use office_core::ids::{AgentId, FloorId};
+use office_core::ids::{FloorId, TicketId};
 use office_core::state::{Folders, StateFolder, sha256_hex};
-use office_mcp::browser::bridge::{
-    Bridge, BridgeOptions, Delivery, ReviewAgent, ReviewFloor, ReviewHost,
-};
+use office_core::ticket::{AttachmentData, BrowserPage, TicketForm};
+use office_mcp::browser::bridge::{Bridge, BridgeOptions, ReviewFloor, ReviewHost};
 use office_mcp::browser::install::BrowserFolders;
 use office_mcp::browser::{CHROMIUM_ORIGIN, FIREFOX_ID, HOST_NAME};
 use serde_json::{Value, json};
@@ -24,51 +23,48 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 const LIMIT: Duration = Duration::from_secs(10);
 const HOST: &str = env!("CARGO_BIN_EXE_clanker-office-design-host");
 const EXTENSION: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../extension");
-const WORKSPACE: u32 = 1;
+const FLOOR: u32 = 1;
 /// Windows browsers give this after the origin.
 const PARENT_WINDOW: &str = "--parent-window=0";
 const PROJECT: &str = "/work/shop";
 
+#[derive(Default)]
 struct FakeHost {
-    captures: PathBuf,
-    /// The name of the first agent.
-    name: Mutex<String>,
-    delivery: Mutex<Delivery>,
-    prompts: Mutex<Vec<(u32, String)>>,
+    /// The second project.
+    second: Mutex<String>,
+    error: Mutex<Option<String>>,
+    /// The place in the list gives the ID.
+    tickets: Mutex<Vec<(FloorId, TicketForm, BrowserPage)>>,
 }
 
 impl ReviewHost for FakeHost {
     fn floors(&self) -> Vec<ReviewFloor> {
-        let agent = |id, name: &str, running| ReviewAgent {
-            id: AgentId::new(id).unwrap(),
-            name: name.to_owned(),
-            running,
+        let second = PathBuf::from(&*self.second.lock().unwrap());
+        let floor = |id, path| ReviewFloor {
+            id: FloorId::new(id).unwrap(),
+            path,
         };
-        vec![ReviewFloor {
-            id: FloorId::FIRST,
-            path: PROJECT.into(),
-            agents: vec![
-                agent(1, &self.name.lock().unwrap(), true),
-                agent(2, "Bob", false),
-            ],
-        }]
+        vec![floor(FLOOR, PROJECT.into()), floor(2, second)]
     }
 
-    fn save_capture(&self, _: FloorId, name: &str, data: &[u8]) -> Result<PathBuf, String> {
-        let path = self.captures.join(name);
-        fs::write(&path, data).map_err(|error| error.to_string())?;
-        Ok(path)
-    }
-
-    fn deliver(&self, _: FloorId, agent: AgentId, prompt: &str, _: bool) -> Delivery {
-        let state = *self.delivery.lock().unwrap();
-        if state == Delivery::Sent {
-            self.prompts
-                .lock()
-                .unwrap()
-                .push((agent.get(), prompt.to_owned()));
+    fn create_ticket(
+        &self,
+        floor: FloorId,
+        form: TicketForm,
+        page: BrowserPage,
+    ) -> Result<TicketId, String> {
+        if let Some(error) = self.error.lock().unwrap().clone() {
+            return Err(error);
         }
-        state
+        let mut tickets = self.tickets.lock().unwrap();
+        let known = tickets
+            .iter()
+            .position(|(_, _, old)| old.nonce == page.nonce);
+        let index = known.unwrap_or_else(|| {
+            tickets.push((floor, form, page));
+            tickets.len() - 1
+        });
+        Ok(TicketId::new(index as u32 + 1).unwrap())
     }
 }
 
@@ -84,10 +80,8 @@ impl App {
         Self {
             folders: Folders::new(folder.path().join("state"), folder.path().join("config")),
             host: Arc::new(FakeHost {
-                captures: folder.path().to_owned(),
-                name: Mutex::new("Ada".to_owned()),
-                delivery: Mutex::new(Delivery::Waiting),
-                prompts: Mutex::default(),
+                second: Mutex::new("/work/blog".to_owned()),
+                ..FakeHost::default()
             }),
             folder,
         }
@@ -104,10 +98,6 @@ impl App {
             host: Arc::<FakeHost>::clone(&self.host),
             notify: Arc::new(|text| panic!("{text}")),
         })
-    }
-
-    fn set(&self, delivery: Delivery) {
-        *self.host.delivery.lock().unwrap() = delivery;
     }
 
     fn browser(&self, arguments: &[&str]) -> Browser {
@@ -160,11 +150,15 @@ impl Browser {
         tokio::time::timeout(LIMIT, read).await.expect("too slow")
     }
 
-    async fn status(&mut self) -> (String, String) {
+    /// The number of the ticket, or the error.
+    async fn result(&mut self) -> Result<u64, String> {
         let message = self.next().await.unwrap();
         assert_eq!(message["type"], "status");
-        let text = |key: &str| message[key].as_str().unwrap_or_default().to_owned();
-        (text("status"), text("error"))
+        match message["status"].as_str().unwrap() {
+            "created" => Ok(message["ticket"].as_u64().unwrap()),
+            "failed" => Err(message["error"].as_str().unwrap().to_owned()),
+            status => panic!("{status}"),
+        }
     }
 }
 
@@ -183,57 +177,59 @@ fn nonce(number: u32) -> String {
 
 fn comment(number: u32) -> Value {
     json!({
-        "type": "send", "nonce": nonce(number), "workspace": WORKSPACE, "path": PROJECT, "agent": 1,
+        "type": "send", "nonce": nonce(number), "floor": FLOOR, "path": PROJECT,
         "prompt": format!("Comment {number}"), "url": "https://example.com/", "title": "Shop",
-        "target": {"kind": "element", "selector": "button", "label": "Buy"},
+        "target": {"selector": "button", "text": "Buy", "html": "<button>Buy</button>", "html_length": 20},
     })
 }
 
-fn state(text: &str) -> (String, String) {
-    (text.to_owned(), String::new())
-}
-
 #[tokio::test]
-async fn a_comment_reaches_the_agent_one_time() {
+async fn a_comment_makes_one_ticket() {
     let app = App::new();
     let bridge = app.start();
     claimed(&bridge).await;
     let mut browser = app.browser(&[CHROMIUM_ORIGIN, PARENT_WINDOW]);
-    browser.send(&json!({"type": "agents"})).await;
+    browser.send(&json!({"type": "floors"})).await;
     assert_eq!(
         browser.next().await.unwrap(),
-        json!({"type": "agents", "workspaces": [{
-            "id": WORKSPACE, "path": PROJECT, "agents": [
-                {"id": 1, "name": "Ada", "running": true}, {"id": 2, "name": "Bob", "running": false},
-            ],
-        }]})
+        json!({"type": "floors", "floors": [
+            {"id": FLOOR, "path": PROJECT, "name": "shop"},
+            {"id": 2, "path": "/work/blog", "name": "blog"},
+        ]})
     );
 
     let mut message = comment(1);
+    // The user has no limit for the text.
+    message["prompt"] = json!("a".repeat(100_000));
     // This is only the signature of an image, and one byte.
     message["image"] = json!("data:image/png;base64,iVBORw0KGgoA");
     browser.send(&message).await;
-    assert_eq!(browser.status().await, state("waiting"));
-    app.set(Delivery::Question);
-    assert_eq!(browser.status().await, state("question"));
-    app.set(Delivery::Sending);
-    assert_eq!(browser.status().await, state("sending"));
-    app.set(Delivery::Sent);
-    assert_eq!(browser.status().await, state("sent"));
-    let capture = app.folder.path().join(format!("browser-{}.png", nonce(1)));
-    assert_eq!(fs::read(&capture).unwrap(), b"\x89PNG\r\n\x1a\n\0");
-    let prompts = app.host.prompts.lock().unwrap().clone();
-    assert_eq!(prompts.len(), 1);
-    assert!(prompts[0].1.contains(&capture.display().to_string()));
-    assert!(prompts[0].1.ends_with("Element text:\n> Buy\n"));
+    let created = json!({"type": "status", "nonce": nonce(1), "status": "created", "ticket": 1, "office": "shop"});
+    assert_eq!(browser.next().await.unwrap(), created);
+    {
+        let tickets = app.host.tickets.lock().unwrap();
+        let (floor, form, page) = &tickets[0];
+        assert_eq!(floor.get(), FLOOR);
+        let body = "\n\n![screenshot.png](attachment:screenshot.png)\n\n> Buy\n\n```html\n<button>Buy</button>\n```";
+        assert_eq!(form.body, "a".repeat(100_000) + body);
+        let image = AttachmentData::Bytes(b"\x89PNG\r\n\x1a\n\0".to_vec());
+        assert_eq!(form.attach[0].data, image);
+        assert_eq!(page.title.as_deref(), Some("Shop"));
+    }
 
     // The browser lost the answer and sends the comment again, on a new connection.
     drop(browser);
     let mut browser = app.browser(&["/some/manifest.json", FIREFOX_ID]);
     browser.send(&message).await;
-    assert_eq!(browser.status().await, state("sent"));
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    assert_eq!(app.host.prompts.lock().unwrap().len(), 1);
+    assert_eq!(browser.next().await.unwrap(), created);
+    let mut other = comment(2);
+    other["floor"] = json!(2);
+    other["path"] = json!("/work/blog");
+    browser.send(&other).await;
+    assert_eq!(browser.next().await.unwrap()["office"], "blog");
+    let tickets = app.host.tickets.lock().unwrap();
+    assert_eq!(tickets.len(), 2);
+    assert_eq!(tickets[1].0.get(), 2);
 }
 
 #[tokio::test]
@@ -242,67 +238,47 @@ async fn refused_comments_have_a_reason() {
     let bridge = app.start();
     claimed(&bridge).await;
     let mut browser = app.browser(&[CHROMIUM_ORIGIN, PARENT_WINDOW]);
+    let closed = "The office of this tab is not open. Open it, or choose another office.";
+    let invalid = "The app rejected the request.";
     let refused = [
-        (
-            "agent",
-            json!(9),
-            "The pinned agent is not in the connected app. Choose an agent for this tab again.",
-        ),
-        (
-            "workspace",
-            json!(2),
-            "The pinned agent is not in the connected app. Choose an agent for this tab again.",
-        ),
-        (
-            "path",
-            json!("/other"),
-            "The pinned agent is not in the connected app. Choose an agent for this tab again.",
-        ),
-        ("target", json!("button"), "The app rejected the request."),
-        ("prompt", json!(""), "The app rejected the request."),
+        ("floor", json!(9), closed),
+        ("floor", json!(2), closed),
+        ("path", json!("/other"), closed),
+        ("floor", json!("1"), invalid),
+        ("target", json!("button"), invalid),
+        ("prompt", json!(""), invalid),
+        ("image", json!(4), invalid),
         (
             "image",
             json!("data:image/png;base64,R0lG"),
-            "The app could not save the screenshot.",
+            "The screenshot is not a PNG image.",
         ),
     ];
     for (number, (field, value, error)) in (10..).zip(refused) {
         let mut message = comment(number);
         message[field] = value;
         browser.send(&message).await;
-        let expected = ("failed".to_owned(), error.to_owned());
-        assert_eq!(browser.status().await, expected, "{field}");
+        assert_eq!(browser.result().await, Err(error.to_owned()), "{field}");
     }
-    app.set(Delivery::Failed);
-    let mut message = comment(2);
-    message["agent"] = json!(2);
-    browser.send(&message).await;
-    assert_eq!(browser.status().await, state("waiting"));
-    assert_eq!(browser.status().await.1, "The pinned agent is not running.");
+    let error = "Could not save the tickets.";
+    *app.host.error.lock().unwrap() = Some(error.to_owned());
+    browser.send(&comment(2)).await;
+    assert_eq!(browser.result().await, Err(error.to_owned()));
+    *app.host.error.lock().unwrap() = None;
+    browser.send(&comment(2)).await;
+    assert_eq!(browser.result().await, Ok(1));
+
+    // The extension of an earlier version stays in the browser until the user reloads it.
+    browser.send(&json!({"type": "agents"})).await;
+    assert_eq!(
+        browser.next().await.unwrap(),
+        json!({"type": "error",
+            "error": "This extension does not fit the app. Reload the extension in the browser."})
+    );
     // Something that the extension never sends closes the connection.
     browser.send(&json!({"type": "send", "nonce": "x"})).await;
     assert_eq!(browser.next().await, None);
     assert!(browser.child.wait().await.unwrap().success());
-}
-
-#[tokio::test]
-async fn comments_keep_their_order() {
-    let app = App::new();
-    let bridge = app.start();
-    claimed(&bridge).await;
-    let mut browser = app.browser(&[CHROMIUM_ORIGIN, PARENT_WINDOW]);
-    for number in 1..=5 {
-        browser.send(&comment(number)).await;
-        assert_eq!(browser.status().await, state("waiting"));
-    }
-    app.set(Delivery::Sent);
-    for _ in 1..=5 {
-        assert_eq!(browser.status().await, state("sent"));
-    }
-    let prompts = app.host.prompts.lock().unwrap().clone();
-    for (number, (_, prompt)) in (1..).zip(&prompts) {
-        assert!(prompt.contains(&format!("\nComment {number}\n")));
-    }
 }
 
 #[tokio::test]
@@ -344,7 +320,7 @@ async fn a_client_without_the_token_gets_nothing() {
         .replace("browser.json", address.to_string().as_bytes())
         .unwrap();
     let mut browser = app.browser(&[CHROMIUM_ORIGIN, PARENT_WINDOW]);
-    browser.send(&json!({"type": "agents"})).await;
+    browser.send(&json!({"type": "floors"})).await;
     assert_eq!(browser.next().await, None);
 }
 
@@ -356,7 +332,6 @@ async fn the_host_does_not_change_a_byte() {
     let app = App::new();
     let bridge = app.start();
     claimed(&bridge).await;
-    app.set(Delivery::Sent);
     let mut browser = app.browser(&[CHROMIUM_ORIGIN, PARENT_WINDOW]);
 
     // From the browser: the length has all of these bytes, and the text has many line ends.
@@ -371,26 +346,23 @@ async fn the_host_does_not_change_a_byte() {
         });
     }
     browser.send_text(&text).await;
-    assert_eq!(browser.status().await, state("waiting"));
-    assert_eq!(browser.status().await, state("sent"));
+    assert_eq!(browser.result().await, Ok(1));
 
     // From the app: the length of the answer has one of the bytes.
     for byte in SPECIAL_BYTES {
-        let answer = |name: &str| {
-            json!({"type": "agents", "workspaces": [{
-                "id": WORKSPACE, "path": PROJECT, "agents": [
-                    {"id": 1, "name": name, "running": true},
-                    {"id": 2, "name": "Bob", "running": false},
-                ],
-            }]})
+        let answer = |parent: &str| {
+            json!({"type": "floors", "floors": [
+                {"id": FLOOR, "path": PROJECT, "name": "shop"},
+                {"id": 2, "path": format!("/work/{parent}/blog"), "name": "blog"},
+            ]})
         };
-        let name = (0..256)
+        let parent = (1..256)
             .map(|count| "x".repeat(count))
-            .find(|name| answer(name).to_string().len() % 256 == usize::from(byte))
+            .find(|parent| answer(parent).to_string().len() % 256 == usize::from(byte))
             .unwrap();
-        app.host.name.lock().unwrap().clone_from(&name);
-        browser.send(&json!({"type": "agents"})).await;
-        assert_eq!(browser.next().await.unwrap(), answer(&name), "{byte:#x}");
+        *app.host.second.lock().unwrap() = format!("/work/{parent}/blog");
+        browser.send(&json!({"type": "floors"})).await;
+        assert_eq!(browser.next().await.unwrap(), answer(&parent), "{byte:#x}");
     }
 }
 

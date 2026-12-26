@@ -11,10 +11,12 @@ pub fn create_folder(path: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)
 }
 
-/// The options below make a new file private.
-#[allow(clippy::unnecessary_wraps, reason = "Windows needs a step here")]
-pub fn create_file(_: &Path) -> io::Result<()> {
-    Ok(())
+/// Create an empty file. False if the name is in use.
+pub fn create_file(path: &Path) -> io::Result<bool> {
+    match options(OpenOptions::new().write(true).create_new(true)).open(path) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        file => file.map(|_| true),
+    }
 }
 
 /// A new file is private. A link is an error.

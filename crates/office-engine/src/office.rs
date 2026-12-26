@@ -7,20 +7,18 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use office_core::agent::ProcessState;
 use office_core::api::{
     CloseResult, FloorApi, FloorEntry, FolderContents, OfficeApi, OpenAnswer, OpenId, OpenState,
 };
-use office_core::ids::{AgentId, FloorId};
+use office_core::ids::{FloorId, TicketId};
 use office_core::recent::{RecentFile, RecentFloors};
 use office_core::resources::Resources;
 use office_core::settings::{FloorSettings, Loaded};
 use office_core::state::{Folders, StateFolder, resolve};
+use office_core::ticket::{BrowserPage, TicketForm, TicketSource};
 use office_harnesses::environment::Environment;
 use office_machines::TrustStore;
-use office_mcp::browser::bridge::{
-    Bridge, BridgeOptions, Delivery, ReviewAgent, ReviewFloor, ReviewHost,
-};
+use office_mcp::browser::bridge::{Bridge, BridgeOptions, ReviewFloor, ReviewHost};
 use office_mcp::browser::install::BrowserFolders;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -28,6 +26,7 @@ use tokio::task::JoinSet;
 
 use crate::floor::{Common, Shared, lock};
 use crate::store::{self, Found};
+use crate::text;
 
 /// Another floor opens only if one of these can go.
 pub const FLOOR_LIMIT: usize = 8;
@@ -36,7 +35,6 @@ pub const IDLE_SLEEP: Duration = Duration::from_secs(10 * 60);
 pub const IDLE_SLEEP_VARIABLE: &str = "OFFICE_IDLE_SLEEP_SECS";
 const READ_FAILED: &str = "Could not read the recent offices.";
 const SAVE_FAILED: &str = "Could not save the recent offices.";
-const CAPTURE_FOLDER: &str = "captures";
 
 pub struct OfficeOptions {
     pub folders: Folders,
@@ -539,8 +537,9 @@ impl OfficeApi for Office {
 struct Reviews(Weak<Inner>);
 
 impl Reviews {
-    fn floor(&self, floor: FloorId) -> Option<Arc<Shared>> {
-        self.0.upgrade()?.live(floor)
+    fn floor(&self, floor: FloorId) -> Result<Arc<Shared>, String> {
+        let floor = self.0.upgrade().and_then(|office| office.live(floor));
+        floor.ok_or_else(|| text::NOT_OPEN.to_owned())
     }
 }
 
@@ -554,33 +553,17 @@ impl ReviewHost for Reviews {
             .map(|floor| ReviewFloor {
                 id: floor.id,
                 path: floor.project.clone(),
-                agents: floor
-                    .lock()
-                    .agents()
-                    .map(|agent| ReviewAgent {
-                        id: agent.id,
-                        name: agent.name.clone(),
-                        running: agent.unavailable().is_none()
-                            && agent.process != ProcessState::Failed,
-                    })
-                    .collect(),
             })
             .collect()
     }
 
-    fn save_capture(&self, floor: FloorId, name: &str, data: &[u8]) -> Result<PathBuf, String> {
-        let floor = self.floor(floor).ok_or("The project is not open.")?;
-        let folder = floor.folder.path().join(CAPTURE_FOLDER);
-        let folder = StateFolder::create(folder).map_err(|error| error.to_string())?;
-        folder
-            .replace(name, data)
-            .map_err(|error| error.to_string())?;
-        Ok(folder.file(name))
-    }
-
-    fn deliver(&self, floor: FloorId, agent: AgentId, prompt: &str, started: bool) -> Delivery {
-        self.floor(floor).map_or(Delivery::Failed, |floor| {
-            floor.with(|state| state.deliver_review(agent, prompt, started))
-        })
+    fn create_ticket(
+        &self,
+        floor: FloorId,
+        form: TicketForm,
+        page: BrowserPage,
+    ) -> Result<TicketId, String> {
+        let source = TicketSource::Browser(page);
+        self.floor(floor)?.create_ticket(form, source)
     }
 }

@@ -5,7 +5,7 @@
 use std::process::Command;
 
 #[test]
-fn the_old_extension_and_ours_do_not_disturb_each_other() {
+fn the_scripts_of_the_extension_work() {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/extension.mjs");
     let done = Command::new("node")
         .args(["--test", script])

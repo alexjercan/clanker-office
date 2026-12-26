@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,14 +10,18 @@ use office_core::agent::AgentState;
 use office_core::content::Skill;
 use office_core::event::Activity;
 use office_core::harness::{Harness, Thinking};
-use office_core::host::{AgentEdit, AgentEntry, FloorHost, PresentKind};
-use office_core::ids::{AgentId, FloorId, JobId, MachineId, MessageId, QuestionId, TodoId};
+use office_core::host::{AgentEdit, AgentEntry, FloorHost, PresentKind, TicketResult};
+use office_core::ids::{
+    AgentId, FloorId, JobId, MachineId, MessageId, QuestionId, TicketId, TodoId,
+};
 use office_core::job::{JobOutput, JobState, JobView};
 use office_core::machine::MachineStatus;
 use office_core::question::QuestionItem;
 use office_core::state::Folders;
+use office_core::ticket::{NewAttachment, TicketForm, TicketList, TicketSource};
 use office_core::todo::{TodoChange, TodoTree};
 use office_harnesses::environment::Environment;
+use office_machines::builtin::{self, id};
 use office_machines::{MachineOptions, Machines, TrustStore};
 use office_mcp::Server;
 use serde_json::{Value, json};
@@ -29,6 +33,8 @@ use tokio::task::JoinHandle;
 
 const LIMIT: Duration = Duration::from_secs(10);
 const TOKEN: &str = "Bearer agent-one";
+/// The start of the only new part of the instructions.
+const TICKET_INSTRUCTIONS: &str = "The user writes tickets";
 
 /// A floor that remembers its calls.
 #[derive(Default)]
@@ -36,6 +42,7 @@ struct FakeFloor {
     waiting: Mutex<bool>,
     revoked: Mutex<bool>,
     todos: Mutex<TodoTree>,
+    tickets: Mutex<TicketList>,
     calls: Mutex<Vec<String>>,
     activities: Mutex<Vec<Activity>>,
     output: Mutex<String>,
@@ -140,6 +147,27 @@ impl FloorHost for FakeFloor {
         let mut todos = self.todos.lock().unwrap();
         let id = todos.apply(change).map_err(|error| error.to_string())?;
         Ok((Arc::new(todos.clone()), id))
+    }
+    fn tickets(&self) -> Arc<TicketList> {
+        Arc::new(self.tickets.lock().unwrap().clone())
+    }
+    fn ticket_folder(&self) -> PathBuf {
+        "/tickets".into()
+    }
+    fn finish_ticket(
+        &self,
+        agent: AgentId,
+        ticket: TicketId,
+        result: TicketResult,
+    ) -> Result<Arc<TicketList>, String> {
+        let todos = self.todos.lock().unwrap();
+        let mut tickets = self.tickets.lock().unwrap();
+        match result {
+            TicketResult::Plan(linked) => tickets.plan(ticket, agent, linked, &todos, 3),
+            TicketResult::Decline(reason) => tickets.decline(ticket, agent, reason, 3),
+        }
+        .map_err(|error| error.to_string())?;
+        Ok(Arc::new(tickets.clone()))
     }
     fn start_job(&self, _: AgentId, argv: Vec<String>, timeout: u32) -> Result<JobView, String> {
         self.record(format!("job {argv:?} {timeout}"));
@@ -299,7 +327,7 @@ impl Office {
         let id: MachineId = "tests".parse().unwrap();
         let hash = within(async {
             loop {
-                let view = self.machines.view().machines.into_iter().nth(4);
+                let view = self.machines.view().machines.into_iter().nth(id::ALL.len());
                 if let Some(approval) = view.and_then(|view| view.approval) {
                     return approval.hash;
                 }
@@ -309,7 +337,7 @@ impl Office {
         .await;
         self.machines.approve(&id, &hash).unwrap();
         within(async {
-            while self.machines.view().machines[4].status != MachineStatus::Ready {
+            while self.machines.view().machines[id::ALL.len()].status != MachineStatus::Ready {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
@@ -478,12 +506,35 @@ async fn the_c_office_has_the_same_texts() {
     let office = Office::new().await;
     let expected: Value = serde_json::from_str(include_str!("office_tools.json")).unwrap();
     let tools = office.rpc("tools/list", json!({})).await["result"]["tools"].clone();
+    let (tickets, tools): (Vec<Value>, Vec<Value>) = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .cloned()
+        .partition(|tool| tool["name"].as_str().unwrap().starts_with("ticket_"));
     let text = |value: &Value| serde_json::to_string_pretty(value).unwrap();
-    assert_eq!(text(&tools), text(&expected["tools"]));
+    assert_eq!(text(&json!(tools)), text(&expected["tools"]));
+    // The C version has no tickets.
+    let names: Vec<_> = tickets.iter().map(|tool| tool["name"].as_str()).collect();
+    let known = [
+        builtin::TICKET_LIST,
+        builtin::TICKET_GET,
+        builtin::TICKET_PLAN,
+        builtin::TICKET_DECLINE,
+    ];
+    assert_eq!(names, known.map(Some));
+    assert_eq!(tickets[0]["annotations"]["readOnlyHint"], true);
+    assert!(tickets[2]["annotations"]["readOnlyHint"].is_null());
     for (asked, version) in [("2025-03-26", "2025-03-26"), ("2030-01-01", "2025-11-25")] {
         let params = json!({"protocolVersion": asked, "capabilities": {}});
+        let mut result = office.rpc("initialize", params).await["result"].clone();
+        let instructions = result["instructions"].as_str().unwrap();
+        let start = instructions.find(TICKET_INSTRUCTIONS).unwrap();
+        let end = start + instructions[start..].find("\n\n").unwrap() + 2;
+        let old = format!("{}{}", &instructions[..start], &instructions[end..]);
+        result["instructions"] = json!(old);
         assert_eq!(
-            office.rpc("initialize", params).await["result"],
+            result,
             json!({
                 "protocolVersion": version,
                 "instructions": expected["instructions"],
@@ -532,6 +583,87 @@ async fn the_core_tools_work() {
     let activities = office.floor.activities.lock().unwrap().clone();
     assert_eq!(activities.len(), 2);
     assert!(matches!(activities[1], Activity::AskUser));
+}
+
+#[tokio::test]
+async fn an_agent_can_plan_or_decline_only_its_ticket() {
+    let office = Office::new().await;
+    let id = |number| TicketId::new(number).unwrap();
+    {
+        let mut tickets = office.floor.tickets.lock().unwrap();
+        for title in ["One", "Two", "Three"] {
+            let id = tickets.next_id(None).unwrap();
+            let form = TicketForm {
+                title: title.into(),
+                body: "Text".into(),
+                attach: vec![NewAttachment::from_file("/a.png".into(), &[])],
+                ..TicketForm::default()
+            };
+            let files = vec!["a.png".into()];
+            tickets
+                .create(id, form, files, TicketSource::User, 1)
+                .unwrap();
+        }
+        tickets.give(id(1), agent(1), 2).unwrap();
+        tickets.give(id(2), agent(2), 2).unwrap();
+    }
+    office.data("todo_create", json!({"title": "Work"})).await;
+    let not_yours = "Only the agent that has this ticket now can plan or decline it.";
+    let not_found = "Ticket not found in this project.";
+    for (tool, arguments, expected) in [
+        ("ticket_list", json!({"status": "open"}), "Invalid status"),
+        ("ticket_list", json!({"state": "new"}), "\"state\""),
+        ("ticket_get", json!({}), "Missing id."),
+        ("ticket_get", json!({"id": 0}), "id"),
+        ("ticket_get", json!({"id": 9}), not_found),
+        ("ticket_plan", json!({"id": 1}), "Missing todo_ids."),
+        ("ticket_plan", json!({"id": 1, "todo_ids": 1}), "todo_ids"),
+        ("ticket_plan", json!({"id": 1, "todo_ids": []}), "todo_ids"),
+        (
+            "ticket_plan",
+            json!({"id": 1, "todo_ids": [1, 1]}),
+            "to-do #1 is there more than one time",
+        ),
+        (
+            "ticket_plan",
+            json!({"id": 1, "todo_ids": [1, 7]}),
+            "Invalid todo_ids: to-do #7 not found in this project.",
+        ),
+        ("ticket_plan", json!({"id": 2, "todo_ids": [1]}), not_yours),
+        ("ticket_plan", json!({"id": 3, "todo_ids": [1]}), not_yours),
+        ("ticket_plan", json!({"id": 9, "todo_ids": [1]}), not_found),
+        ("ticket_decline", json!({"id": 1}), "Missing reason."),
+        ("ticket_decline", json!({"id": 1, "reason": ""}), "reason"),
+        (
+            "ticket_decline",
+            json!({"id": 2, "reason": "No."}),
+            not_yours,
+        ),
+    ] {
+        let error = office.error(tool, arguments.clone()).await;
+        assert!(error.contains(expected), "{tool} {arguments}: {error}");
+    }
+
+    let path = Path::new("/tickets").join("1").join("a.png");
+    let ticket = office.data("ticket_get", json!({"id": 1})).await;
+    assert_eq!(
+        ticket,
+        json!({"id": 1, "title": "One", "status": "planning", "source": "user", "handler_id": 1,
+            "created_at": 1, "body": "Text", "attachments": [{"name": "a.png", "path": path}]})
+    );
+    let planned = office
+        .data("ticket_plan", json!({"id": 1, "todo_ids": [1]}))
+        .await;
+    assert_eq!(planned["status"], "planned");
+    assert_eq!(planned["todo_ids"], json!([1]));
+    let new = office.data("ticket_list", json!({"status": "new"})).await;
+    assert_eq!(new["tickets"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        office
+            .error("ticket_decline", json!({"id": 1, "reason": "Late."}))
+            .await,
+        not_yours
+    );
 }
 
 #[tokio::test]
@@ -662,7 +794,7 @@ async fn external_machines_are_in_the_list_and_a_client_hears_of_changes() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names[17..19], ["ask_user", "tests__echo"]);
+    assert_eq!(names[21..23], ["ask_user", "tests__echo"]);
     assert_eq!(names.iter().collect::<HashSet<_>>().len(), names.len());
     let result = office.call("tests__echo", json!({"a": 1})).await;
     assert_eq!(result["structuredContent"], json!({"a": 1}));

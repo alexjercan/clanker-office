@@ -6,9 +6,10 @@ use std::collections::{HashMap, HashSet};
 
 use common::machine;
 use office_core::agent::Desk;
+use office_core::ids::MachineId;
 use office_core::machine::{Bay, Facing, Spot};
 use office_sim::map::{
-    Area, COLUMNS, HEIGHT, PropKind, ROWS, RoomMap, TILE, Tile, View, WALL_ROWS, WIDTH, Zone,
+    Area, COLUMNS, HEIGHT, Prop, PropKind, ROWS, RoomMap, TILE, Tile, View, WALL_ROWS, WIDTH, Zone,
     spot_tile,
 };
 
@@ -258,7 +259,23 @@ fn the_fixed_machines_say_the_same_spots() {
         .collect();
     let (own, declared) = (RoomMap::office(&[]), RoomMap::office(&machines));
     for zone in Zone::all() {
+        if zone == Zone::Bay(Bay::TICKETS) {
+            continue;
+        }
         assert_eq!(own.spots(zone), declared.spots(zone), "{zone:?}");
     }
-    assert_eq!(own.props(), declared.props());
+    // The tickets are the only machine that the map does not know.
+    let (tickets, others): (Vec<Prop>, _) = declared
+        .props()
+        .iter()
+        .cloned()
+        .partition(|prop| matches!(prop.kind, PropKind::Machine(..)));
+    assert_eq!(own.props(), others);
+    let id: MachineId = office_machines::builtin::id::TICKETS.parse().unwrap();
+    assert_eq!(tickets.len(), 1);
+    assert_eq!(tickets[0].kind, PropKind::Machine(id, Bay::TICKETS));
+    assert_eq!(
+        declared.spots(Zone::Bay(Bay::TICKETS)),
+        Bay::TICKETS.spots()
+    );
 }

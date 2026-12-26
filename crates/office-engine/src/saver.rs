@@ -1,30 +1,39 @@
 //! It writes the snapshots of one floor to the disk. Only one thread uses it at a time.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use office_core::floor::{FLOOR_FILE, transcript_file};
-use office_core::ids::AgentId;
+use office_core::ids::{AgentId, TicketId};
 use office_core::state::StateFolder;
+use office_core::ticket::{TICKETS_FILE, TicketList};
 
 use crate::state::Snapshot;
+use crate::ticket_files;
 
 pub(crate) struct Saver {
     pub folder: StateFolder,
     pub transcripts: StateFolder,
     /// The data of `floor.json` on the disk.
     floor: Vec<u8>,
+    /// The tickets in `tickets.json` on the disk.
+    tickets: Arc<TicketList>,
     /// The small files on the disk.
     texts: BTreeMap<String, String>,
     /// Records that are not on the disk because of an error.
     unwritten: BTreeMap<AgentId, Vec<u8>>,
     old_files: Vec<String>,
     old_transcripts: Vec<AgentId>,
+    /// Deleted tickets that can have files.
+    old_tickets: Vec<TicketId>,
+    /// Removed attachments of tickets that stay.
+    old_attachments: Vec<(TicketId, Vec<String>)>,
 }
 
 /// The errors of one save. They are for the user.
 #[derive(Debug, Default)]
 pub(crate) struct SaveResult {
-    /// `floor.json` still has the old state.
+    /// `floor.json` or `tickets.json` still has the old state.
     pub floor: Option<String>,
     pub others: Vec<String>,
 }
@@ -34,16 +43,20 @@ impl Saver {
         folder: StateFolder,
         transcripts: StateFolder,
         floor: Vec<u8>,
+        tickets: TicketList,
         texts: BTreeMap<String, String>,
     ) -> Self {
         Self {
             folder,
             transcripts,
             floor,
+            tickets: Arc::new(tickets),
             texts,
             unwritten: BTreeMap::new(),
             old_files: Vec::new(),
             old_transcripts: Vec::new(),
+            old_tickets: Vec::new(),
+            old_attachments: Vec::new(),
         }
     }
 
@@ -69,6 +82,15 @@ impl Saver {
                 return result;
             }
             self.floor = floor;
+        }
+        if snapshot.tickets != self.tickets {
+            let data = snapshot.tickets.to_json();
+            if let Err(error) = self.folder.replace(TICKETS_FILE, &data) {
+                result.floor = Some(error.to_string());
+                return result;
+            }
+            let old = std::mem::replace(&mut self.tickets, Arc::clone(&snapshot.tickets));
+            self.find_old_attachments(&old);
         }
 
         let mut errors = Vec::new();
@@ -112,7 +134,38 @@ impl Saver {
                 self.old_transcripts.push(agent);
             }
         }
+        // An error leaves the entry for the next save.
+        let folder = self.folder.path();
+        self.old_tickets.retain(|ticket| {
+            ticket_files::remove_all(folder, *ticket)
+                .map_err(|error| errors.push(error.to_string()))
+                .is_err()
+        });
+        self.old_attachments.retain(|(ticket, files)| {
+            ticket_files::remove(folder, *ticket, files)
+                .map_err(|error| errors.push(error.to_string()))
+                .is_err()
+        });
         result.others = errors;
         result
+    }
+
+    /// The files of a ticket go away after the ticket does not have them on the disk.
+    fn find_old_attachments(&mut self, old: &TicketList) {
+        for ticket in old.iter() {
+            let Some(new) = self.tickets.get(ticket.id) else {
+                self.old_tickets.push(ticket.id);
+                continue;
+            };
+            let gone = ticket
+                .attachments
+                .iter()
+                .map(|attachment| &attachment.file)
+                .filter(|file| !new.attachments.iter().any(|kept| kept.file == **file));
+            let gone: Vec<String> = gone.cloned().collect();
+            if !gone.is_empty() {
+                self.old_attachments.push((ticket.id, gone));
+            }
+        }
     }
 }

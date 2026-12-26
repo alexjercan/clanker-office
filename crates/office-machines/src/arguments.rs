@@ -101,6 +101,25 @@ impl Arguments {
             .transpose()
     }
 
+    /// A list of IDs. `rule` is the rule for the list. The owner of the IDs checks the rest.
+    pub fn ids<T>(
+        &mut self,
+        name: &str,
+        rule: &str,
+        id: fn(u32) -> Option<T>,
+    ) -> Result<Option<Vec<T>>> {
+        let Some(value) = self.take(name) else {
+            return Ok(None);
+        };
+        let items = value.as_array().ok_or_else(|| invalid(name, rule))?;
+        let read = |(i, item)| {
+            let wrong = || invalid(&format!("{name}, item {}", i + 1), rule);
+            read_id(item, id).ok_or_else(wrong)
+        };
+        let ids: Result<Vec<T>> = items.iter().enumerate().map(read).collect();
+        ids.map(Some)
+    }
+
     /// Text that is not blank. It can have more than one line.
     pub fn text(&mut self, name: &str) -> Result<Option<String>> {
         self.take(name)
@@ -364,6 +383,22 @@ mod tests {
         assert_eq!(
             read(json!({"a": null})).id_or_null("a", rule, AgentId::new),
             Ok(Some(None))
+        );
+    }
+
+    #[test]
+    fn a_list_of_ids_names_the_wrong_item() {
+        let list = |value: Value| {
+            read(json!({"ids": value})).ids("ids", "use an array with IDs", AgentId::new)
+        };
+        assert_eq!(list(json!([2])), Ok(Some(vec![AgentId::new(2).unwrap()])));
+        assert_eq!(
+            list(json!(2)).unwrap_err(),
+            "Invalid ids: use an array with IDs."
+        );
+        assert_eq!(
+            list(json!([1, "2"])).unwrap_err(),
+            "Invalid ids, item 2: use an array with IDs."
         );
     }
 

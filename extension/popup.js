@@ -1,7 +1,7 @@
-// Choose the agent that receives feedback from the current tab.
+// Choose the office that gets the comments of the current tab as tickets.
 const {MESSAGE} = ClankerOfficeDesignProtocol;
 const status = document.getElementById('status');
-const list = document.getElementById('workspaces');
+const list = document.getElementById('floors');
 
 async function call(message) {
     const response = await chrome.runtime.sendMessage(message);
@@ -31,17 +31,13 @@ function showError(error) {
     status.append(' ', retry);
 }
 
-function folderName(path) {
-    return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
-}
-
 // The controls of a pinned tab. They must also work when the Office is not running.
 function renderPin(tabId, pinned) {
     const pinBox = document.getElementById('pin');
     pinBox.hidden = !pinned;
     if (pinned) {
         const name = document.getElementById('pinned');
-        name.textContent = name.title = (pinned.paused ? 'Paused: ' : 'Sending to ') + pinned.agent.name;
+        name.textContent = name.title = (pinned.paused ? 'Paused: ' : 'Sending to ') + pinned.floor.name;
         const toggle = document.getElementById('toggle');
         toggle.textContent = pinned.paused ? 'Resume' : 'Pause';
         toggle.onclick = () => finish({type: pinned.paused ? MESSAGE.resume : MESSAGE.pause, tabId});
@@ -49,56 +45,42 @@ function renderPin(tabId, pinned) {
     }
 }
 
-function samePin(pinned, workspace, agent) {
-    return pinned?.workspace.id === workspace.id && pinned.workspace.path === workspace.path && pinned.agent.id === agent.id;
+function samePin(pinned, floor) {
+    return pinned?.floor.id === floor.id && pinned.floor.path === floor.path;
 }
 
-function render(tabId, workspaces, pinned) {
+function render(tabId, floors, pinned) {
     list.replaceChildren();
-    const agents = workspaces.reduce((count, workspace) => count + workspace.agents.length, 0);
-    const found = workspaces.some(workspace => workspace.agents.some(agent => samePin(pinned, workspace, agent)));
-    status.hidden = agents > 0 && (!pinned || found);
+    const found = floors.some(floor => samePin(pinned, floor));
+    status.hidden = floors.length > 0 && (!pinned || found);
     status.className = '';
-    status.textContent = agents ? `${pinned?.agent.name} is not in the Office. Choose an agent for this tab.`
-        : 'The Office has no agents. Hire one first.';
-    for (const workspace of workspaces) {
-        if (!workspace.agents.length) continue;
-        const section = document.createElement('section');
-        const heading = document.createElement('h2');
-        heading.textContent = folderName(workspace.path);
-        heading.title = workspace.path;
-        section.append(heading);
-        for (const agent of workspace.agents) {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = 'agent';
-            button.dataset.workspace = workspace.id;
-            button.dataset.agent = agent.id;
-            if (samePin(pinned, workspace, agent)) button.classList.add('pinned');
-            const name = document.createElement('span');
-            name.textContent = agent.name;
-            const state = document.createElement('small');
-            state.textContent = agent.running ? '' : 'stopped';
-            button.append(name, state);
-            button.addEventListener('click', () => finish({type: MESSAGE.pin, tabId, recipient: {
-                workspace: {id: workspace.id, path: workspace.path},
-                agent: {id: agent.id, name: agent.name},
-            }}));
-            section.append(button);
-        }
-        list.append(section);
+    status.textContent = floors.length ? `${pinned?.floor.name} is not open. Choose an office for this tab.`
+        : 'No office is open.';
+    for (const {id, path, name} of floors) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'floor';
+        button.title = path;
+        if (samePin(pinned, {id, path})) button.classList.add('pinned');
+        const title = document.createElement('span');
+        title.textContent = name;
+        const folder = document.createElement('small');
+        folder.textContent = path;
+        button.append(title, folder);
+        button.addEventListener('click', () => finish({type: MESSAGE.pin, tabId, floor: {id, path, name}}));
+        list.append(button);
     }
 }
 
 async function load() {
     status.hidden = false;
     status.className = '';
-    status.textContent = 'Loading agents...';
+    status.textContent = 'Loading offices...';
     try {
         const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
         const pinned = await call({type: MESSAGE.pinned, tabId: tab.id});
         renderPin(tab.id, pinned);
-        render(tab.id, await call({type: MESSAGE.agents}), pinned);
+        render(tab.id, await call({type: MESSAGE.floors}), pinned);
     } catch (error) {
         showError(error);
     }

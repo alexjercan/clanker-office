@@ -1,15 +1,16 @@
-//! The windows of external machines. They are new in version 2 and have no reference pictures.
+//! The windows of the machines in the bays. They are new in version 2 and have no reference pictures.
 
 use office_core::machine::{
     Bay, MachineCall, MachineStatus, MachineTool, MachineView, MachinesView, SecretVariable, Skin,
     Sprite,
 };
 
+use office_machines::{OfficeMachine, builtin};
 use serde_json::{Value, json};
 
 use crate::common::{agent_id, machine};
 use crate::dialogs::{approval, toaster_approval};
-use crate::scenes::{Scene, Stage, Stand, Step, lounge, scene};
+use crate::scenes::{Pose, Scene, Stage, Stand, Step, at, lounge, scene};
 
 const ADA: u32 = 1;
 const BOB: u32 = 2;
@@ -73,6 +74,20 @@ fn install(stage: &mut Stage, machine: MachineView) {
         }
         .into();
     });
+}
+
+/// The machine of the tickets as the app shows it.
+fn tickets_room(stage: &mut Stage) {
+    let machines = office_machines::builtin::machines();
+    let mut views = machines.iter().map(OfficeMachine::view);
+    let tickets = views.find(|view| view.id.as_str() == builtin::id::TICKETS);
+    install(stage, tickets.expect("it is always there"));
+}
+
+fn tickets_tools(stage: &mut Stage) {
+    tickets_room(stage);
+    open(stage);
+    stage.choose(TAB, "Tools");
 }
 
 fn open(stage: &mut Stage) {
@@ -174,4 +189,11 @@ pub const MACHINE_SCENES: &[Scene] = &[
     scene("v2-inspector-tools", 1.0, tools, TEAM),
     scene("v2-inspector-secrets", 1.0, secrets, TEAM),
     scene("v2-restart", 1.0, restart, TEAM),
+    scene(
+        "v2-tickets-room",
+        0.5,
+        tickets_room,
+        &[at(ADA, Pose::Bay(1, 0)), lounge(BOB)],
+    ),
+    scene("v2-tickets-tools", 1.0, tickets_tools, TEAM),
 ];

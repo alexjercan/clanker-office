@@ -5,7 +5,6 @@ mod common;
 use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use common::{Mcp, World, until};
 use office_core::agent::AgentState;
@@ -15,10 +14,7 @@ use office_core::api::{
 use office_core::harness::Harness;
 use office_core::transcript::RecordBody;
 use office_engine::FLOOR_LIMIT;
-use office_mcp::browser::install::BrowserFolders;
-use office_mcp::browser::{CHROMIUM_ORIGIN, native};
-use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use serde_json::json;
 
 #[test]
 fn two_floors_with_equal_agent_ids_do_not_mix() {
@@ -170,87 +166,6 @@ fn a_second_app_cannot_open_a_live_floor() {
     });
     assert!(matches!(state, OpenState::Failed(error) if error.contains("no-such-folder")));
     other.shutdown();
-}
-
-async fn send(browser: &mut DuplexStream, message: &Value) {
-    let text = message.to_string();
-    let length = u32::try_from(text.len()).unwrap();
-    browser.write_all(&length.to_le_bytes()).await.unwrap();
-    browser.write_all(text.as_bytes()).await.unwrap();
-}
-
-async fn next(browser: &mut DuplexStream) -> Value {
-    let read = async {
-        let length = browser.read_u32_le().await.unwrap();
-        let mut data = vec![0; length as usize];
-        browser.read_exact(&mut data).await.unwrap();
-        serde_json::from_slice(&data).unwrap()
-    };
-    tokio::time::timeout(common::LIMIT, read).await.unwrap()
-}
-
-#[test]
-fn a_browser_comment_wakes_the_pinned_agent_of_its_floor() {
-    let mut world = World::with_sleep(Duration::from_millis(300));
-    fs::create_dir_all(world.path("config/chromium")).unwrap();
-    world.browsers = Some(BrowserFolders::below(
-        &world.path(""),
-        world.path("clanker-office-design-host"),
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../extension").into(),
-    ));
-    world.restart();
-    let first = world.open();
-    let second = world.open_at(&world.add_project("other"));
-    let eve = first.hire("Eve", Harness::Claude, None);
-    let bob = second.hire("Bob", Harness::Codex, None);
-    second.wait_asleep(bob);
-    until("this app has browser review", || {
-        second.view().browser_issue.is_none().then_some(())
-    });
-
-    let (mut browser, host) = tokio::io::duplex(64 << 10);
-    let (input, output) = tokio::io::split(host);
-    let folders = world.folders();
-    let relay = world.runtime.spawn(async move {
-        native::run(
-            &[OsString::from(CHROMIUM_ORIGIN)],
-            Some(folders),
-            input,
-            output,
-        )
-        .await
-    });
-    world.runtime.block_on(async {
-        send(&mut browser, &json!({"type": "agents"})).await;
-        let list = next(&mut browser).await;
-        let workspaces = list["workspaces"].as_array().unwrap().clone();
-        let path = second.view().path.display().to_string();
-        let mine = workspaces
-            .iter()
-            .find(|floor| floor["path"] == path)
-            .unwrap();
-        let message = json!({
-            "type": "send", "nonce": "00000000-0000-0000-0000-000000000001",
-            "workspace": mine["id"], "path": path, "agent": 1, "prompt": "Make it red",
-            "url": "https://example.com/", "title": "Shop",
-            "target": {"kind": "element", "selector": "button", "label": "Buy"},
-            "image": "data:image/png;base64,iVBORw0KGgoA",
-        });
-        send(&mut browser, &message).await;
-        loop {
-            let status = next(&mut browser).await;
-            assert_ne!(status["status"], "failed", "{status}");
-            if status["status"] == "sent" {
-                break;
-            }
-        }
-    });
-    second.wait_reply(bob, "Make it red");
-    assert!(first.records(eve).is_empty());
-    let captures = second.state_folder().join("captures");
-    assert_eq!(fs::read_dir(captures).unwrap().count(), 1);
-    drop(browser);
-    world.runtime.block_on(relay).unwrap();
 }
 
 #[test]

@@ -5,7 +5,7 @@
 //!   "version": 1,
 //!   "machines": [
 //!     {
-//!       "id": "tests", "name": "Test runner", "bay": 1, "skin": "radar",
+//!       "id": "tests", "name": "Test runner", "bay": 2, "skin": "radar",
 //!       "command": "python3", "args": ["tools/tests.py"], "env": {"MODE": "fast"},
 //!       "secrets": ["SERVICE_TOKEN"]
 //!     }
@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use office_core::ids::MachineId;
 use office_core::json;
-use office_core::machine::{BAY_COUNT, Bay, Skin, Sprite};
+use office_core::machine::{Bay, Skin, Sprite};
 use office_core::state::resolve;
 use office_core::text::has_line_control_characters;
 use serde::de::{Error, MapAccess, Visitor};
@@ -215,15 +215,21 @@ pub fn parse(data: &[u8], project: &Path) -> Result<Vec<MachineConfig>, String> 
         .enumerate()
         .filter(|(_, form)| form.enabled)
         .collect();
-    if forms.len() > BAY_COUNT {
+    let mut free: Vec<Bay> = Bay::external().collect();
+    if forms.len() > free.len() {
         return Err(format!(
-            "machines: {} machines are enabled. An office has {BAY_COUNT} bays.",
-            forms.len()
+            "machines: {} machines are enabled. An office has {} bays for them.",
+            forms.len(),
+            free.len()
         ));
     }
-    let mut free: Vec<Bay> = Bay::all().collect();
     for (i, form) in &forms {
         if let Some(bay) = form.bay {
+            if bay == Bay::TICKETS {
+                return Err(format!(
+                    "machines[{i}].bay: Bay {bay} has the fixed ticket machine. Use another bay."
+                ));
+            }
             let place = free.iter().position(|known| *known == bay).ok_or_else(|| {
                 format!("machines[{i}].bay: Another machine uses bay {bay} already.")
             })?;
@@ -372,7 +378,7 @@ mod tests {
     #[test]
     fn machines_fill_the_free_bays() {
         let list = machines(
-            r#"{"id": "a", "command": "x"}, {"id": "b", "name": "Bee", "bay": 1, "skin": "radar", "command": "y",
+            r#"{"id": "a", "command": "x"}, {"id": "b", "name": "Bee", "bay": 2, "skin": "radar", "command": "y",
                 "args": ["1"], "env": {"Z": "1", "A": "2"}, "secrets": ["S"]},
                {"id": "c", "command": "x", "enabled": false}, {"id": "d", "command": "x"}"#,
         )
@@ -387,7 +393,7 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(bays, [("a", "a", 2), ("b", "Bee", 1), ("d", "d", 3)]);
+        assert_eq!(bays, [("a", "a", 3), ("b", "Bee", 2), ("d", "d", 4)]);
         assert_eq!(list[1].sprite, Sprite::Skin(Skin::Radar));
         assert_eq!(list[1].env[0].0, "Z");
     }
@@ -411,6 +417,14 @@ mod tests {
             (
                 r#"{"id": "a", "command": "x", "bay": 7}"#,
                 "machines[0].bay: Bay 7 does not exist. Use 1 to 6.",
+            ),
+            (
+                r#"{"id": "a", "command": "x", "bay": 1}"#,
+                "machines[0].bay: Bay 1 has the fixed ticket machine. Use another bay.",
+            ),
+            (
+                r#"{"id": "tickets", "command": "x"}"#,
+                "machines[0].id: \"tickets\" is the ID of a fixed machine.",
             ),
             (
                 r#"{"id": "a", "command": "x", "skin": "blue"}"#,
@@ -464,12 +478,12 @@ mod tests {
             let found = error(list);
             assert!(found.starts_with(text), "{found}\n{text}");
         }
-        let many: Vec<String> = (0..7)
+        let many: Vec<String> = (0..6)
             .map(|i| format!(r#"{{"id": "m{i}", "command": "x"}}"#))
             .collect();
         assert_eq!(
             error(&many.join(",")),
-            "machines: 7 machines are enabled. An office has 6 bays."
+            "machines: 6 machines are enabled. An office has 5 bays for them."
         );
         assert!(
             parse(br#"{"version": 2, "machines": []}"#, Path::new("/"))

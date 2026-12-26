@@ -10,7 +10,7 @@ use office_core::todo::{TodoChange, TodoFields, TodoStatus};
 use office_core::transcript::{MESSAGE_DELIVERY, RecordBody, ToolCall, ToolReport, ToolState};
 use serde_json::Value;
 
-use crate::agent::{Agent, CheckKind};
+use crate::agent::{Agent, CheckKind, Work};
 use crate::state::{Effect, ProbeKey, State};
 use crate::text::{self, status};
 
@@ -30,13 +30,22 @@ impl State {
             substitute: None,
         });
         agent.check = None;
+        let text = agent
+            .away
+            .as_ref()
+            .map(|away| away.text(&agent.name, time::local_text));
         self.release_claim(id);
+        self.fail_ticket(id, &text.unwrap_or_default());
     }
 
-    /// The agent claimed a to-do, but it cannot start it.
+    /// The agent claimed work, but it cannot start it.
     pub fn release_claim(&mut self, id: AgentId) {
         let claim = self.agent_mut(id).and_then(|agent| agent.claim.take());
-        let Some((todo, _)) = claim else { return };
+        let todo = match claim.map(|claim| claim.work) {
+            Some(Work::Todo(todo)) => todo,
+            Some(Work::Ticket(ticket)) => return self.return_ticket(id, ticket),
+            None => return,
+        };
         let is_open = self.todos.get(todo).is_some_and(|task| {
             task.record.status == TodoStatus::InProgress && task.record.assigned_to == Some(id)
         });

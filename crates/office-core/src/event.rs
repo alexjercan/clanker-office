@@ -2,7 +2,8 @@
 
 use std::collections::VecDeque;
 
-use crate::ids::{AgentId, MachineId};
+use crate::ids::{AgentId, MachineId, TicketId};
+use crate::ticket::TicketOrigin;
 
 pub const EVENT_LIMIT: usize = 256;
 /// The longest speech bubble, in UTF-8 bytes.
@@ -27,7 +28,7 @@ pub enum Activity {
         tool: String,
     },
     AskUser,
-    /// A tool of an external machine.
+    /// A tool of the ticket machine or of an external machine.
     Machine {
         machine: MachineId,
         tool: String,
@@ -61,10 +62,19 @@ pub struct AgentEvent {
     pub activity: Activity,
 }
 
+/// A new ticket on the floor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TicketEvent {
+    pub ticket: TicketId,
+    pub origin: TicketOrigin,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventBatch {
     /// Oldest first.
     pub events: Vec<AgentEvent>,
+    /// Oldest first.
+    pub tickets: Vec<TicketEvent>,
     /// Events that were removed because nobody read them in time.
     pub lost: u64,
 }
@@ -73,6 +83,7 @@ pub struct EventBatch {
 #[derive(Clone, Debug, Default)]
 pub struct EventQueue {
     events: VecDeque<AgentEvent>,
+    tickets: VecDeque<TicketEvent>,
     lost: u64,
 }
 
@@ -85,9 +96,18 @@ impl EventQueue {
         self.events.push_back(AgentEvent { agent, activity });
     }
 
+    pub fn push_ticket(&mut self, ticket: TicketId, origin: TicketOrigin) {
+        if self.tickets.len() == EVENT_LIMIT {
+            self.tickets.pop_front();
+            self.lost += 1;
+        }
+        self.tickets.push_back(TicketEvent { ticket, origin });
+    }
+
     pub fn drain(&mut self) -> EventBatch {
         EventBatch {
             events: self.events.drain(..).collect(),
+            tickets: self.tickets.drain(..).collect(),
             lost: std::mem::take(&mut self.lost),
         }
     }
@@ -158,6 +178,12 @@ mod tests {
             Activity::WorkTool { name: "3".into() }
         );
         assert_eq!(queue.drain(), EventBatch::default());
+        for number in 1..=EVENT_LIMIT as u32 + 1 {
+            queue.push_ticket(TicketId::new(number).unwrap(), TicketOrigin::Browser);
+        }
+        let batch = queue.drain();
+        assert_eq!((batch.tickets.len(), batch.lost), (EVENT_LIMIT, 1));
+        assert_eq!(batch.tickets[0].ticket.get(), 2);
     }
 
     #[test]

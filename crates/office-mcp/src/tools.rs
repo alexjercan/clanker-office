@@ -45,6 +45,8 @@ pub const INSTRUCTIONS: &str = "Clanker provides shared project to-dos, parallel
 Call list_skills to read playbooks attached to your agent.\n\n\
 For multi-step work, call todo_list first and reuse a matching task or create one. \
 Record blockers and mark work completed only after verification. Skip the tree for trivial requests.\n\n\
+The user writes tickets for this project. Clanker gives each new ticket to one agent, and that agent turns it into to-dos. \
+Use ticket_list and ticket_get to read them. Use ticket_plan or ticket_decline only for a ticket that Clanker gave to you.\n\n\
 Parallelize independent work when it will save time. Use list_agents to find available agents. \
 Give each agent a separate subtask with a clear scope and send its to-do ID with send_message. Avoid overlapping edits. \
 Keep working or end the turn without polling for replies; integrate and verify the results when they arrive.\n\n\

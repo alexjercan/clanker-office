@@ -6,7 +6,7 @@ mod common;
 use common::{agent, id, machine};
 use office_core::agent::{AgentSummary, Away, AwayReason, ProcessState, TurnState};
 use office_core::event::{Activity, AgentEvent};
-use office_core::machine::Facing;
+use office_core::machine::{Bay, Facing};
 use office_sim::map::{Area, DESKS, RoomMap, TILE, Tile, WALL_ROWS, Zone, desk_index, spot_tile};
 use office_sim::sim::{
     Badge, ERRAND_LIMIT, Gathering, Leaver, LeaverStage, Place, Sim, Visit, Worker,
@@ -900,6 +900,23 @@ fn an_away_agent_has_an_empty_desk() {
     room.frame();
     room.fire(11);
     assert!(room.sim.leavers().is_empty());
+}
+
+#[test]
+fn a_ticket_tool_leads_to_the_first_bay() {
+    let mut room = Room::full();
+    let machines: Vec<_> = office_machines::builtin::machines()
+        .iter()
+        .map(office_machines::OfficeMachine::view)
+        .collect();
+    room.sim.set_map(RoomMap::office(&machines));
+    let tickets = Activity::Machine {
+        machine: office_machines::builtin::id::TICKETS.parse().unwrap(),
+        tool: office_machines::builtin::TICKET_LIST.into(),
+    };
+    room.event(21, tickets);
+    room.expect(21, Place::Machine(Bay::TICKETS), 20.0);
+    assert_eq!(room.worker(21).tile.y, 13);
 }
 
 #[test]

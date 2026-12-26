@@ -18,7 +18,7 @@ const TODO_TOOLS: [&str; 6] = [
     builtin::TODO_UPDATE,
     builtin::TODO_DELETE,
 ];
-const OTHER_TOOLS: [&str; 12] = [
+const OTHER_TOOLS: [&str; 16] = [
     tools::LIST_AGENTS,
     tools::LIST_SKILLS,
     tools::SEND_MESSAGE,
@@ -31,6 +31,10 @@ const OTHER_TOOLS: [&str; 12] = [
     builtin::BACKGROUND_OUTPUT,
     builtin::BACKGROUND_STOP,
     builtin::BACKGROUND_DELETE,
+    builtin::TICKET_LIST,
+    builtin::TICKET_GET,
+    builtin::TICKET_PLAN,
+    builtin::TICKET_DECLINE,
 ];
 
 /// The name without the prefix of the MCP server.

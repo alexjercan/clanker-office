@@ -11,12 +11,13 @@ use crate::content::{Prompt, Skill, SkillId};
 use crate::event::EventBatch;
 use crate::floor::PresentedFile;
 use crate::harness::{AgentConfig, Harness};
-use crate::ids::{AgentId, FloorId, JobId, MachineId, QuestionId, TodoId};
+use crate::ids::{AgentId, FloorId, JobId, MachineId, QuestionId, TicketId, TodoId};
 use crate::job::{JobOutput, JobView};
 use crate::machine::{MachinesView, SecretValue};
 use crate::models::{Model, ModelCatalog};
 use crate::question::{Answer, Question};
 use crate::settings::{FloorSettings, VoiceSettings};
+use crate::ticket::{TicketForm, TicketHandler, TicketsView};
 use crate::todo::{TodoChange, TodoTree};
 use crate::transcript::TranscriptView;
 
@@ -36,7 +37,7 @@ pub struct AgentView {
     pub has_unsent: bool,
 }
 
-/// All agents and to-dos of a floor at one time.
+/// All agents, to-dos and tickets of a floor at one time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FloorView {
     pub floor: FloorId,
@@ -47,6 +48,7 @@ pub struct FloorView {
     /// In the order of the IDs.
     pub agents: Vec<AgentView>,
     pub todos: Arc<TodoTree>,
+    pub tickets: Arc<TicketsView>,
     pub presets: Vec<Prompt>,
     /// Why this app has no browser review.
     pub browser_issue: Option<String>,
@@ -134,6 +136,7 @@ pub enum Command {
         agent: AgentId,
     },
     Todo(TodoChange),
+    Ticket(TicketChange),
     StopJob {
         agent: AgentId,
         job: JobId,
@@ -156,6 +159,20 @@ pub enum Command {
     RestartAgents,
     /// Hide the offer until the tools change again.
     DismissRestart,
+}
+
+/// What the user does with the tickets. `FloorApi::save_ticket` makes and edits them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TicketChange {
+    /// The to-dos of the ticket stay. Its attachments go away.
+    Delete {
+        ticket: TicketId,
+    },
+    /// Make a ticket that is `Declined` or `NeedsYou` new again.
+    Retry {
+        ticket: TicketId,
+    },
+    SetHandler(TicketHandler),
 }
 
 /// What the user does with an external machine.
@@ -202,6 +219,14 @@ pub trait FloorApi: Send + Sync {
 
     /// The error is a text for the user.
     fn execute(&self, command: Command) -> Result<Outcome, String>;
+
+    /// Make a ticket, or change a new one. The engine copies the files and saves the ticket on another thread.
+    /// The result comes when the ticket is on the disk. After an error nothing changed, and the text is for the user.
+    fn save_ticket(
+        &self,
+        ticket: Option<TicketId>,
+        form: TicketForm,
+    ) -> Receiver<Result<TicketId, String>>;
 
     /// The events since the last call.
     fn drain_events(&self) -> EventBatch;

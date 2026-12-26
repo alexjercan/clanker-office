@@ -1,4 +1,4 @@
-// The background script owns the recipient pin and every connection to the Office.
+// The background script owns the office of each tab and every connection to the Office.
 // Content scripts supply only the user's draft and the target they selected.
 // Chromium runs this as a service worker. Firefox loads protocol.js from the manifest instead.
 if (typeof importScripts === 'function') importScripts('protocol.js');
@@ -14,7 +14,7 @@ const CAPTURE_TYPE = 'image/png';
 const CAPTURE_SHORT_EDGE_LIMIT = 2000;
 const CAPTURE_LONG_EDGE_LIMIT = 8000;
 const CAPTURE_PIXEL_LIMIT = 8_000_000;
-// Matches IMAGE_MAX in crates/office-mcp/src/browser/prompt.rs. The Office rejects a larger data URL.
+// Matches IMAGE_MAX in crates/office-mcp/src/browser/comment.rs. The Office rejects a larger data URL.
 const CAPTURE_URL_LIMIT = 8 * 1024 * 1024;
 // Chromium allows a fixed number of visible tab captures per second. The margin absorbs timer jitter.
 const CAPTURE_WINDOW_MS = 1050;
@@ -26,8 +26,8 @@ async function readPin(tabId) {
     return (await chrome.storage.session.get(key))[key] ?? null;
 }
 
-// Start one native host for one exchange. finish returns a result to end it, or undefined to keep reading.
-function exchange(message, finish, update = () => {}) {
+// Start one native host for one exchange. finish returns the result, or undefined for a frame of another kind.
+function exchange(message, finish) {
     return new Promise((resolve, reject) => {
         let settled = false;
         let port;
@@ -47,7 +47,6 @@ function exchange(message, finish, update = () => {}) {
             if (frame?.type === NATIVE.error) return settle(reject, new Error(String(frame.error)));
             const result = finish(frame);
             if (result !== undefined) settle(resolve, result);
-            else update(frame);
         });
         port.onDisconnect.addListener(closed => {
             if (settled) return;
@@ -62,9 +61,8 @@ function exchange(message, finish, update = () => {}) {
     });
 }
 
-function listAgents() {
-    return exchange({type: NATIVE.agents}, frame => frame?.type === NATIVE.agents
-        ? frame.workspaces : undefined);
+function listFloors() {
+    return exchange({type: NATIVE.floors}, frame => frame?.type === NATIVE.floors ? frame.floors : undefined);
 }
 
 async function setBadge(tabId, {text, color}) {
@@ -72,33 +70,33 @@ async function setBadge(tabId, {text, color}) {
     await chrome.action.setBadgeText({tabId, text});
 }
 
-async function pin(tabId, recipient) {
-    await chrome.storage.session.set({[pinKey(tabId)]: {...recipient, paused: false}});
+async function pin(tabId, floor) {
+    await chrome.storage.session.set({[pinKey(tabId)]: {floor, paused: false}});
     // The page can be new since the last pin or pause. The content script ignores a second load.
     await chrome.scripting.executeScript({target: {tabId}, files: CONTENT_SCRIPTS});
-    await chrome.tabs.sendMessage(tabId, {type: MESSAGE.activate, agent: recipient.agent.name});
+    await chrome.tabs.sendMessage(tabId, {type: MESSAGE.activate, office: floor.name});
     await setBadge(tabId, BADGE.on);
 }
 
 async function pause(tabId) {
-    const recipient = await readPin(tabId);
-    if (!recipient) throw new Error(ERROR.unpinned);
-    await chrome.storage.session.set({[pinKey(tabId)]: {...recipient, paused: true}});
+    const pinned = await readPin(tabId);
+    if (!pinned) throw new Error(ERROR.unpinned);
+    await chrome.storage.session.set({[pinKey(tabId)]: {...pinned, paused: true}});
     await chrome.tabs.sendMessage(tabId, {type: MESSAGE.pause});
     await setBadge(tabId, BADGE.paused);
 }
 
 async function resume(tabId) {
-    const recipient = await readPin(tabId);
-    if (!recipient) throw new Error(ERROR.unpinned);
-    await pin(tabId, recipient);
+    const pinned = await readPin(tabId);
+    if (!pinned) throw new Error(ERROR.unpinned);
+    await pin(tabId, pinned.floor);
 }
 
 // The pin for the popup. A tab without a badge has opened another page, so Resume must start the review there.
 async function pinned(tabId) {
-    const recipient = await readPin(tabId);
-    if (!recipient) return null;
-    return {...recipient, paused: recipient.paused || await chrome.action.getBadgeText({tabId}) !== BADGE.on.text};
+    const pin = await readPin(tabId);
+    if (!pin) return null;
+    return {...pin, paused: pin.paused || await chrome.action.getBadgeText({tabId}) !== BADGE.on.text};
 }
 
 async function unpin(tabId) {
@@ -200,9 +198,9 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         }
         if (!page) throw new Error('Unsupported request.');
         switch (message?.type) {
-        case MESSAGE.agents: return listAgents();
+        case MESSAGE.floors: return listFloors();
         case MESSAGE.pinned: return pinned(message.tabId);
-        case MESSAGE.pin: return pin(message.tabId, message.recipient);
+        case MESSAGE.pin: return pin(message.tabId, message.floor);
         case MESSAGE.unpin: return unpin(message.tabId);
         case MESSAGE.pause: return pause(message.tabId);
         case MESSAGE.resume: return resume(message.tabId);
@@ -218,22 +216,20 @@ chrome.runtime.onConnect.addListener(port => {
     const tabId = port.sender.tab.id;
     const url = port.sender.url;
     port.onMessage.addListener(async draft => {
-        // settled means that the Office decided the outcome. Otherwise it may not have received the message.
-        const report = (status, error, settled = true) => {
+        const report = result => {
             try {
-                port.postMessage({status, error, settled});
+                port.postMessage(result);
             } catch {
-                // The tab closed or navigated. The Office still delivers an accepted message.
+                // The tab closed or navigated. The Office keeps the ticket.
             }
         };
-        const recipient = await readPin(tabId);
-        if (!recipient) return report(STATUS.failed, ERROR.unpinned);
+        const pinned = await readPin(tabId);
+        if (!pinned) return report({status: STATUS.failed, error: ERROR.unpinned});
         const message = {
             type: NATIVE.send,
             nonce: String(draft.nonce),
-            workspace: recipient.workspace.id,
-            path: recipient.workspace.path,
-            agent: recipient.agent.id,
+            floor: pinned.floor.id,
+            path: pinned.floor.path,
             prompt: String(draft.prompt),
             url,
             title: String(draft.title ?? ''),
@@ -241,16 +237,12 @@ chrome.runtime.onConnect.addListener(port => {
         };
         if (!message.title) delete message.title;
         if (draft.image) message.image = String(draft.image);
-        const done = frame => frame?.type === NATIVE.status && frame.nonce === message.nonce &&
-            (frame.status === STATUS.sent || frame.status === STATUS.failed) ? frame : undefined;
-        const progress = frame => {
-            if (frame?.type === NATIVE.status && frame.nonce === message.nonce) report(frame.status);
-        };
+        const done = frame => frame?.type === NATIVE.status && frame.nonce === message.nonce ? frame : undefined;
         try {
-            const frame = await exchange(message, done, progress);
-            report(frame.status, frame.error);
+            const {status, error, ticket, office} = await exchange(message, done);
+            report({status, error, ticket, office});
         } catch (error) {
-            report(STATUS.failed, error.message, false);
+            report({status: STATUS.failed, error: error.message});
         }
     });
 });

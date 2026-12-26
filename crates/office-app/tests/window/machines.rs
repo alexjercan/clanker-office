@@ -77,6 +77,14 @@ fn a_machine_starts_after_approve_and_gives_its_tools() {
     });
     sleep(MOMENT);
     screen.save("inspector-call");
+
+    // The tickets are always there, in the bay before it.
+    screen.key("Escape");
+    screen.wait_room();
+    screen.click(TICKETS);
+    screen.wait_window();
+    sleep(MOMENT);
+    screen.save("inspector-tickets");
 }
 
 /// A project with one machine. Its first line tells that it runs.

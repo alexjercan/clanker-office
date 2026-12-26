@@ -44,14 +44,22 @@ pub struct Footprint {
     pub height: u8,
 }
 
-/// One of the six places for external machines. The numbers start at 1.
+/// One of the six places along the bottom of the room. The numbers start at 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
 pub struct Bay(u8);
 
 impl Bay {
+    /// The bay of the ticket machine. No external machine can use it.
+    pub const TICKETS: Self = Self(1);
+
     pub fn all() -> impl Iterator<Item = Self> {
         (1..).take(BAY_COUNT).map(Self)
+    }
+
+    /// The bays for the external machines.
+    pub fn external() -> impl Iterator<Item = Self> {
+        Self::all().filter(|bay| *bay != Self::TICKETS)
     }
 
     pub const fn get(self) -> u8 {
@@ -240,7 +248,7 @@ pub struct MachineView {
 /// All machines of a floor.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MachinesView {
-    /// The four fixed machines first, then the bays from left to right.
+    /// The fixed machines first, then the external machines from left to right.
     pub machines: Vec<MachineView>,
     /// Why the machine file of the project is not usable.
     pub problem: Option<String>,

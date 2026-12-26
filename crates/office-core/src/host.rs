@@ -9,9 +9,10 @@ use crate::agent::{AgentState, AgentSummary};
 use crate::content::Skill;
 use crate::event::Activity;
 use crate::harness::{Harness, Thinking};
-use crate::ids::{AgentId, FloorId, JobId, MessageId, QuestionId, TodoId};
+use crate::ids::{AgentId, FloorId, JobId, MessageId, QuestionId, TicketId, TodoId};
 use crate::job::{JobOutput, JobView};
 use crate::question::QuestionItem;
+use crate::ticket::TicketList;
 use crate::todo::{TodoChange, TodoTree};
 
 /// An entry of `list_agents`.
@@ -73,6 +74,15 @@ pub enum PresentKind {
     Preview,
 }
 
+/// What an agent did with its ticket.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TicketResult {
+    /// The to-dos that do the work.
+    Plan(Vec<TodoId>),
+    /// The reason for the user.
+    Decline(String),
+}
+
 /// The project of one floor, as the tools of its agents see it.
 ///
 /// All calls come from threads of the async runtime. An implementation must not hold a lock during I/O.
@@ -116,6 +126,19 @@ pub trait FloorHost: Send + Sync {
         agent: AgentId,
         change: TodoChange,
     ) -> Result<(Arc<TodoTree>, Option<TodoId>), String>;
+
+    /// A copy of the tickets at this time.
+    fn tickets(&self) -> Arc<TicketList>;
+    /// The folder with the attachments of all tickets.
+    fn ticket_folder(&self) -> PathBuf;
+    /// Give the result for a ticket of this agent, and wait until it is on the disk.
+    /// The result has the tickets after the change.
+    fn finish_ticket(
+        &self,
+        agent: AgentId,
+        ticket: TicketId,
+        result: TicketResult,
+    ) -> Result<Arc<TicketList>, String>;
 
     fn start_job(
         &self,

@@ -104,6 +104,7 @@ def halves(text):
 
 
 record("argv", ARGS)
+record("pid", os.getpid())
 record("env", {key: value for key, value in os.environ.items()
                if key.startswith(("CLAUDE_CODE_", "CLANKER_", "RUST_LOG"))})
 if MODE == "exit-at-start":

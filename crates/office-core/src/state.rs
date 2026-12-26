@@ -205,7 +205,7 @@ impl StateFolder {
     fn create_or_open(&self, name: &str, options: &mut OpenOptions) -> Result<File> {
         let path = self.file(name);
         private::create_file(&path).map_err(StateError::io(&path))?;
-        self.open_file(name, options.create(true))
+        self.open_file(name, options)
     }
 
     /// `None` if there is no such file.
@@ -257,6 +257,16 @@ impl StateFolder {
             .map_err(StateError::io(&path))
     }
 
+    /// Create an empty private file. `None`: the name is in use.
+    pub fn create_new(&self, name: &str) -> Result<Option<File>> {
+        let path = self.file(name);
+        if !private::create_file(&path).map_err(StateError::io(&path))? {
+            return Ok(None);
+        }
+        self.open_file(name, OpenOptions::new().write(true))
+            .map(Some)
+    }
+
     /// Create an empty private file for output that comes in parts. An older file goes away.
     pub fn create_file(&self, name: &str) -> Result<File> {
         self.remove(name)?;
@@ -267,6 +277,17 @@ impl StateFolder {
     pub fn remove(&self, name: &str) -> Result<()> {
         let path = self.file(name);
         match fs::remove_file(&path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                Err(StateError::io(&path)(error))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Remove a folder in this folder, with all files in it.
+    pub fn remove_folder(&self, name: &str) -> Result<()> {
+        let path = self.file(name);
+        match fs::remove_dir_all(&path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 Err(StateError::io(&path)(error))
             }
@@ -375,6 +396,19 @@ mod tests {
         folder.remove("x").unwrap();
         folder.remove("x").unwrap();
         assert_eq!(folder.read("x").unwrap(), None);
+        folder
+            .create_new("x")
+            .unwrap()
+            .unwrap()
+            .write_all(b"n")
+            .unwrap();
+        assert!(folder.create_new("x").unwrap().is_none());
+        assert_eq!(folder.read("x").unwrap().unwrap(), b"n");
+        let inner = StateFolder::create(folder.path().join("inner")).unwrap();
+        inner.append("y", b"1").unwrap();
+        folder.remove_folder("inner").unwrap();
+        folder.remove_folder("inner").unwrap();
+        assert!(!inner.path().exists() && folder.file("x").exists());
     }
 
     #[test]

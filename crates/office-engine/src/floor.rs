@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -14,14 +15,15 @@ use office_core::content::{Content, Skill, SkillId};
 use office_core::event::{Activity, EventBatch};
 use office_core::floor::{FILE_RETENTION_SECONDS, PresentedFile, job_log_file};
 use office_core::harness::Harness;
-use office_core::host::{AgentEdit, AgentEntry, FloorHost, PresentKind};
-use office_core::ids::{AgentId, FloorId, JobId, MessageId, QuestionId, TodoId};
+use office_core::host::{AgentEdit, AgentEntry, FloorHost, PresentKind, TicketResult};
+use office_core::ids::{AgentId, FloorId, JobId, MessageId, QuestionId, TicketId, TodoId};
 use office_core::job::{JobOutput, JobView};
 use office_core::machine::MachinesView;
 use office_core::question::QuestionItem;
 use office_core::resources::Resources;
 use office_core::settings::FloorSettings;
 use office_core::state::{Folders, StateFolder, StateLock, resolve};
+use office_core::ticket::{TicketError, TicketForm, TicketList, TicketSource};
 use office_core::time;
 use office_core::todo::{TodoChange, TodoTree};
 use office_core::transcript::TranscriptView;
@@ -42,6 +44,7 @@ use crate::saver::Saver;
 use crate::state::{Effect, ProbeKey, SideRequest, StartRequest, State};
 use crate::store::Opened;
 use crate::text;
+use crate::ticket_files;
 
 const TICK: Duration = Duration::from_millis(250);
 /// Many events of a fast harness make one step.
@@ -416,9 +419,7 @@ impl Shared {
                 }
             }
             let snapshot = self.lock().snapshot();
-            let change = snapshot.change;
-            let todos = Arc::clone(&snapshot.todos);
-            let leaving = snapshot.leaving.clone();
+            let saved = snapshot.saved();
             let written = tokio::task::spawn_blocking(move || {
                 let result = saver.save(snapshot);
                 (saver, result)
@@ -435,7 +436,7 @@ impl Shared {
             self.change(|state| {
                 match &result.floor {
                     Some(error) => state.not_saved(error),
-                    None => state.saved(change, todos, &leaving),
+                    None => state.saved(saved),
                 }
                 result
                     .others
@@ -582,24 +583,128 @@ impl Shared {
     }
 
     /// Wait for the disk. It must not run in the thread of the user interface.
-    fn wait_saved(&self, ticket: u64) -> Result<(), String> {
+    fn wait_saved(&self, mark: u64, error: &str) -> Result<(), String> {
         let end = Instant::now() + SAVE_WAIT;
         let mut state = self.lock();
         loop {
-            match state.take_ticket(ticket) {
+            match state.take_mark(mark) {
                 Some(true) => return Ok(()),
-                Some(false) => return Err(text::NOT_SAVED.to_owned()),
+                Some(false) => return Err(error.to_owned()),
                 None => {}
             }
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(text::NOT_SAVED.to_owned());
+                return Err(error.to_owned());
             }
             state = self
                 .saved
                 .wait_timeout(state, left)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
+        }
+    }
+}
+
+// The functions for tickets wait for the disk. They must not run in the thread of the user interface.
+impl Shared {
+    /// Make a ticket, and wait until it is on the disk.
+    /// The same comment of the browser gives the same ticket again.
+    pub fn create_ticket(
+        &self,
+        form: TicketForm,
+        source: TicketSource,
+    ) -> Result<TicketId, String> {
+        let known = |state: &State| {
+            let nonce = &source.page()?.nonce;
+            state.tickets.of_comment(nonce).map(|ticket| ticket.id)
+        };
+        let reserved = self.change_ticket(|state| match known(state) {
+            Some(known) => Ok(Err((known, state.new_mark()))),
+            None => state.reserve_ticket(&form).map(Ok),
+        })?;
+        let id = match reserved {
+            Ok(id) => id,
+            Err((known, mark)) => {
+                self.wait_saved(mark, text::TICKETS_NOT_SAVED)?;
+                return Ok(known);
+            }
+        };
+        let floor = self.folder.path();
+        let mut copies = Vec::new();
+        // An app that crashed can have left files there.
+        let result = ticket_files::remove_all(floor, id)
+            .map_err(|error| error.to_string())
+            .and_then(|()| {
+                ticket_files::copy(floor, id, &form.attach, &mut copies, || self.is_closing())
+            })
+            .and_then(|()| {
+                self.change_ticket(|state| {
+                    // The same comment can arrive two times at the same moment.
+                    let ticket = known(state).unwrap_or(id);
+                    if ticket == id {
+                        state.create_ticket(id, form, copies.clone(), source.clone())?;
+                    }
+                    Ok((ticket, state.new_mark()))
+                })
+            })
+            .and_then(|(ticket, mark)| {
+                self.wait_saved(mark, text::TICKETS_NOT_SAVED)?;
+                Ok(ticket)
+            });
+        self.drop_unused(id, &copies);
+        // Now another ticket can have the number, if this one does not exist.
+        self.lock().reserved_tickets.remove(&id);
+        result
+    }
+
+    /// Change a new ticket, and wait until the change is on the disk.
+    fn edit_ticket(&self, id: TicketId, form: TicketForm) -> Result<TicketId, String> {
+        self.change_ticket(|state| state.tickets.check(Some(id), &form))?;
+        let mut copies = Vec::new();
+        let floor = self.folder.path();
+        let result = ticket_files::copy(floor, id, &form.attach, &mut copies, || self.is_closing())
+            .and_then(|()| {
+                self.change_ticket(|state| {
+                    state.edit_ticket(id, form, copies.clone())?;
+                    Ok(state.new_mark())
+                })
+            })
+            .and_then(|mark| self.wait_saved(mark, text::TICKETS_NOT_SAVED));
+        self.drop_unused(id, &copies);
+        result.map(|()| id)
+    }
+
+    fn is_closing(&self) -> bool {
+        self.lock().closing
+    }
+
+    fn change_ticket<T>(
+        &self,
+        change: impl FnOnce(&mut State) -> Result<T, TicketError>,
+    ) -> Result<T, String> {
+        self.with(|state| {
+            // The last save is over or runs now, so nobody would wait for this change.
+            if state.closing {
+                return Err(text::NOT_OPEN.to_owned());
+            }
+            change(state).map_err(|error| error.to_string())
+        })
+    }
+
+    /// Remove the copies that no ticket has.
+    fn drop_unused(&self, id: TicketId, copies: &[String]) {
+        let ticket = self.lock().tickets.get(id).map(Arc::clone);
+        let floor = self.folder.path();
+        let removed = match ticket {
+            None => ticket_files::remove_all(floor, id),
+            Some(ticket) => {
+                let used = |file: &&String| ticket.attachments.iter().any(|a| a.file == **file);
+                let unused: Vec<String> = copies.iter().filter(|f| !used(f)).cloned().collect();
+                ticket_files::remove(floor, id, &unused)
+            }
+        };
+        if let Err(error) = removed {
+            self.lock().notice(error.to_string());
         }
     }
 }
@@ -669,6 +774,10 @@ impl FloorApi for Shared {
                 .with(|state| state.change_todos(change))
                 .map(Outcome::Todo)
                 .map_err(|error| error.to_string()),
+            Command::Ticket(change) => self
+                .with(|state| state.change_tickets(change))
+                .map(|()| Outcome::Done)
+                .map_err(|error| error.to_string()),
             Command::StopJob { agent, job } => self
                 .with(|state| state.stop_job(agent, job))
                 .map(|_| Outcome::Done),
@@ -693,6 +802,31 @@ impl FloorApi for Shared {
                 Ok(Outcome::Done)
             }
         }
+    }
+
+    fn save_ticket(
+        &self,
+        ticket: Option<TicketId>,
+        form: TicketForm,
+    ) -> Receiver<Result<TicketId, String>> {
+        let (sender, receiver) = mpsc::channel();
+        let Some(me) = self.me.upgrade() else {
+            return receiver;
+        };
+        self.spawn(async move {
+            let floor = Arc::clone(&me);
+            let work = move || match ticket {
+                None => floor.create_ticket(form, TicketSource::User),
+                Some(ticket) => floor.edit_ticket(ticket, form),
+            };
+            let result = tokio::task::spawn_blocking(work).await;
+            let result = result.unwrap_or_else(|error| Err(error.to_string()));
+            // The window can be closed already. Then the error is a notice.
+            if let Err(mpsc::SendError(Err(error))) = sender.send(result) {
+                me.lock().notice(error);
+            }
+        });
+        receiver
     }
 
     fn drain_events(&self) -> EventBatch {
@@ -850,15 +984,37 @@ impl FloorHost for Shared {
         agent: AgentId,
         change: TodoChange,
     ) -> Result<(Arc<TodoTree>, Option<TodoId>), String> {
-        let (todos, id, ticket) = self.with(|state| {
+        let (todos, id, mark) = self.with(|state| {
             state.agent(agent).ok_or(text::UNKNOWN_AGENT)?;
             let id = state
                 .change_todos(change)
                 .map_err(|error| error.to_string())?;
-            Ok::<_, String>((Arc::clone(&state.todos), id, state.new_ticket()))
+            Ok::<_, String>((Arc::clone(&state.todos), id, state.new_mark()))
         })?;
-        self.wait_saved(ticket)?;
+        self.wait_saved(mark, text::NOT_SAVED)?;
         Ok((todos, id))
+    }
+
+    fn tickets(&self) -> Arc<TicketList> {
+        Arc::clone(&self.lock().tickets)
+    }
+
+    fn ticket_folder(&self) -> PathBuf {
+        self.lock().ticket_folder.clone()
+    }
+
+    fn finish_ticket(
+        &self,
+        agent: AgentId,
+        ticket: TicketId,
+        result: TicketResult,
+    ) -> Result<Arc<TicketList>, String> {
+        let (tickets, mark) = self.with(|state| {
+            state.finish_ticket(agent, ticket, result)?;
+            Ok::<_, String>((Arc::clone(&state.tickets), state.new_mark()))
+        })?;
+        self.wait_saved(mark, text::TICKETS_NOT_SAVED)?;
+        Ok(tickets)
     }
 
     fn start_job(

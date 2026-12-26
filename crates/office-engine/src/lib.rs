@@ -12,6 +12,8 @@ mod side;
 mod state;
 mod store;
 mod text;
+mod ticket_files;
+mod tickets;
 pub mod tool_names;
 mod turn;
 mod work;

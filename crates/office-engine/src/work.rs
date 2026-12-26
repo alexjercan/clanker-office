@@ -10,9 +10,8 @@ use office_core::todo::{TodoChange, TodoStatus};
 use office_core::transcript::{RecordBody, ToolCall, ToolState, preview};
 use office_harnesses::session::Session;
 use office_machines::builtin;
-use office_mcp::browser::bridge::Delivery;
 
-use crate::agent::{Agent, Origin, ReviewState, SteerOrigin};
+use crate::agent::{Agent, Claim, Origin, SteerOrigin, Work};
 use crate::state::State;
 use crate::text;
 use crate::turn::Peer;
@@ -20,7 +19,7 @@ use crate::turn::Peer;
 const SECOND: Duration = Duration::from_secs(1);
 
 /// Can the agent get a prompt that is not the answer to its question?
-fn takes_work(agent: &Agent) -> bool {
+pub(crate) fn takes_work(agent: &Agent) -> bool {
     agent.unavailable().is_none()
         && agent.question.is_none()
         && !agent.current.answers
@@ -42,6 +41,7 @@ impl State {
             self.settle_away(*id);
         }
         self.update_reporting();
+        self.settle_tickets();
         for id in &ids {
             self.send_next(*id);
             self.send_claim(*id);
@@ -49,6 +49,8 @@ impl State {
             self.deliver_message(*id);
             self.deliver_notices(*id);
             self.deliver_job_notice(*id);
+            self.remind_ticket(*id);
+            self.dispatch_ticket(*id);
             self.dispatch_todo(*id);
             self.wake(*id);
             self.sleep(*id, now);
@@ -174,6 +176,7 @@ impl State {
     fn todo_candidate(&self, agent: &Agent) -> Option<TodoId> {
         let blocked = agent.todo_failed
             || agent.claim.is_some()
+            || agent.ticket.is_some()
             || !agent.messages.is_empty()
             || agent.has_active_jobs()
             || !takes_work(agent);
@@ -195,9 +198,12 @@ impl State {
             agent: id,
         }) {
             Ok(_) => {
-                let ticket = self.new_ticket();
+                let mark = self.new_mark();
                 if let Some(agent) = self.agent_mut(id) {
-                    agent.claim = Some((todo, ticket));
+                    agent.claim = Some(Claim {
+                        work: Work::Todo(todo),
+                        mark,
+                    });
                 }
             }
             Err(error) => self.todo_failed(id, todo, &error.to_string()),
@@ -216,13 +222,22 @@ impl State {
             .agent(id)
             .filter(|agent| agent.is_ready() && takes_work(agent))
             .and_then(|agent| agent.claim);
-        let Some((todo, ticket)) = claim else { return };
-        let Some(saved) = self.take_ticket(ticket) else {
+        let Some(claim) = claim else { return };
+        let Some(saved) = self.take_mark(claim.mark) else {
             return;
         };
         if let Some(agent) = self.agent_mut(id) {
             agent.claim = None;
         }
+        match claim.work {
+            Work::Todo(todo) => self.send_todo(id, todo, saved),
+            Work::Ticket(ticket) if saved => self.send_ticket(id, ticket),
+            // The ticket is new again, and the user has the error of the save.
+            Work::Ticket(_) => {}
+        }
+    }
+
+    fn send_todo(&mut self, id: AgentId, todo: TodoId, saved: bool) {
         if !saved {
             self.todo_failed(id, todo, text::NOT_SAVED);
             return;
@@ -294,6 +309,8 @@ impl State {
             || finished_job
             || compaction
             || agent.claim.is_some()
+            || agent.ticket.is_some()
+            || self.ticket_candidate(agent).is_some()
             || todo();
         if work {
             self.start(id);
@@ -306,7 +323,9 @@ impl State {
         let Some(agent) = self.agent(id).filter(|agent| agent.session_live.is_some()) else {
             return;
         };
-        let has_work = !agent.is_quiet() || self.todo_candidate(agent).is_some();
+        let has_work = !agent.is_quiet()
+            || self.ticket_candidate(agent).is_some()
+            || self.todo_candidate(agent).is_some();
         let restart = agent.restart && !has_work;
         let due = now.saturating_duration_since(agent.last_active) >= idle;
         if has_work {
@@ -319,57 +338,6 @@ impl State {
                 self.start(id);
             }
         }
-    }
-
-    // Comments of the browser.
-
-    /// Move one comment on. A comment starts only when the agent can take it at once.
-    pub fn deliver_review(&mut self, id: AgentId, prompt: &str, started: bool) -> Delivery {
-        let Some(agent) = self.agent(id) else {
-            return Delivery::Failed;
-        };
-        if started {
-            let result = match agent.review {
-                Some(ReviewState::Sending) => return Delivery::Sending,
-                Some(ReviewState::Sent) => Delivery::Sent,
-                Some(ReviewState::Failed) | None => Delivery::Failed,
-            };
-            if let Some(agent) = self.agent_mut(id) {
-                agent.review = None;
-            }
-            return result;
-        }
-        if agent.unavailable().is_some() || agent.process == ProcessState::Failed {
-            return Delivery::Failed;
-        }
-        if agent.question.is_some() || agent.current.answers {
-            return Delivery::Question;
-        }
-        let steer = agent.turn == TurnState::Active
-            && !agent.current.peer_steered
-            && agent.session_live.as_ref().is_some_and(Session::can_steer);
-        let free = agent.process == ProcessState::Sleeping || agent.is_ready();
-        if agent.review.is_some() || !agent.waiting.is_empty() || !(free || steer) {
-            return Delivery::Waiting;
-        }
-        if steer {
-            if let Some(agent) = self.agent_mut(id) {
-                agent.current.peer_steered = true;
-            }
-            if let Err(error) = self.steer(id, prompt, SteerOrigin::Review) {
-                self.set_status(id, error);
-                return Delivery::Failed;
-            }
-        }
-        if let Some(agent) = self.agent_mut(id) {
-            agent.review = Some(ReviewState::Sending);
-        }
-        if !steer {
-            self.enqueue(id, prompt.to_owned(), Origin::Review);
-            self.start(id);
-            self.send_next(id);
-        }
-        Delivery::Sending
     }
 
     // Files.

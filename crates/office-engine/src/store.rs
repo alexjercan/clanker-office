@@ -10,9 +10,10 @@ use office_core::floor::{
 };
 use office_core::ids::AgentId;
 use office_core::import;
-use office_core::repair::repair;
+use office_core::repair::{repair, repair_tickets};
 use office_core::settings::{FloorSettings, SOUNDS_FILE, THEME_FILE};
 use office_core::state::{Folders, StateFolder, StateLock};
+use office_core::ticket::{TICKETS_FILE, TICKETS_FOLDER, TicketList};
 use office_core::time;
 use office_core::todo::TodoTree;
 use office_core::transcript::{LoadedTranscript, RecordBody, ToolState, Transcript};
@@ -209,6 +210,20 @@ pub(crate) fn open(
     };
     let floor_damaged = !errors.is_empty();
 
+    let tickets_data = folder.read(TICKETS_FILE).map_err(text)?;
+    let mut tickets_damaged = false;
+    let mut tickets = match tickets_data.as_deref().map(TicketList::parse) {
+        None => TicketList::default(),
+        Some(Ok(tickets)) => tickets,
+        Some(Err(error)) => {
+            tickets_damaged = true;
+            errors.push(format!("{}: {error}", folder.file(TICKETS_FILE).display()));
+            let (repaired, problems) = repair_tickets(tickets_data.as_deref().unwrap_or_default());
+            changes.extend(problems);
+            repaired
+        }
+    };
+
     let mut notices = Vec::new();
     let mut agents = Vec::new();
     let files = read_transcripts(&transcripts, &file.agents)?;
@@ -259,6 +274,19 @@ pub(crate) fn open(
         saved = repaired.to_json();
         folder.replace(FLOOR_FILE, &saved).map_err(text)?;
     }
+    if tickets_damaged {
+        keep_copy(
+            &folder,
+            TICKETS_FILE,
+            tickets_data.as_deref().unwrap_or_default(),
+        )?;
+        folder
+            .replace(TICKETS_FILE, &tickets.to_json())
+            .map_err(text)?;
+    }
+    let saved_tickets = tickets.clone();
+    // The app ended while an agent had a ticket.
+    tickets.reset_planning(time::now());
 
     let mut texts = BTreeMap::new();
     let mut read_text = |name: String| -> Result<String, String> {
@@ -286,11 +314,13 @@ pub(crate) fn open(
         loaded: Loaded {
             file,
             todos,
+            tickets,
+            ticket_folder: folder.path().join(TICKETS_FOLDER),
             agents: live,
             settings: settings.value,
             settings_problem: settings.warning,
         },
-        saver: Saver::new(folder, transcripts, saved, texts),
+        saver: Saver::new(folder, transcripts, saved, saved_tickets, texts),
         lock,
         notices,
     })))

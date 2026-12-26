@@ -16,6 +16,8 @@ pub const INITIAL_PROMPT_APPLIED: &str = "Initial instructions applied";
 pub const COMPACT_CONTEXT: &str = "Compact context";
 /// The name of the tool record for a message that an away agent did not get.
 pub const MESSAGE_DELIVERY: &str = "Message delivery";
+/// The name of the tool record for a ticket that an agent got.
+pub const TICKET_RECEIVED: &str = "Ticket";
 pub const NO_TEXT: &str = "[No text]";
 pub const TURN_INTERRUPTED: &str = "\n[Turn interrupted]";
 pub const TURN_CANCELLED: &str = "[Turn cancelled]";

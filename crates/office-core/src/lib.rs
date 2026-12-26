@@ -24,6 +24,7 @@ pub mod settings;
 pub mod state;
 pub mod text;
 pub mod theme;
+pub mod ticket;
 pub mod time;
 pub mod todo;
 pub mod transcript;

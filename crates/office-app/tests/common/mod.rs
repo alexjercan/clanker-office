@@ -17,11 +17,12 @@ use office_core::api::{
 use office_core::content::{Prompt, Skill};
 use office_core::event::{Activity, AgentEvent, EventBatch};
 use office_core::harness::{AgentConfig, ContextUsage, Harness, Thinking};
-use office_core::ids::{AgentId, FloorId, JobId, TodoId};
+use office_core::ids::{AgentId, FloorId, JobId, TicketId, TodoId};
 use office_core::job::{JobOutput, JobState};
 use office_core::machine::{Bay, Inspector, MachineStatus, MachineView, MachinesView, Sprite};
 use office_core::models::{Model, ModelCatalog};
 use office_core::settings::{FloorSettings, VoiceSettings};
+use office_core::ticket::{TicketForm, TicketsView};
 use office_core::todo::{TodoChange, TodoFile, TodoRecord, TodoStatus, TodoTree};
 use office_core::transcript::{Record, RecordBody, TranscriptView};
 use serde_json::{Value, json};
@@ -175,6 +176,7 @@ impl FakeFloor {
                 selected: None,
                 agents: Vec::new(),
                 todos: Arc::new(TodoTree::default()),
+                tickets: Arc::new(TicketsView::default()),
                 presets: Vec::new(),
                 browser_issue: None,
                 availability_checks: false,
@@ -379,9 +381,18 @@ impl FloorApi for FakeFloor {
         self.apply(command)
     }
 
+    fn save_ticket(
+        &self,
+        _: Option<TicketId>,
+        _: TicketForm,
+    ) -> Receiver<Result<TicketId, String>> {
+        unimplemented!("no window makes a ticket yet")
+    }
+
     fn drain_events(&self) -> EventBatch {
         EventBatch {
             events: std::mem::take(&mut lock(&self.state).events),
+            tickets: Vec::new(),
             lost: 0,
         }
     }

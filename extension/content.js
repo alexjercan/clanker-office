@@ -2,11 +2,11 @@
 // The page can still change its own DOM, so every value read from the page is treated as evidence only.
 (() => {
     if (globalThis.ClankerOfficeDesign) return;
-    const {ELEMENT, ERROR, MESSAGE, STATUS, SEND_PORT, TARGET} = ClankerOfficeDesignProtocol;
+    const {ELEMENT, ERROR, MESSAGE, STATUS, SEND_PORT} = ClankerOfficeDesignProtocol;
     const LABEL_LIMIT = 300;
+    // The Office has the same limits, see crates/office-mcp/src/browser/comment.rs.
     const TEXT_LIMIT = 4000;
-    const CONTEXT_LIMIT = 600;
-    const PROMPT_LIMIT = 8000;
+    const HTML_LIMIT = 20000;
     const COMPOSER_WIDTH = 360;
     const MARGIN = 8;
     const SENT_NOTICE_MS = 2000;
@@ -46,20 +46,22 @@
     <div id="composer" role="dialog" aria-label="Send feedback to the Office">
         <div id="target"></div>
         <div id="shot"><img id="thumb" alt="Screenshot of the target"><button id="remove" type="button">Remove</button></div>
-        <textarea id="prompt" maxlength="${PROMPT_LIMIT}" placeholder="Feedback"></textarea>
+        <textarea id="prompt" placeholder="Feedback"></textarea>
         <div id="status">Enter sends. Shift+Enter adds a line. Esc cancels.</div>
     </div>`;
     const $ = id => root.getElementById(id);
     const outline = $('outline'), composer = $('composer'), toast = $('toast'), prompt = $('prompt'), status = $('status');
 
     let active = false; // Pinned and not paused. Only then does the page lose its clicks.
-    let agentName = '';
+    let officeName = '';
     let hovered = null;
     let draft = null;
 
     const isOurs = event => event.composedPath().includes(host);
     const collapse = text => text.replace(/\s+/g, ' ').trim();
-    const clip = (text, limit) => text.length > limit ? text.slice(0, limit - 3) + '...' : text;
+    // Half of a character at the end is not valid JSON for the Office.
+    const cut = (text, limit) => text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '');
+    const clip = (text, limit) => text.length > limit ? cut(text, limit - 3) + '...' : text;
 
     function selectorFor(element) {
         const unique = node => node.id && document.querySelectorAll('#' + CSS.escape(node.id)).length === 1;
@@ -83,18 +85,21 @@
             const value = collapse(element.getAttribute(name) ?? '');
             if (value) return clip(value, LABEL_LIMIT);
         }
-        const text = collapse(element.innerText ?? element.textContent ?? '');
-        return text ? clip(text, LABEL_LIMIT) : '<' + element.localName + '>';
+        return clip(collapse(element.innerText ?? element.textContent ?? ''), LABEL_LIMIT);
     }
 
-    function contextFor(range, text) {
+    // What the Office gets about the element. The text is the selection or the text of the element.
+    function targetFor(element, text) {
+        const html = element.outerHTML;
+        return {selector: selectorFor(element), text, html: cut(html, HTML_LIMIT), html_length: html.length};
+    }
+
+    // The nearest element around the selection that is not a part of a line.
+    function blockOf(range) {
         let block = range.commonAncestorContainer;
         if (block.nodeType !== Node.ELEMENT_NODE) block = block.parentElement;
         while (block.parentElement && getComputedStyle(block).display.startsWith('inline')) block = block.parentElement;
-        const whole = collapse(block.innerText ?? '');
-        const at = Math.max(0, whole.indexOf(collapse(text)));
-        const start = Math.max(0, at - CONTEXT_LIMIT / 2);
-        return {element: block, context: clip(whole.slice(start, start + CONTEXT_LIMIT), CONTEXT_LIMIT)};
+        return block;
     }
 
     function place(element, rect) {
@@ -241,8 +246,8 @@
         outline.style.display = 'none';
         draft = {target, rect, image: null, nonce: newNonce(), sending: false};
         const own = draft;
-        $('target').textContent = target.kind === TARGET.text ? '"' + clip(target.text, 80) + '"' : target.selector;
-        $('target').title = target.kind === TARGET.text ? target.text : target.label;
+        $('target').textContent = element ? target.selector : '"' + clip(target.text, 80) + '"';
+        $('target').title = target.text;
         $('shot').hidden = true;
         prompt.value = '';
         prompt.disabled = false;
@@ -276,42 +281,27 @@
         const own = draft;
         own.sending = true;
         prompt.disabled = true;
-        setStatus('Sending to ' + agentName + '...');
+        setStatus('Sending to ' + officeName + '...');
         const port = chrome.runtime.connect({name: SEND_PORT});
         let finished = false;
-        const fail = (error, settled) => {
+        // A retry has the same nonce, so a comment whose answer was lost makes no second ticket.
+        const fail = error => {
             finished = true;
             own.sending = false;
-            // The Office rejected this nonce. A retry is a new message.
-            if (settled) own.nonce = newNonce();
-            if (draft !== own) return notice(`Not sent to ${agentName}: ${error}`);
+            if (draft !== own) return notice(`Not sent to ${officeName}: ${error}`);
             prompt.disabled = false;
             prompt.focus();
             setStatus(error, true);
         };
-        port.onMessage.addListener(({status: state, error, settled}) => {
-            // The Office queued the message. Esc can now close the composer without losing it.
-            own.queued = state !== STATUS.failed;
-            if (state === STATUS.sent) {
-                finished = true;
-                port.disconnect();
-                if (draft === own) closeComposer();
-                notice('Sent to ' + agentName);
-            } else if (state === STATUS.failed) {
-                port.disconnect();
-                fail(error, settled);
-            } else if (draft !== own) {
-                return;
-            } else if (state === STATUS.waiting) {
-                setStatus(`Queued. ${agentName} gets it when free. Esc closes this box.`);
-            } else if (state === STATUS.question) {
-                setStatus(`${agentName} is waiting for your answer to a question. Esc closes this box.`);
-            } else if (state === STATUS.sending) {
-                setStatus('Sending to ' + agentName + '...');
-            }
+        port.onMessage.addListener(({status: state, error, ticket, office}) => {
+            port.disconnect();
+            if (state !== STATUS.created) return fail(error);
+            finished = true;
+            if (draft === own) closeComposer();
+            notice(`Ticket #${ticket} created in ${office}`);
         });
         port.onDisconnect.addListener(() => {
-            if (!finished) fail(ERROR.lost, false);
+            if (!finished) fail(ERROR.lost);
         });
         port.postMessage({
             nonce: own.nonce,
@@ -322,21 +312,13 @@
         });
     }
 
-    function elementTarget(element) {
-        return {kind: TARGET.element, selector: selectorFor(element), label: labelFor(element)};
-    }
-
     function selectionTarget() {
         const selection = getSelection();
         if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
         const text = selection.toString().trim();
         if (!text) return null;
         const range = selection.getRangeAt(0);
-        const {element, context} = contextFor(range, text);
-        return {
-            target: {kind: TARGET.text, selector: selectorFor(element), text: clip(text, TEXT_LIMIT), context},
-            rect: range.getBoundingClientRect(),
-        };
+        return {target: targetFor(blockOf(range), clip(text, TEXT_LIMIT)), rect: range.getBoundingClientRect()};
     }
 
     function onMove(event) {
@@ -368,7 +350,7 @@
         const selected = selectionTarget();
         if (selected) return openComposer(selected.target, selected.rect);
         const element = event.target instanceof Element ? event.target : null;
-        if (element && element !== document.documentElement) openComposer(elementTarget(element), element.getBoundingClientRect(), element);
+        if (element && element !== document.documentElement) openComposer(targetFor(element, labelFor(element)), element.getBoundingClientRect(), element);
     }
 
     // Listen on the textarea. Outside the closed shadow root, the event path stops at the host.
@@ -377,7 +359,7 @@
         if (!active || !draft || event.type !== 'keydown' || event.isComposing || !event.isTrusted) return;
         if (event.key === 'Escape') {
             event.preventDefault();
-            if (!draft.sending || draft.queued) closeComposer();
+            if (!draft.sending) closeComposer();
         } else if (event.key === 'Enter' && !event.shiftKey) {
             event.preventDefault();
             send();
@@ -390,7 +372,7 @@
     }
 
     function activate(name) {
-        agentName = name;
+        officeName = name;
         document.documentElement.append(host);
         resume();
     }
@@ -433,7 +415,7 @@
     });
 
     chrome.runtime.onMessage.addListener(message => {
-        if (message?.type === MESSAGE.activate) activate(String(message.agent));
+        if (message?.type === MESSAGE.activate) activate(String(message.office));
         else if (message?.type === MESSAGE.pause) pause();
         else if (message?.type === MESSAGE.deactivate) deactivate();
     });

@@ -9,6 +9,7 @@ use office_core::ids::MachineId;
 use office_core::machine::{MachineStatus, MachineView};
 use office_core::state::{Folders, StateFolder};
 use office_harnesses::environment::Environment;
+use office_machines::builtin;
 use office_machines::{MachineOptions, Machines, TrustStore};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -109,7 +110,11 @@ impl Office {
     }
 
     fn view(&self) -> Option<MachineView> {
-        self.machines.view().machines.into_iter().nth(4)
+        self.machines
+            .view()
+            .machines
+            .into_iter()
+            .nth(builtin::id::ALL.len())
     }
 
     async fn until(&self, found: impl Fn(&MachineView) -> bool) -> MachineView {
