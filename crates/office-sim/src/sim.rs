@@ -66,7 +66,7 @@ pub enum Place {
     ServerRack,
     /// It presented a file.
     Printer,
-    /// It sent a message to another agent.
+    /// It sent a message to another agent, or it hands in work at the desk of the team lead.
     Agent,
     /// It was called to a meeting or to a coffee break.
     CoffeeTable,
@@ -95,6 +95,8 @@ impl Place {
 pub enum Visit {
     /// The agent used a tool or sent a message.
     Tool,
+    /// The agent brings a folder with work to the desk of its target, also if nobody sits there.
+    HandIn,
     /// A look at a running job. It ends when the agent does not wait for a job any more.
     Check,
     /// At the coffee table: work ends it.
@@ -120,6 +122,8 @@ pub struct Errand {
     pub text: Option<String>,
     /// The mails that it brings to the mailbox. They are empty after the arrival.
     pub letters: Vec<MailId>,
+    /// It has the folder of a hand-in in its hands. False after the arrival.
+    pub folder: bool,
 }
 
 impl Errand {
@@ -133,6 +137,7 @@ impl Errand {
             age: 0.0,
             text: None,
             letters: Vec::new(),
+            folder: false,
         }
     }
 }
@@ -264,6 +269,18 @@ impl Worker {
     pub fn carries_letter(&self) -> bool {
         let errand = self.errands.first();
         !self.carrying_box && errand.is_some_and(|errand| !errand.letters.is_empty())
+    }
+
+    /// It walks to the desk of the team lead with a folder.
+    pub fn carries_folder(&self) -> bool {
+        !self.carrying_box && self.errands.first().is_some_and(|errand| errand.folder)
+    }
+
+    /// The agent that it stands beside and talks to.
+    fn listener(&self) -> Option<AgentId> {
+        let errand = self.errands.first()?;
+        let talks = self.arrived && self.place == Place::Agent && errand.visit != Visit::HandIn;
+        errand.target.filter(|_| talks)
     }
 
     /// It only looks at a running job.
@@ -401,8 +418,12 @@ impl Worker {
     }
 
     fn visit(&mut self, place: Place, target: Option<AgentId>) {
+        self.plan_visit(place, target, Visit::Tool);
+    }
+
+    fn plan_visit(&mut self, place: Place, target: Option<AgentId>, visit: Visit) {
         if let Some(last) = self.errands.last_mut()
-            && last.visit != Visit::Check
+            && last.visit == visit
             && last.place == place
             && last.target == target
         {
@@ -412,8 +433,9 @@ impl Worker {
         if self.errands.len() == ERRAND_LIMIT {
             self.errands.remove(1); // Keep the current visit and the newest ones.
         }
-        let mut errand = Errand::new(place, Visit::Tool, ERRAND_SECONDS);
+        let mut errand = Errand::new(place, visit, ERRAND_SECONDS);
         errand.target = target;
+        errand.folder = visit == Visit::HandIn;
         self.errands.push(errand);
     }
 
@@ -550,6 +572,8 @@ pub struct Sim {
     opened: bool,
     /// The letters that went into the mailbox since the last call of `take_letters`.
     letters: Vec<MailId>,
+    /// How many times work was approved.
+    approvals: u64,
 }
 
 fn entrance(map: &RoomMap, desk: u8) -> Tile {
@@ -571,6 +595,7 @@ impl Sim {
             elevator: Elevator::default(),
             opened: false,
             letters: Vec::new(),
+            approvals: 0,
         }
     }
 
@@ -639,6 +664,11 @@ impl Sim {
 
     pub fn take_letters(&mut self) -> Vec<MailId> {
         std::mem::take(&mut self.letters)
+    }
+
+    /// How many times work was approved since the start.
+    pub fn approvals(&self) -> u64 {
+        self.approvals
     }
 
     pub fn anyone_uses(&self, place: Place) -> bool {
@@ -804,6 +834,11 @@ impl Sim {
     }
 
     pub fn event(&mut self, event: &AgentEvent) {
+        // The stamp needs no employee. The agent of the to-do can be away or gone.
+        if matches!(event.activity, Activity::ApproveWork { .. }) {
+            self.approvals += 1;
+            return;
+        }
         let recipient = match &event.activity {
             Activity::PeerMessage { recipient, .. } => self
                 .worker(*recipient)
@@ -858,6 +893,11 @@ impl Sim {
                     worker.bring(*mail);
                 }
             }
+            Activity::SubmitWork { recipient, .. } => {
+                if let Some(lead) = recipient.filter(|lead| *lead != event.agent) {
+                    worker.plan_visit(Place::Agent, Some(lead), Visit::HandIn);
+                }
+            }
             Activity::WorkTool { .. } => worker.desk_left = DESK_IDLE_SECONDS,
             Activity::Reply { text, direct } => {
                 // The work that the agents give each other makes too many popups.
@@ -867,7 +907,6 @@ impl Sim {
             }
             // The summary shows how long the question is open.
             Activity::AskUser
-            | Activity::SubmitWork { .. }
             | Activity::ApproveWork { .. }
             | Activity::Away { .. }
             | Activity::LeadChanged { .. }
@@ -946,6 +985,7 @@ impl Sim {
                     };
                 }
                 self.letters.append(&mut errand.letters);
+                errand.folder = false;
                 if !(errand.visit == Visit::Meeting && busy) {
                     errand.left -= seconds;
                 }
@@ -972,7 +1012,7 @@ impl Sim {
             Visit::Check => !worker.waits_for_job(),
             Visit::Break => worker.busy() || worker.info.waiting,
             Visit::Meeting => false,
-            Visit::Tool => errand
+            Visit::Tool | Visit::HandIn => errand
                 .target
                 .is_some_and(|target| self.worker(target).is_none()),
         }
@@ -1045,15 +1085,7 @@ impl Sim {
     /// The tile of the worker that talks to this one now.
     fn speaker_of(&self, worker: &Worker) -> Option<Tile> {
         self.workers()
-            .find(|other| {
-                !other.is_away()
-                    && other.arrived
-                    && other.place == Place::Agent
-                    && other
-                        .errands
-                        .first()
-                        .is_some_and(|errand| errand.target == Some(worker.info.id))
-            })
+            .find(|other| !other.is_away() && other.listener() == Some(worker.info.id))
             .map(|other| other.tile)
     }
 
@@ -1108,12 +1140,18 @@ impl Sim {
             let tile = packing_tile(&self.map, desk_index(worker.info.desk));
             (vec![tile], Some(Facing::Up))
         } else if worker.place == Place::Agent {
-            let target = worker.errands.first().and_then(|errand| errand.target);
-            // The errand ends in the next frame if the target is gone.
-            let Some(target) = target.and_then(|target| self.worker(target)) else {
+            let Some(errand) = worker.errands.first() else {
                 return;
             };
-            let target = target.tile;
+            // The errand ends in the next frame if the target is gone.
+            let Some(target) = errand.target.and_then(|target| self.worker(target)) else {
+                return;
+            };
+            let target = if errand.visit == Visit::HandIn {
+                spot_tile(self.map.seat(target.info.desk))
+            } else {
+                target.tile
+            };
             let goals = self.talk_goals(target);
             if goals.contains(&worker.tile) {
                 worker.arrived = true;
@@ -1175,8 +1213,7 @@ impl Worker {
         if self.toast.left > 0.0 {
             return None; // The popup shows what it says.
         }
-        let talks = self.arrived && self.place == Place::Agent;
-        if self.is_thinking() || talks || self.speaks_at_table() {
+        if self.is_thinking() || self.listener().is_some() || self.speaks_at_table() {
             return Some(Badge::Speech);
         }
         if self.waits_for_job() {

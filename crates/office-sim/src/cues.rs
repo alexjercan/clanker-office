@@ -190,6 +190,7 @@ struct DeskReport {
 struct RoomReport {
     desks: [DeskReport; DESKS],
     elevator: bool,
+    approvals: u64,
     ticks: i64,
 }
 
@@ -206,6 +207,7 @@ impl RoomCues {
     pub fn update(&mut self, sim: &Sim, seconds: f32, clock: i64) -> Vec<Cue> {
         let mut now = RoomReport {
             elevator: sim.elevator.is_called(),
+            approvals: sim.approvals(),
             ticks: clock.div_euclid(CLOCK_TICK_SECONDS),
             ..RoomReport::default()
         };
@@ -235,6 +237,9 @@ impl RoomCues {
             }
             if now.elevator && !last.elevator {
                 cues.push(Cue::ElevatorChime);
+            }
+            if now.approvals != last.approvals {
+                cues.push(Cue::WorkStamp);
             }
         }
         self.type_pause -= seconds;

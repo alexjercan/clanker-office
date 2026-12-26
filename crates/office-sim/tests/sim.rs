@@ -6,7 +6,7 @@ mod common;
 use common::{agent, id, machine};
 use office_core::agent::{AgentSummary, Away, AwayReason, ProcessState, TurnState};
 use office_core::event::{Activity, AgentEvent};
-use office_core::ids::MailId;
+use office_core::ids::{MailId, TodoId};
 use office_core::machine::{Bay, Facing};
 use office_machines::OfficeMachine;
 use office_sim::map::{Area, DESKS, RoomMap, TILE, Tile, WALL_ROWS, Zone, desk_index, spot_tile};
@@ -58,6 +58,13 @@ fn peer(recipient: u32) -> Activity {
     Activity::PeerMessage {
         recipient: id(recipient),
         text: "Text".into(),
+    }
+}
+
+fn hand_in(recipient: Option<u32>) -> Activity {
+    Activity::SubmitWork {
+        todo: TodoId::new(3).unwrap(),
+        recipient: recipient.map(id),
     }
 }
 
@@ -535,6 +542,70 @@ fn agents_visit_each_other_to_talk() {
     room.frame();
     assert!(room.sim.worker(id(12)).is_none() && room.sim.at_desk(7).is_none());
     assert!(room.worker(11).errands.is_empty());
+}
+
+#[test]
+fn an_agent_brings_its_work_to_the_desk_of_the_lead() {
+    let mut room = Room::full();
+    let desk = spot_tile(room.sim.map().spots(Zone::Desks)[0]);
+    let beside_desk =
+        |worker: &Worker| (worker.tile.x - desk.x).abs() + (worker.tile.y - desk.y).abs() == 1;
+    // The lead is in the lounge. The folder goes to its desk, and the lead does not look up.
+    let lead = room.worker(21).facing;
+    room.event(28, hand_in(Some(21)));
+    room.event(28, hand_in(Some(21))); // The same visit.
+    room.frame();
+    assert_eq!(room.worker(28).errands.len(), 1);
+    for _ in 0..frames(20.0) {
+        if room.at(28, Place::Agent) {
+            break;
+        }
+        assert!(room.worker(28).carries_folder());
+        room.frame();
+    }
+    assert!(room.at(28, Place::Agent) && beside_desk(room.worker(28)));
+    room.frame();
+    assert!(
+        !room.worker(28).carries_folder(),
+        "the folder is on the desk"
+    );
+    assert_eq!(room.worker(28).badge(), None, "nobody listens");
+    assert!(room.at(21, Place::Lounge) && room.worker(21).facing == lead);
+    room.expect(28, Place::Lounge, 20.0);
+
+    // A message after the hand-in is its own visit, to the lead and not to its desk.
+    room.event(28, hand_in(Some(21)));
+    room.event(28, peer(21));
+    assert_eq!(room.worker(28).errands.len(), 2);
+    room.expect(28, Place::Agent, 20.0);
+    assert!(beside_desk(room.worker(28)));
+    room.run(3.0);
+    room.expect(28, Place::Agent, 20.0);
+    assert!(beside(room.worker(28), room.worker(21)));
+    room.expect(28, Place::Lounge, 20.0);
+
+    // Nobody to bring it to: no lead, the lead itself, and a lead that is gone.
+    room.event(28, hand_in(None));
+    room.event(21, hand_in(Some(21)));
+    assert!(room.worker(28).errands.is_empty() && room.worker(21).errands.is_empty());
+    room.event(28, hand_in(Some(21)));
+    room.fire(21);
+    room.frame();
+    assert!(room.worker(28).errands.is_empty() && !room.worker(28).carries_folder());
+}
+
+#[test]
+fn a_folder_waits_for_a_meeting() {
+    let mut room = Room::full();
+    room.event(28, hand_in(Some(21)));
+    room.run(0.5);
+    assert!(room.worker(28).carries_folder());
+    room.sim.gather(Gathering::Meeting);
+    room.expect(28, Place::CoffeeTable, 20.0);
+    assert!(!room.worker(28).carries_folder());
+    room.expect(28, Place::Agent, 40.0);
+    room.frame();
+    assert!(!room.worker(28).carries_folder());
 }
 
 #[test]

@@ -3,7 +3,9 @@
 mod common;
 
 use common::{agent, id};
-use office_core::agent::{ProcessState, TurnState};
+use office_core::agent::{Away, AwayReason, ProcessState, TurnState};
+use office_core::event::{Activity, AgentEvent};
+use office_core::ids::TodoId;
 use office_core::machine::Bay;
 use office_core::machine::Facing;
 use office_sim::cues::{Cue, OpenWindows, Pointer, RoomCues, WindowCues};
@@ -278,6 +280,38 @@ fn the_team_makes_a_sound() {
     failed.info.process = ProcessState::Failed;
     other.put(failed);
     other.expect(&[]);
+}
+
+#[test]
+fn each_approval_makes_the_stamp_sound() {
+    let mut room = Room::new();
+    let approve = |room: &mut Room| {
+        room.sim.event(&AgentEvent {
+            agent: id(5),
+            activity: Activity::ApproveWork {
+                todo: TodoId::new(3).unwrap(),
+            },
+        });
+    };
+    approve(&mut room);
+    room.expect(&[]); // It was before the first frame.
+    approve(&mut room);
+    room.expect(&[Cue::WorkStamp]); // The agent of the to-do is not in the room.
+    approve(&mut room);
+    approve(&mut room);
+    room.expect(&[Cue::WorkStamp]); // Two in one frame are one sound.
+
+    let mut away = worker(5, 2, Place::Desk);
+    away.info.away = Some(Away {
+        reason: AwayReason::UsageLimit,
+        detail: None,
+        until: None,
+        substitute: None,
+    });
+    room.put(away);
+    room.expect(&[Cue::AgentHire]);
+    approve(&mut room);
+    room.expect(&[Cue::WorkStamp]);
 }
 
 #[test]

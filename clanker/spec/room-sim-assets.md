@@ -141,6 +141,7 @@ no gap or margin. Dimensions are width x height.
 | `mailbox.png` | 128 x 64 | 64 x 64 | 2 | New in v2. Mailbox: flag down, flag up for unread mail |
 | `letter.png` | 24 x 16 | 24 x 16 | 1 | New in v2. The letter in the hands of an employee |
 | `letter_small.png` | 16 x 12 | 16 x 12 | 1 | New in v2. The letter that goes into the slot |
+| `folder_small.png` | 16 x 12 | 16 x 12 | 1 | New in v2. The folder with work for review in the hands of an employee |
 | `letter_pile.png` | 192 x 11 | 32 x 11 | 6 | New in v2. The box with 0 to 5 letters |
 | `water_dispenser.png` | 64 x 64 | 32 x 64 | 2 | Two bubble patterns |
 | `door.png` | 64 x 64 | 64 x 64 | 1 | Door |
@@ -424,6 +425,8 @@ heads to its desk. An idle one goes to the lounge.
 | File attached for preview | Visit the Printer |
 | Ticket given to an agent (v2) | Visit the ticket machine, and show "Reading ticket #N" for 3 s after arrival |
 | Mail of an agent, also a declined ticket (v2) | Visit the mailbox with a letter in the hands, and drop it after arrival |
+| Work handed in (v2) | Bring a folder to the desk of the team lead, also if nobody sits there, and hand it over after arrival. Nothing without a lead, or if the lead hands in |
+| Work approved (v2) | Play the stamp sound. The employee does nothing, and can be away or gone |
 | Peer message | Visit the recipient and show a popup prefixed with `-> <name>: ` when the recipient is in the room |
 | Work tool | Refresh desk duty to 60 s |
 | Reply | Show the reply popup for a direct turn, or for an agent with no effective parent |
@@ -719,6 +722,7 @@ of rounding difference across math libraries.
 | `agent_fire.wav` | 52921 | 0.16 | 150 | Desk loses its previous nonzero ID | Falling filtered saw tones with vibrato |
 | `ticket_print.wav` | 54244 | 0.11 | 150 | A new ticket starts to come out of the machine | Small bell, four steps of the paper and its fall |
 | `mail_drop.wav` | 42778 | 0.1 | 150 | A letter goes into the slot of the mailbox | Paper in a slot, its fall on metal, and the flag |
+| `work_stamp.wav` | 7498 | 0.15 | 150 | Work is approved, by the user or by the team lead | Thud of a rubber stamp and the click of its handle |
 
 Window sounds choose at most one cue per frame in this priority order:
 new error text, send, folder opened, clock opened, other panel opened
