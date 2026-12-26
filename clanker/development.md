@@ -36,7 +36,14 @@ nix flake update nixpkgs-clis
 
 ## Checks
 
-The `ci` shell draws without a graphics card.
+This runs all checks: builds, tests on Linux and in Wine, packages and pictures. It takes about six
+minutes and uses all cores, so run only one at a time. The logs go to `target/check`:
+
+```fish
+tools/check.sh
+```
+
+For a single part, use the commands below. The `ci` shell draws without a graphics card.
 
 ```fish
 nix develop .#ci --command cargo fmt --all --check
