@@ -20,7 +20,7 @@ const UNSAVED: &str = "Save or discard your changes first.";
 
 const DELETE_JOB: &str = "\u{d7} Delete";
 /// Beside each window, but in the room.
-const OUTSIDE: Point = Point { x: 2.0, y: 2.0 };
+pub const OUTSIDE: Point = Point { x: 2.0, y: 2.0 };
 const THEMES: [&str; 3] = ["warm-amber", "phosphor-green", "retro-90s"];
 /// More rows than a window shows.
 const LINES: usize = 200;

@@ -1,5 +1,4 @@
 //! The window of the mailbox: all mails, and one of them with its messages and the editor for a reply.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -47,18 +46,37 @@ struct Draft {
     sending: Option<Receiver<Result<(), String>>>,
 }
 
+/// What the window shows. It comes back when the user goes back to the window.
+#[derive(Debug, Default)]
+pub struct View {
+    /// `None` until the first frame.
+    selected: Option<MailId>,
+    list: ListState,
+    shows_archived: bool,
+    chain: Chain,
+    /// The window opened only for the reply to this mail. The end of the reply goes back.
+    returns: Option<MailId>,
+}
+
+impl View {
+    pub fn mail(&self) -> Option<MailId> {
+        self.selected
+    }
+
+    /// The reply ended. Returns true if the user must go back.
+    fn end_reply(&mut self, mail: MailId) -> bool {
+        self.returns.take_if(|returns| *returns == mail).is_some() && self.selected == Some(mail)
+    }
+}
+
 /// The state of the window. It stays when the window closes, so that no text gets lost.
 #[derive(Debug, Default)]
 pub struct Mails {
-    /// `None` until the first frame.
-    selected: Option<MailId>,
+    view: View,
     /// The open replies.
     drafts: BTreeMap<MailId, Draft>,
-    list: ListState,
-    shows_archived: bool,
     /// The question about the selected mail is open.
     confirms_delete: bool,
-    chain: Chain,
 }
 
 /// The user sees the mail now.
@@ -75,28 +93,62 @@ pub fn mark_read(place: &Place, view: &MailView, message: &mut Message) {
 impl Mails {
     /// The window opens. It shows the open draft, or the newest mail.
     pub fn open(&mut self) {
-        self.select(self.selected.filter(|mail| self.drafts.contains_key(mail)));
+        self.view.returns = None;
+        self.select(
+            self.view
+                .selected
+                .filter(|mail| self.drafts.contains_key(mail)),
+        );
     }
 
     pub fn show(&mut self, mail: MailId) {
         self.select(Some(mail));
     }
 
+    /// Another window opens. An open question is then answered with no.
+    pub fn leave(&mut self) -> View {
+        self.confirms_delete = false;
+        let next = View {
+            selected: self.view.selected,
+            list: self.view.list,
+            shows_archived: self.view.shows_archived,
+            ..View::default()
+        };
+        std::mem::replace(&mut self.view, next)
+    }
+
+    /// The user goes back. A mail that is gone is not an error.
+    pub fn restore(&mut self, view: View) {
+        self.view = view;
+        if let Some(draft) = self.selected_draft() {
+            draft.composer.resume();
+        }
+    }
+
+    fn selected_draft(&mut self) -> Option<&mut Draft> {
+        self.drafts.get_mut(&self.view.selected?)
+    }
+
     fn select(&mut self, mail: Option<MailId>) {
-        self.selected = mail;
+        self.view.selected = mail;
         self.confirms_delete = false;
     }
 
+    /// Show a mail only for a reply. Send and Cancel go back.
+    pub fn reply_and_return(&mut self, place: &Place, mail: MailId) {
+        self.reply(place, mail);
+        self.view.returns = Some(mail);
+    }
+
     /// Show a mail with the editor for a reply.
-    pub fn reply(&mut self, place: &Place, mail: MailId) {
+    fn reply(&mut self, place: &Place, mail: MailId) {
         self.show(mail);
-        self.draft(place, mail);
-        self.chain.go_up();
+        self.draft(place, mail).composer.resume();
+        self.view.chain.go_up();
     }
 
     fn draft(&mut self, place: &Place, mail: MailId) -> &mut Draft {
         self.confirms_delete = false;
-
         self.drafts.entry(mail).or_insert_with(|| Draft {
             composer: Composer::reply(&place.view.path),
             sending: None,
@@ -108,15 +160,14 @@ impl Mails {
         if std::mem::take(&mut self.confirms_delete) {
             return true;
         }
-
-        let draft = self.selected.and_then(|mail| self.drafts.get_mut(&mail));
+        let draft = self.selected_draft();
         draft.is_some_and(|draft| draft.composer.escape())
     }
 
     /// Another thread still reads a file for the window.
     pub fn is_loading(&self) -> bool {
-        let draft = self.selected.and_then(|mail| self.drafts.get(&mail));
-        self.chain.is_loading() || draft.is_some_and(|draft| draft.composer.is_loading())
+        let draft = self.view.selected.and_then(|mail| self.drafts.get(&mail));
+        self.view.chain.is_loading() || draft.is_some_and(|draft| draft.composer.is_loading())
     }
 
     pub fn update(&mut self, ui: &mut Ui, frame: Frame) {
@@ -128,7 +179,9 @@ impl Mails {
             go,
             ..
         } = frame;
-        self.finish_replies(message);
+        if self.finish_replies(message) {
+            *go = Some(Go::Back);
+        }
         // A new message can be newer than the view of this frame.
         let floor = place.floor.view();
         let place = &Place {
@@ -146,7 +199,7 @@ impl Mails {
         let x = list.right() + 2.0 * GAP as f32;
         let pane = Rect::new(x, body.y, body.right() - x, body.height);
         self.draw_list(ui, place, list, message);
-        if let Some(view) = self.selected.and_then(|mail| mails.get(mail)) {
+        if let Some(view) = self.view.selected.and_then(|mail| mails.get(mail)) {
             if ui.accept {
                 mark_read(place, view, message);
             }
@@ -154,14 +207,18 @@ impl Mails {
         }
     }
 
-    fn finish_replies(&mut self, message: &mut Message) {
-        self.drafts.retain(|_, draft| {
+    /// Returns true if the window must go back.
+    fn finish_replies(&mut self, message: &mut Message) -> bool {
+        let mut goes_back = false;
+        let view = &mut self.view;
+        self.drafts.retain(|mail, draft| {
             let Some(sending) = &draft.sending else {
                 return true;
             };
             match sending.try_recv() {
                 Ok(Ok(())) => {
                     message.clear();
+                    goes_back |= view.end_reply(*mail);
                     return false;
                 }
                 Ok(Err(error)) => message.error(error),
@@ -171,6 +228,7 @@ impl Mails {
             draft.sending = None;
             true
         });
+        goes_back
     }
 
     /// Files that the user drops go to the reply.
@@ -179,7 +237,7 @@ impl Mails {
             return;
         }
         let files: Vec<PathBuf> = ui.input.take_files();
-        let Some(mail) = self.selected.filter(|_| !files.is_empty()) else {
+        let Some(mail) = self.view.selected.filter(|_| !files.is_empty()) else {
             return;
         };
         let draft = self.draft(place, mail);
@@ -191,13 +249,17 @@ impl Mails {
     }
 
     fn is_listed(&self, view: &MailView) -> bool {
-        self.shows_archived || !view.mail.archived
+        self.view.shows_archived || !view.mail.archived
     }
 
     fn find_mail(&mut self, mails: &MailsView) {
         // A mail that went away takes its reply with it.
         self.drafts.retain(|mail, _| mails.get(*mail).is_some());
-        if self.selected.is_none_or(|mail| mails.get(mail).is_none()) {
+        if self
+            .view
+            .selected
+            .is_none_or(|mail| mails.get(mail).is_none())
+        {
             let mut newest = mails.mails.iter();
             let newest = newest.find(|view| self.is_listed(view));
             self.select(newest.map(|view| view.mail.id));
@@ -205,7 +267,7 @@ impl Mails {
     }
 
     fn draw_header(&mut self, ui: &mut Ui, header: Rect) {
-        let label = if self.shows_archived {
+        let label = if self.view.shows_archived {
             HIDE_ARCHIVED
         } else {
             SHOW_ARCHIVED
@@ -215,8 +277,8 @@ impl Mails {
             ..header
         };
         if ui.button(label, "", toggle, true, ButtonKind::Plain) {
-            self.shows_archived = !self.shows_archived;
-            self.list.scroll = 0;
+            self.view.shows_archived = !self.view.shows_archived;
+            self.view.list.scroll = 0;
         }
     }
 
@@ -225,12 +287,12 @@ impl Mails {
         let shown: Vec<&MailView> = all.iter().filter(|view| self.is_listed(view)).collect();
         let selected = shown
             .iter()
-            .position(|view| Some(view.mail.id) == self.selected);
-        self.list.selected = selected;
-        let draft = self.selected.and_then(|mail| self.drafts.get(&mail));
+            .position(|view| Some(view.mail.id) == self.view.selected);
+        self.view.list.selected = selected;
+        let draft = self.view.selected.and_then(|mail| self.drafts.get(&mail));
         let keys = draft.is_none_or(|draft| !draft.composer.has_focus());
         let height = 2 * (ui.line + ROW_PAD);
-        let list = ui.high_list(area, shown.len(), height, keys, &mut self.list);
+        let list = ui.high_list(area, shown.len(), height, keys, &mut self.view.list);
         if shown.is_empty() {
             let mut row = list.row(0);
             row.x += ui.cell as f32;
@@ -239,7 +301,7 @@ impl Mails {
             let color = ui.theme.muted;
             ui.label(if all.is_empty() { EMPTY } else { ALL_HIDDEN }, row, color);
         }
-        let mut next = self.list.selected;
+        let mut next = self.view.list.selected;
         for (i, view) in shown.iter().enumerate().take(list.end).skip(list.first) {
             let row = list.row(i);
             draw_row(ui, place, view, row, Some(i) == selected);
@@ -282,7 +344,7 @@ impl Mails {
         };
         space.height -= button + gap;
         let Some(draft) = draft else {
-            if let Some(file) = self.chain.draw(ui, place.view, view, space, None) {
+            if let Some(file) = self.view.chain.draw(ui, place.view, view, space, None) {
                 *go = Some(Go::File(file));
             }
             self.draw_buttons(ui, place, view, row, message);
@@ -306,7 +368,7 @@ impl Mails {
             takes_wheel,
             draw: &mut draw,
         };
-        let file = self.chain.draw(ui, place.view, view, space, Some(top));
+        let file = self.view.chain.draw(ui, place.view, view, space, Some(top));
         if let Some(file) = file {
             *go = Some(Go::File(file));
         }
@@ -320,11 +382,14 @@ impl Mails {
         let sends = ui.button(SEND, "", send, is_ready, ButtonKind::Primary);
         draft.composer.release(ui, area, held);
         if draft.composer.take_change() {
-            self.chain.go_up();
+            self.view.chain.go_up();
         }
         if cancels {
             message.clear();
             self.drafts.remove(&mail.id);
+            if self.view.end_reply(mail.id) {
+                *go = Some(Go::Back);
+            }
         } else if sends {
             message.clear();
             let form = draft.composer.message();
@@ -375,7 +440,7 @@ impl Mails {
                 archived,
             };
             let done = message.execute(place, Command::Mail(change)).is_some();
-            if done && archived && !self.shows_archived {
+            if done && archived && !self.view.shows_archived {
                 self.select(next);
             }
         }

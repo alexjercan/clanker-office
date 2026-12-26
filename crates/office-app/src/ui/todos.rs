@@ -1,5 +1,4 @@
 //! The whiteboard: the to-dos of all agents, and a form for one of them.
-
 use office_core::api::{Command, Outcome};
 use office_core::ids::{AgentId, TodoId};
 use office_core::todo::{Todo, TodoChange, TodoFields, TodoStatus, TodoTree};
@@ -237,7 +236,7 @@ impl Board {
 
     /// Show a to-do. Returns false if the form has changes that are not saved.
     pub fn open(&mut self, todo: TodoId) -> bool {
-        let is_free = self.form.selected() == Some(todo) || !self.form.has_changes();
+        let is_free = self.can_show(todo);
         if is_free {
             self.show(Subject::Todo(todo));
             // A completed to-do can be hidden.
@@ -248,6 +247,39 @@ impl Board {
 
     fn show(&mut self, subject: Subject) {
         self.form = Form::show(subject);
+    }
+
+    pub fn todo(&self) -> Option<TodoId> {
+        self.form.selected()
+    }
+
+    /// Changes that are not saved keep the form at its to-do.
+    pub fn can_show(&self, todo: TodoId) -> bool {
+        self.todo() == Some(todo) || !self.form.has_changes()
+    }
+
+    /// Another window opens. An open question is then answered with no. Changes that are not saved stay here.
+    pub fn leave(&mut self) -> Self {
+        self.form.confirms_delete = false;
+        self.clone()
+    }
+
+    /// The user goes back. A to-do that is gone is not an error here. Returns false if the form has newer
+    /// changes of another subject. They must not get lost.
+    pub fn restore(&mut self, old: Self, todos: &TodoTree) -> bool {
+        let has_changes = self.form.has_changes();
+        let is_free = !has_changes || self.form.subject == old.form.subject;
+        // The user can save or discard old changes in the meantime.
+        let form = if has_changes || old.form.has_changes() {
+            std::mem::take(&mut self.form)
+        } else {
+            old.form
+        };
+        *self = Self { form, ..old };
+        if self.todo().is_some_and(|todo| todos.get(todo).is_none()) {
+            self.show(Subject::Nothing);
+        }
+        is_free
     }
 
     pub fn update(&mut self, ui: &mut Ui, frame: Frame) {

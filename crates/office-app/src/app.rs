@@ -62,6 +62,7 @@ struct Floor {
     mailbox: Mailbox,
     plates: Nameplates,
     bubble: Option<Bubble>,
+    /// In front of the window that opened it.
     computer: Option<Computer>,
     approval: Option<Approval>,
     prop: Option<Prop>,
@@ -190,6 +191,11 @@ impl Floor {
         }
     }
 
+    /// The window that the user sees, and not the one behind a computer.
+    fn open_prop(&self) -> Option<&Prop> {
+        self.prop.as_ref().filter(|_| self.computer.is_none())
+    }
+
     fn close_windows(&mut self, settings: &dyn SettingsApi) {
         if let Some(mut bubble) = self.bubble.take() {
             bubble.chat.close(settings);
@@ -260,6 +266,11 @@ impl Floor {
 
     fn open_computer(&mut self, desk: Desk, settings: &dyn SettingsApi, elapsed: f64) {
         self.close_windows(settings);
+        self.show_computer(desk, settings, elapsed);
+    }
+
+    /// The window of a prop stays behind the computer.
+    fn show_computer(&mut self, desk: Desk, settings: &dyn SettingsApi, elapsed: f64) {
         let place = computer::Place {
             floor: &*self.api,
             settings,
@@ -361,7 +372,7 @@ impl App {
     }
 
     pub fn prop(&self) -> Option<&Prop> {
-        self.floors.get(&self.active?)?.prop.as_ref()
+        self.floors.get(&self.active?)?.open_prop()
     }
 
     pub fn clock(&self) -> Option<&Settings> {
@@ -372,7 +383,7 @@ impl App {
     pub fn is_loading(&self) -> bool {
         let floor = self.active.and_then(|active| self.floors.get(&active));
         floor.is_some_and(|floor| {
-            let prop = floor.prop.as_ref();
+            let prop = floor.open_prop();
             prop.is_some_and(|prop| prop.is_loading(&floor.memory))
         })
     }
@@ -629,14 +640,20 @@ impl App {
                 settings: &*self.settings,
                 view: &floor.view,
             };
-            if computer.update(&mut self.ui, &place) {
+            let prop = floor.prop.as_ref();
+            let back = prop.map(|prop| prop.name(&floor.memory, &floor.view));
+            let next = computer.update(&mut self.ui, &place, back.as_deref());
+            if next == computer::Next::Stay {
                 floor.computer = Some(computer);
             } else {
                 computer.close(&*self.settings);
             }
+            if next == computer::Next::Close {
+                floor.close_prop(&*self.settings);
+            }
             self.ui.accept = true;
-        }
-        if let Some(mut prop) = floor.prop.take() {
+            // The window behind it gets only the next input.
+        } else if let Some(mut prop) = floor.prop.take() {
             self.ui.accept = !self.has_start_window();
             let place = computer::Place {
                 floor: &*floor.api,
@@ -644,16 +661,16 @@ impl App {
                 view: &floor.view,
             };
             let next = prop.update(&mut self.ui, &place, &floor.sim, &mut floor.memory);
-            if next == Next::Stay {
-                floor.prop = Some(prop);
-            } else {
+            if next == Next::Close {
                 prop.close(&place, &mut floor.memory);
+            } else {
+                floor.prop = Some(prop);
             }
             if let Next::Chat(agent) = next
                 && let Some(agent) = floor.view.agent(agent)
             {
                 let desk = agent.summary.desk;
-                floor.open_computer(desk, &*self.settings, self.ui.clock.elapsed);
+                floor.show_computer(desk, &*self.settings, self.ui.clock.elapsed);
             }
             self.ui.accept = true;
         }

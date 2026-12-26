@@ -110,6 +110,7 @@ fn a_question_by_mail_does_not_stop_the_lead() {
     wait_ticket(&world, 1, "the ticket waits for the lead", |ticket| {
         matches!(ticket.state, TicketState::Planning { reply: Some(_), .. })
     });
+    // The window goes back to the ticket.
     sleep(MOMENT);
     screen.save("mail-answered");
     close(&screen);
@@ -187,6 +188,8 @@ fn a_refusal_comes_by_mail() {
     changes(&screen, PANE, || screen.click(RIGHT_BUTTON));
     screen.write("I want");
     sleep(MOMENT);
+    screen.save("mail-from-ticket");
+    changes(&screen, PANE, || screen.key("Escape"));
     close(&screen);
     open(&screen);
     screen.click(REPLY_FIELD);

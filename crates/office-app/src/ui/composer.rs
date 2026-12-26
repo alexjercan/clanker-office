@@ -1,5 +1,4 @@
 //! The editor for a Markdown text with attachments: a ticket with a title, or a reply in a chain of messages.
-
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -13,7 +12,6 @@ use office_core::ticket::{
 use super::canvas::Rect;
 use super::controls::{ButtonKind, FIELD_PAD};
 use super::document::{CHIP_ROWS, ChipAction, Chips, Document, File, Paper, is_image};
-
 use super::editor::Editor;
 use super::picker::{self, Picker};
 use super::todos::take_row;
@@ -247,6 +245,11 @@ impl Composer {
             folder: folder.to_owned(),
             ..Self::default()
         }
+    }
+
+    /// The user comes back to a reply, and can write on at the same place.
+    pub fn resume(&mut self) {
+        self.takes_focus = self.mode == Mode::Write && self.picker.is_none();
     }
 
     pub fn is_loading(&self) -> bool {

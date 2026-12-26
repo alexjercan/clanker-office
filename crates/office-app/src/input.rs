@@ -38,10 +38,20 @@ impl Modifiers {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
-    Key { key: Key, modifiers: Modifiers },
+    Key {
+        key: Key,
+        modifiers: Modifiers,
+    },
     Text(char),
-    Click { at: Point, modifiers: Modifiers },
-    Release { at: Point },
+    Click {
+        at: Point,
+        modifiers: Modifiers,
+    },
+    Release {
+        at: Point,
+    },
+    /// The back button of the mouse.
+    Back,
 }
 
 /// Keys that type text can share a frame. Any other key, such as Backspace or Ctrl+A, is a command.
@@ -63,6 +73,8 @@ pub struct Poll {
     /// The left button went up at `mouse`.
     pub release: bool,
     pub button_down: bool,
+    /// The back button of the mouse went down.
+    pub back: bool,
     pub mouse: Point,
     pub wheel: f32,
     /// Files that the user dropped on the window.
@@ -120,6 +132,7 @@ struct Frame {
     repeats: Vec<Key>,
     click: Option<Point>,
     release: Option<Point>,
+    back: bool,
     /// The button after the events of this frame. The button of a later event must not change a drag.
     button_down: bool,
     /// `None` without a press or text.
@@ -180,6 +193,10 @@ impl Input {
         if poll.release {
             self.push(Event::Release { at: poll.mouse });
         }
+        if poll.back {
+            self.push(Event::Back);
+        }
+
         self.held = poll.modifiers;
         self.has_moved |= self.mouse != poll.mouse;
         self.mouse = poll.mouse;
@@ -256,6 +273,13 @@ impl Input {
                         break;
                     }
                     frame.release = Some(at);
+                    true
+                }
+                Event::Back => {
+                    if !first {
+                        break;
+                    }
+                    frame.back = true;
                     true
                 }
             };
@@ -340,6 +364,11 @@ impl Input {
     /// The next character of this frame.
     pub fn take_character(&mut self) -> Option<char> {
         self.frame.text.pop_front()
+    }
+
+    /// The back button of the mouse went down in this frame.
+    pub fn back(&self) -> bool {
+        self.frame.back
     }
 
     /// The left button went down in this frame.
@@ -527,6 +556,22 @@ mod tests {
         input.begin_frame();
         assert!(!input.button_down() && input.mouse() == later);
         assert_eq!(text(&mut input), "a");
+    }
+
+    #[test]
+    fn the_back_button_waits_for_the_text() {
+        let mut input = Input::default();
+        input.push(Event::Text('a'));
+        input.add(Poll {
+            back: true,
+            ..Poll::default()
+        });
+        input.begin_frame();
+        assert!(!input.back() && input.is_waiting());
+        input.begin_frame();
+        assert!(input.back() && !input.clicked());
+        input.begin_frame();
+        assert!(!input.back());
     }
 
     /// The queue can drop the release. The drag must not stay open.

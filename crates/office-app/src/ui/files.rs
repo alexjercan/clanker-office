@@ -1,12 +1,11 @@
 //! The printer: all files that got into the office, with a preview of one of them.
-
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use office_core::api::{Command, FileChange};
 use office_core::ids::{FileId, MailId, TicketId};
 use office_core::mail::MailView;
-use office_core::printer::{FileData, FileView, NewFile};
+use office_core::printer::{FileData, FileView, NewFile, PrinterView};
 
 use super::canvas::{self, Draw, Picture, Rect};
 use super::clock::TimeFormat;
@@ -57,17 +56,29 @@ pub const FILE: &str = "File";
 
 type Adding = Receiver<Result<Vec<FileId>, String>>;
 
-/// The state of the printer window.
+/// What the window shows. It comes back when the user goes back to the window.
 #[derive(Debug, Default)]
-pub struct Files {
+pub struct View {
     /// `None` is the first file of the list.
     selected: Option<FileId>,
-    confirms_delete: bool,
     list: ListState,
     uses: Uses,
     viewer: Editor,
     document: Document,
     previewer: Previewer,
+}
+
+impl View {
+    pub fn file(&self) -> Option<FileId> {
+        self.selected
+    }
+}
+
+/// The state of the printer window.
+#[derive(Debug, Default)]
+pub struct Files {
+    view: View,
+    confirms_delete: bool,
     /// New files of the user. The engine copies them.
     adding: Vec<Adding>,
 }
@@ -99,12 +110,32 @@ impl Files {
         self.select(Some(file));
     }
 
+    /// Another window opens. An open question is then answered with no.
+    pub fn leave(&mut self) -> View {
+        self.confirms_delete = false;
+        let next = View {
+            selected: self.view.selected,
+            list: self.view.list,
+            ..View::default()
+        };
+        std::mem::replace(&mut self.view, next)
+    }
+
+    /// The user goes back. A file that is gone is not an error here.
+    pub fn restore(&mut self, view: View, printer: &PrinterView) {
+        self.view = view;
+        let file = self.view.selected;
+        if file.is_some_and(|file| printer.get(file).is_none()) {
+            self.select(None);
+        }
+    }
+
     fn select(&mut self, file: Option<FileId>) {
-        if self.selected != file {
-            self.selected = file;
-            self.uses = Uses::default();
-            self.viewer = Editor::default();
-            self.document = Document::default();
+        if self.view.selected != file {
+            self.view.selected = file;
+            self.view.uses = Uses::default();
+            self.view.viewer = Editor::default();
+            self.view.document = Document::default();
         }
         self.confirms_delete = false;
     }
@@ -115,15 +146,15 @@ impl Files {
     }
 
     pub fn is_loading(&self) -> bool {
-        self.previewer.is_loading() || !self.adding.is_empty()
+        self.view.previewer.is_loading() || !self.adding.is_empty()
     }
 
     /// The first visible row of the preview.
     pub fn scroll(&self) -> usize {
-        self.viewer.top
+        self.view.viewer.top
     }
 
-    /// The page has no row of buttons above it. `header` ends at the button that closes the window.
+    /// The page has no row of buttons. Its first row can be beside the button that closes the window.
     pub fn update(&mut self, ui: &mut Ui, frame: Frame) {
         let Frame {
             place,
@@ -150,7 +181,15 @@ impl Files {
         let Some(index) = index else { return };
         let x = left.right() + (2 * GAP) as f32;
         let area = Rect::new(x, body.y, body.right() - x, body.height);
-        let title = Rect::new(x, header.y, header.right() - x, header.height);
+        let title = Rect {
+            width: if header.y < body.y {
+                area.width
+            } else {
+                header.right() - x
+            },
+            height: header.height,
+            ..area
+        };
         let reply = &mut Reply { message, go };
         self.draw_file(ui, place, &files, index, (title, area), reply);
     }
@@ -206,16 +245,16 @@ impl Files {
         message: &mut Message,
     ) -> Option<usize> {
         let position = |id: FileId| files.iter().position(|view| view.file.id == id);
-        let selected = self.selected.and_then(position);
-        if self.selected.is_some() && selected.is_none() {
+        let selected = self.view.selected.and_then(position);
+        if self.view.selected.is_some() && selected.is_none() {
             message.error(GONE);
         }
-        self.list.selected = selected.or((!files.is_empty()).then_some(0));
-        let keys = !self.viewer.focused;
-        let mut next = draw_files(ui, files, area, keys, &mut self.list);
-        next = next.or(self.list.selected);
+        self.view.list.selected = selected.or((!files.is_empty()).then_some(0));
+        let keys = !self.view.viewer.focused;
+        let mut next = draw_files(ui, files, area, keys, &mut self.view.list);
+        next = next.or(self.view.list.selected);
         let id = next.map(|index| files[index].file.id);
-        if id != self.selected {
+        if id != self.view.selected {
             // The reason must stay visible.
             if selected.is_some() {
                 message.clear();
@@ -237,7 +276,7 @@ impl Files {
         let view = files[index];
         let file = &view.file;
         let gap = GAP as f32;
-        let preview = self.previewer.show(&view.path, ui.clock.elapsed);
+        let preview = self.view.previewer.show(&view.path, ui.clock.elapsed);
 
         let mut space = area;
         let color = ui.theme.heading;
@@ -271,7 +310,7 @@ impl Files {
                 width: space.width - indent,
                 height: line,
             };
-            let (used, go) = self.uses.update(ui, place, view, row);
+            let (used, go) = self.view.uses.update(ui, place, view, row);
             space.y += used - line;
             space.height -= used - line;
             *reply.go = go.or(*reply.go);
@@ -288,7 +327,7 @@ impl Files {
             ui,
             &file.name,
             preview,
-            (&mut self.viewer, &mut self.document),
+            (&mut self.view.viewer, &mut self.view.document),
             space,
         );
         let is_there = preview.is_some_and(|preview| preview.size.is_some());

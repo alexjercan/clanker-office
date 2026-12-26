@@ -30,21 +30,21 @@ const NOON: i64 = 43_200;
 /// The flag of the mailbox is up in the second frame of its sheet.
 const FLAG_UP: f32 = 64.0;
 
-fn text(body: &str) -> MailForm {
+pub fn text(body: &str) -> MailForm {
     MailForm {
         body: body.into(),
         ..MailForm::default()
     }
 }
 
-fn asks(body: &str) -> MailForm {
+pub fn asks(body: &str) -> MailForm {
     MailForm {
         needs_answer: true,
         ..text(body)
     }
 }
 
-fn with_file(body: &str, name: &str) -> MailForm {
+pub fn with_file(body: &str, name: &str) -> MailForm {
     let data = AttachmentData::New(FileData::Bytes(b"# Report".to_vec()));
     MailForm {
         attach: vec![NewAttachment {
@@ -55,7 +55,7 @@ fn with_file(body: &str, name: &str) -> MailForm {
     }
 }
 
-fn lines(count: usize) -> String {
+pub fn lines(count: usize) -> String {
     let lines: Vec<String> = (0..count).map(|i| format!("Line {i} of it")).collect();
     lines.join("\n\n")
 }
@@ -72,16 +72,16 @@ fn is_above(desktop: &Desktop, first: &str, second: &str) -> bool {
 }
 
 impl Desktop {
-    fn open_mail(&mut self) {
+    pub fn open_mail(&mut self) {
         self.open(&mailbox());
         assert!(self.is_mail());
     }
 
-    fn is_mail(&self) -> bool {
+    pub fn is_mail(&self) -> bool {
         matches!(self.app.prop().unwrap().page(), Page::Mail)
     }
 
-    fn open_ticket(&mut self, title: &str) {
+    pub fn open_ticket(&mut self, title: &str) {
         let kind = PropKind::Machine(builtin::id::TICKETS.parse().unwrap(), Bay::TICKETS);
         self.open(&kind);
         self.press(TICKET, title);
@@ -535,7 +535,7 @@ fn the_ticket_shows_its_question() {
     assert_eq!(view.mails.get(mail).unwrap().mail.last().body, "JSON");
     let status = view.tickets.get(TicketId::new(1).unwrap()).unwrap().status;
     assert_eq!(status, TicketStatus::Planning);
-    desktop.press(TICKET, "#1");
+    // The end of the reply goes back to the ticket.
     desktop.sees(&["[~] #1 Export"]);
     assert!(!desktop.shows("CSV or JSON?"));
 }
@@ -572,7 +572,6 @@ fn a_done_ticket_shows_its_report() {
     desktop.press(CHIP, "report.md");
     assert!(matches!(desktop.app.prop().unwrap().page(), Page::Printer));
     desktop.key(Key::KEY_ESCAPE);
-    desktop.open_ticket("Footer");
     desktop.press("Reply", "");
     assert!(desktop.is_mail());
     desktop.sees(&["Reply to Ada", "All pages are right."]);

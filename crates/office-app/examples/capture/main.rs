@@ -3,6 +3,7 @@
 //! The reference pictures show version 1. Each scene is drawn two times: with the furniture of version 1,
 //! which must give the same pixels, and with the room of version 2.
 
+mod back;
 mod coffee;
 #[path = "../../tests/common/mod.rs"]
 mod common;
@@ -47,6 +48,7 @@ use raylib::prelude::{
     Rectangle,
 };
 
+use crate::back::BACK_SCENES;
 use crate::coffee::COFFEE_SCENES;
 use crate::common::{agent, agent_id};
 use crate::compare::{Comparison, Reference};
@@ -704,6 +706,7 @@ fn all_scenes() -> impl Iterator<Item = &'static Scene> {
         .chain(PRINTER_SCENES)
         .chain(MAIL_ROOMS)
         .chain(MAIL_SCENES)
+        .chain(BACK_SCENES)
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -750,7 +753,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             .chain(TICKET_SCENES)
             .chain(PRINTER_SCENES)
             .chain(MAIL_ROOMS)
-            .chain(MAIL_SCENES);
+            .chain(MAIL_SCENES)
+            .chain(BACK_SCENES);
         if new_scenes.any(|new| new.name == scene.name) {
             if !is_fit {
                 let mut shot = Shot::new(&studio, scene, Layout::Second);

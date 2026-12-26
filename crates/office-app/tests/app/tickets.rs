@@ -41,7 +41,7 @@ fn todo(number: u32) -> TodoId {
     TodoId::new(number).unwrap()
 }
 
-fn form(title: &str, body: &str) -> TicketForm {
+pub fn form(title: &str, body: &str) -> TicketForm {
     TicketForm {
         title: title.into(),
         body: body.into(),

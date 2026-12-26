@@ -1,5 +1,6 @@
 //! The complete user interface on fixture data, without a window. The canvas tells what the user sees.
 
+mod back;
 mod building;
 mod coffee;
 #[path = "../common/mod.rs"]

@@ -708,7 +708,7 @@ Bar of the skills list.
 
 "Fire..." is at the left of the footer in the danger colors. It changes the
 footer to "Fire Name?" with Keep and a solid red "Yes, fire". A gap of 12 columns
-keeps the two apart. Escape closes the computer, and the employee stays. A
+keeps the two apart. Escape leaves the computer, and the employee stays. A
 working employee also stays: "Wait for the agent to stop before
 deleting it.".
 
@@ -732,7 +732,8 @@ Computer of an away employee.
 ## 3. Whiteboard
 
 Source: `office_ui_todos.c`. Case label: "WHITEBOARD". Screen: 116 x 27 cells,
-as for all prop windows. X, Escape, or a click outside closes it.
+as for all prop windows. X, Escape, or a click outside closes it. If another window
+opened it, see [14. Way back](#14-way-back).
 
 Hierarchy with all status marks, and the editor.
 
@@ -840,7 +841,8 @@ them. This command draws all states in the 3 themes as
 nix develop .#ci --command tools/capture.sh
 ```
 
-The window has no counts, filters, hints or explanations.
+The window has no counts, filters, hints or explanations. It has no toolbar. Only the
+button of [14. Way back](#14-way-back) adds a row at the top.
 
 ### 4.1 List
 
@@ -1353,7 +1355,9 @@ Loader status bar.
 | Context | Input | Result |
 | --- | --- | --- |
 | Room | `1` to `8` | Open the computer of the desk |
-| Any window | Escape, X, click outside | Close an open menu first, then the window. At the whiteboard and the directory, Escape answers an open question with Keep first |
+| Any window | Escape | Close an open menu or list, or answer an open question with Keep. Else go back one window. The first window closes |
+| Any window | X, click outside | Close all windows. A click outside closes an open menu first |
+| Any window | Back button of the mouse | Go back one window. The first window stays |
 | Startup directory | Escape | Keep, if an evict question shows. The screen does not close |
 | Composer | Enter / Shift+Enter | Send / new line |
 | Composer | Ctrl+R | Start or stop dictation |
@@ -1445,8 +1449,6 @@ the ticket or gave no result, the last tab is Declined or "Needs you".
 
 - The mail is the same as in the mail window, and it is then read. Reply opens the mail
   window with the reply. See [13. Mail](#13-mail).
-
-
 - An image of the text shows in its place. Another file is a small button. A click on
   one of them opens the Printer at that file. A link to a file that is not there shows "Missing attachment: <name>".
 - A line of the text is also a line of the view.
@@ -1538,3 +1540,40 @@ the files, "Attach...", Cancel and Send (primary).
 - While Office copies the files, the reply is disabled. An error shows at the bottom of the
   window, and the reply stays.
 - The draft of each mail stays in memory if the window closes.
+- If Reply of a ticket opened the window, Send and Cancel go back to the ticket. After an
+  error, the reply stays open.
+
+## 14. Way back
+
+New in v2, so it has no reference picture. Source: `ui/prop.rs`, and `ui/computer.rs` for
+the computer. The command of section 12 draws the buttons in the 3 themes as
+`target/captures/v2/v2-back-*.png`.
+
+A window that opened from another window has a button at its top left with the name of the
+place before. It has no other text. A window that opened from the room has no button and no
+empty space for it.
+
+| Place before | Button |
+| --- | --- |
+| Tickets with a ticket | `< Ticket #11` |
+| Tickets with a new ticket, or the ticket is gone | `< Tickets` |
+| Mail | `< Mail` |
+| Printer | `< Printer` |
+| Whiteboard | `< Whiteboard` |
+
+The button, Escape and the back button of the mouse do the same. Escape first closes a menu
+or a list, or answers a question. In the first window, Escape closes it, and the back button
+of the mouse does nothing. X and a click outside close all windows, from each depth.
+
+- The way back restores the place: the entry, the tab, the scroll positions, "Show archived",
+  "Hide done" and "Hide completed". An open reply has its text, its cursor and its files.
+- The places are a stack. A link to the entry directly before in the stack is the same as the
+  button, so Mail > Printer > Mail does not grow. Another entry is a new place, also in the
+  same window. Reply of a ticket is always a new place, because its end goes back.
+- An entry that is gone gives no error. The window then opens as without a selection.
+- Unsaved changes at the Whiteboard never get lost. If the way back finds newer changes of
+  another to-do, it shows them with "Save or discard your changes first.". "Show on
+  whiteboard" for another to-do also goes back to the changes with this message.
+- "Open chat with <name>" opens the computer in front of the Tickets window. If the agent is
+  gone, the ticket shows again. The computer has no link to another window.
+- A window from the room, or another floor, starts with an empty stack.

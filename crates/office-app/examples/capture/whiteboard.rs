@@ -30,7 +30,7 @@ impl Stage {
         self.floor.change_todos(change).unwrap();
     }
 
-    fn open_board(&mut self) {
+    pub fn open_board(&mut self) {
         self.open_prop(BOARD);
     }
 

@@ -16,8 +16,8 @@ use crate::tickets::{
 use office_core::machine::Facing::Down;
 
 const MAIL: &str = "Mail";
-const REPLY: &str = "Reply";
-const TICKET: &str = "Ticket";
+pub const REPLY: &str = "Reply";
+pub const TICKET: &str = "Ticket";
 const QUESTION: &str = "Which export format?";
 const THEME: &str = "Can I remove the old theme?";
 const FIRST: &str = "The project has **CSV** and **JSON** already. Which new format do you want?\n\n\
@@ -102,7 +102,7 @@ impl Stage {
         self.floor.execute(change).unwrap();
     }
 
-    fn open_mail(&mut self) {
+    pub fn open_mail(&mut self) {
         self.open_prop(mailbox());
     }
 }

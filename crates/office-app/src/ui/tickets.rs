@@ -1,5 +1,4 @@
 //! The window of the Tickets machine: all tickets, one of them with its stages, and the editor for a new one.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -21,7 +20,6 @@ use super::computer::Place;
 use super::controls::{ButtonKind, ListState, Scroll};
 use super::document::{ChipAction, Chips, Document, File, Paper};
 use super::mails::{self, REPLY};
-
 use super::menu::Menu;
 use super::prop::{Frame, Go, Message, agent_name, agents_by_desk};
 use super::todos::{self, take_row};
@@ -140,28 +138,43 @@ struct Steps {
     scroll: Scroll,
 }
 
-/// The state of the window. It stays when the window closes, so that no text gets lost.
+/// What the window shows. It comes back when the user goes back to the window.
 #[derive(Debug, Default)]
-pub struct Tickets {
+pub struct View {
     /// `None` until the first frame.
     subject: Option<Subject>,
     /// The tab of the user. `None` follows the status.
     stage: Option<TicketStatus>,
-    drafts: BTreeMap<Option<TicketId>, Draft>,
     list: ListState,
     hides_done: bool,
-    confirms_delete: bool,
-    menu: Option<Menu>,
     chips: Chips,
     document: Document,
     gallery: Gallery,
-    /// The last frame showed the files of the gallery, so they still load.
-    shows_files: bool,
     steps: Steps,
     /// The mail with the question, the reason or the report.
     chain: Chain,
-    shows_mail: bool,
     todos_scroll: Scroll,
+}
+
+impl View {
+    pub fn ticket(&self) -> Option<TicketId> {
+        match self.subject {
+            Some(Subject::Ticket(id)) => Some(id),
+            Some(Subject::Draft(_)) | None => None,
+        }
+    }
+}
+
+/// The state of the window. It stays when the window closes, so that no text gets lost.
+#[derive(Debug, Default)]
+pub struct Tickets {
+    view: View,
+    drafts: BTreeMap<Option<TicketId>, Draft>,
+    confirms_delete: bool,
+    menu: Option<Menu>,
+    /// The last frame showed the files of the gallery, so they still load.
+    shows_files: bool,
+    shows_mail: bool,
 }
 
 /// The part of the history after the last start of the ticket.
@@ -362,8 +375,8 @@ fn by(place: &Place, agent: Option<AgentId>, time: &str) -> String {
 impl Tickets {
     /// The window opens. It shows the newest ticket, or the open draft.
     pub fn open(&mut self) {
-        if !matches!(self.subject, Some(Subject::Draft(_))) {
-            self.subject = None;
+        if !matches!(self.view.subject, Some(Subject::Draft(_))) {
+            self.view.subject = None;
         }
     }
 
@@ -371,13 +384,39 @@ impl Tickets {
         self.select(Subject::Ticket(ticket));
     }
 
+    pub fn view(&self) -> &View {
+        &self.view
+    }
+
+    /// Another window opens. An open question is then answered with no.
+    pub fn leave(&mut self) -> View {
+        self.confirms_delete = false;
+        self.menu = None;
+        let next = View {
+            subject: self.view.subject,
+            list: self.view.list,
+            hides_done: self.view.hides_done,
+            ..View::default()
+        };
+        std::mem::replace(&mut self.view, next)
+    }
+
+    /// The user goes back. A ticket that is gone is not an error here.
+    pub fn restore(&mut self, view: View, tickets: &TicketsView) {
+        self.view = view;
+        let ticket = self.view.ticket();
+        if ticket.is_some_and(|ticket| tickets.get(ticket).is_none()) {
+            self.view.subject = None;
+        }
+    }
+
     fn select(&mut self, subject: Subject) {
-        if self.subject != Some(subject) {
-            self.subject = Some(subject);
-            self.stage = None;
-            self.chips = Chips::default();
-            self.document = Document::default();
-            self.todos_scroll = Scroll::default();
+        if self.view.subject != Some(subject) {
+            self.view.subject = Some(subject);
+            self.view.stage = None;
+            self.view.chips = Chips::default();
+            self.view.document = Document::default();
+            self.view.todos_scroll = Scroll::default();
         }
         self.confirms_delete = false;
     }
@@ -386,7 +425,7 @@ impl Tickets {
     pub fn keep(&mut self) -> bool {
         let asked = std::mem::take(&mut self.confirms_delete);
         let opened = self.menu.take().is_some();
-        let draft = match self.subject {
+        let draft = match self.view.subject {
             Some(Subject::Draft(id)) => self.drafts.get_mut(&id),
             _ => None,
         };
@@ -395,10 +434,10 @@ impl Tickets {
 
     /// Another thread still reads a file for the window.
     pub fn is_loading(&self) -> bool {
-        let is_open = |id: &Option<TicketId>| self.subject == Some(Subject::Draft(*id));
+        let is_open = |id: &Option<TicketId>| self.view.subject == Some(Subject::Draft(*id));
         let mut drafts = self.drafts.iter();
-        (self.shows_files && self.gallery.is_loading())
-            || (self.shows_mail && self.chain.is_loading())
+        (self.shows_files && self.view.gallery.is_loading())
+            || (self.shows_mail && self.view.chain.is_loading())
             || drafts.any(|(id, draft)| is_open(id) && draft.composer.is_loading())
     }
 
@@ -435,7 +474,7 @@ impl Tickets {
         let x = list.right() + 2.0 * GAP as f32;
         let pane = Rect::new(x, body.y, body.right() - x, body.height);
         self.draw_list(ui, tickets, list, message);
-        match self.subject {
+        match self.view.subject {
             Some(Subject::Ticket(id)) => {
                 if let Some(view) = tickets.get(id) {
                     self.draw_ticket(ui, place, view, pane, &mut Effects { message, go });
@@ -477,7 +516,7 @@ impl Tickets {
         for (id, ticket) in saved {
             self.drafts.remove(&id);
             message.clear();
-            if self.subject == Some(Subject::Draft(id)) {
+            if self.view.subject == Some(Subject::Draft(id)) {
                 self.select(Subject::Ticket(ticket));
             }
         }
@@ -500,7 +539,7 @@ impl Tickets {
         if files.is_empty() {
             return;
         }
-        let draft = match self.subject {
+        let draft = match self.view.subject {
             Some(Subject::Draft(id)) if self.drafts.contains_key(&id) => {
                 self.drafts.entry(id).or_default()
             }
@@ -514,11 +553,11 @@ impl Tickets {
     }
 
     fn is_listed(&self, view: &TicketView) -> bool {
-        !self.hides_done || !is_ended(view.status)
+        !self.view.hides_done || !is_ended(view.status)
     }
 
     fn find_subject(&mut self, tickets: &TicketsView, message: &mut Message) {
-        let is_there = match self.subject {
+        let is_there = match self.view.subject {
             None => false,
             Some(Subject::Draft(id)) => self.drafts.contains_key(&id),
             Some(Subject::Ticket(id)) => {
@@ -532,7 +571,7 @@ impl Tickets {
         if !is_there {
             let mut newest = tickets.tickets.iter().rev();
             let newest = newest.find(|view| self.is_listed(view));
-            self.subject = None;
+            self.view.subject = None;
             if let Some(newest) = newest {
                 self.select(Subject::Ticket(newest.ticket.id));
             }
@@ -549,7 +588,7 @@ impl Tickets {
         if ui.button(NEW, "", add, true, ButtonKind::Primary) {
             self.new_draft(place);
         }
-        let filter = if self.hides_done {
+        let filter = if self.view.hides_done {
             SHOW_DONE
         } else {
             HIDE_DONE
@@ -560,13 +599,13 @@ impl Tickets {
             ..header
         };
         if ui.button(filter, "", toggle, true, ButtonKind::Plain) {
-            self.hides_done = !self.hides_done;
-            self.list.scroll = 0;
+            self.view.hides_done = !self.view.hides_done;
+            self.view.list.scroll = 0;
             let tickets = &place.view.tickets;
-            if let Some(Subject::Ticket(id)) = self.subject
+            if let Some(Subject::Ticket(id)) = self.view.subject
                 && tickets.get(id).is_some_and(|view| !self.is_listed(view))
             {
-                self.subject = None;
+                self.view.subject = None;
             }
         }
         // The selector gets narrow before the label goes away.
@@ -622,14 +661,14 @@ impl Tickets {
     fn draw_list(&mut self, ui: &mut Ui, tickets: &TicketsView, area: Rect, message: &mut Message) {
         let all = tickets.tickets.iter().rev();
         let shown: Vec<&TicketView> = all.filter(|view| self.is_listed(view)).collect();
-        let selected = match self.subject {
+        let selected = match self.view.subject {
             Some(Subject::Ticket(id)) => shown.iter().position(|view| view.ticket.id == id),
             _ => None,
         };
-        self.list.selected = selected;
-        let keys = !matches!(self.subject, Some(Subject::Draft(_)));
+        self.view.list.selected = selected;
+        let keys = !matches!(self.view.subject, Some(Subject::Draft(_)));
         let height = ui.line + LIST_LEADING;
-        let list = ui.high_list(area, shown.len(), height, keys, &mut self.list);
+        let list = ui.high_list(area, shown.len(), height, keys, &mut self.view.list);
         if shown.is_empty() {
             let is_empty = tickets.tickets.is_empty();
             let mut row = list.row(0);
@@ -638,7 +677,7 @@ impl Tickets {
             let color = ui.theme.muted;
             ui.label(if is_empty { EMPTY } else { ALL_HIDDEN }, row, color);
         }
-        let mut next = self.list.selected;
+        let mut next = self.view.list.selected;
         for (i, view) in shown.iter().enumerate().take(list.end).skip(list.first) {
             let row = list.row(i);
             draw_ticket_row(ui, view, row, Some(i) == selected);
@@ -682,7 +721,7 @@ impl Tickets {
                 self.drafts.remove(&id);
                 match id {
                     Some(id) => self.select(Subject::Ticket(id)),
-                    None => self.subject = None,
+                    None => self.view.subject = None,
                 }
             }
         }
@@ -749,7 +788,7 @@ impl Tickets {
             mails::mark_read(place, mail, effects.message);
         }
         self.shows_mail = true;
-        if let Some(file) = self.chain.draw(ui, place.view, mail, space, None) {
+        if let Some(file) = self.view.chain.draw(ui, place.view, mail, space, None) {
             *effects.go = Some(Go::File(file));
         }
     }
@@ -821,7 +860,7 @@ impl Tickets {
                 if button(TRY_AGAIN, kind) {
                     let change = TicketChange::Retry { ticket: ticket.id };
                     effects.message.execute(place, Command::Ticket(change));
-                    self.stage = None;
+                    self.view.stage = None;
                 }
             }
         }
@@ -845,7 +884,7 @@ impl Tickets {
         let change = TicketChange::Delete { ticket: id };
         if confirmed && message.execute(place, Command::Ticket(change)).is_some() {
             self.drafts.remove(&Some(id));
-            self.subject = None;
+            self.view.subject = None;
             self.confirms_delete = false;
         }
     }
@@ -854,8 +893,8 @@ impl Tickets {
     fn draw_stages(&mut self, ui: &mut Ui, view: &TicketView, row: Rect) -> TicketStatus {
         let (stages, reached) = stages(view);
         let is_reached = |stage: &TicketStatus| stages[..reached].contains(stage);
-        self.stage = self.stage.filter(is_reached);
-        let open = self.stage.unwrap_or(view.status);
+        self.view.stage = self.view.stage.filter(is_reached);
+        let open = self.view.stage.unwrap_or(view.status);
         // The current stage has no mark, but the last one can be finished too.
         let is_finished = |stage: TicketStatus| {
             is_reached(&stage) && (stage != view.status || stage == TicketStatus::Done)
@@ -894,7 +933,7 @@ impl Tickets {
                 ButtonKind::Plain
             };
             if ui.button(&label, "", area, is_reached(stage), kind) {
-                self.stage = (*stage != view.status).then_some(*stage);
+                self.view.stage = (*stage != view.status).then_some(*stage);
                 self.confirms_delete = false;
             }
             if label.starts_with(REACHED_MARK) {
@@ -937,7 +976,7 @@ impl Tickets {
             draw_facts(ui, &mut space, &facts);
         }
         let paths = view.attachments.iter().map(|file| file.path.as_path());
-        self.gallery.show(paths, ui.clock.elapsed);
+        self.view.gallery.show(paths, ui.clock.elapsed);
         self.shows_files = true;
         let files: Vec<File> = view
             .attachments
@@ -945,10 +984,10 @@ impl Tickets {
             .map(|file| File {
                 name: &file.name,
                 path: Some(&file.path),
-                preview: self.gallery.get(&file.path),
+                preview: self.view.gallery.get(&file.path),
             })
             .collect();
-        let chip = match self.chips.update(ui, &mut space, &files, false) {
+        let chip = match self.view.chips.update(ui, &mut space, &files, false) {
             Some(ChipAction::Select(index)) => Some(index),
             Some(ChipAction::Remove(_) | ChipAction::Attach) | None => None,
         };
@@ -964,7 +1003,7 @@ impl Tickets {
         if is_low {
             document.head = Some((facts.len() as i32 * ui.line + GAP, &mut head));
         }
-        let clicked = self.document.draw(ui, space, document);
+        let clicked = self.view.document.draw(ui, space, document);
         if let Some(index) = chip.or(clicked) {
             *go = Some(Go::File(view.attachments[index].file));
         }
@@ -990,8 +1029,8 @@ impl Tickets {
                 (working, duration, String::new()),
             ],
         );
-        self.steps.update(place, planning);
-        let steps = &self.steps.steps;
+        self.view.steps.update(place, planning);
+        let steps = &self.view.steps.steps;
         let agent = place.view.agent(planning.agent);
         // Between two tools, the agent has only a status.
         let status = agent
@@ -1002,7 +1041,7 @@ impl Tickets {
         let step_height = ui.line + ROW_LEADING;
         let rows = steps.len() + usize::from(status.or(note).is_some());
         let content = rows as i32 * step_height;
-        let scroll = &mut self.steps.scroll;
+        let scroll = &mut self.view.steps.scroll;
         let area = ui.scroll_area(STEPS, space, content, true, scroll);
         let mut row = Rect {
             y: area.y - scroll.offset as f32,
@@ -1084,9 +1123,9 @@ impl Tickets {
 
         let row_height = ui.line + ROW_LEADING;
         let content = todos.len() as i32 * row_height;
-        let area = ui.scroll_area(TODOS, space, content, false, &mut self.todos_scroll);
+        let area = ui.scroll_area(TODOS, space, content, false, &mut self.view.todos_scroll);
         let mut row = Rect {
-            y: area.y - self.todos_scroll.offset as f32,
+            y: area.y - self.view.todos_scroll.offset as f32,
             height: row_height as f32,
             ..area
         };
@@ -1111,7 +1150,8 @@ impl Tickets {
         };
         draw_facts(ui, &mut space, &[(label, fact, String::new())]);
         let reason = view.reason.as_deref().unwrap_or_default();
-        self.document
+        self.view
+            .document
             .draw(ui, space, Paper::new(REASON, reason, &[]));
     }
 }

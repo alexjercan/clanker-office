@@ -89,7 +89,7 @@ impl Desktop {
         self.until("the file is there", |desktop| !desktop.app.is_loading());
     }
 
-    fn open_printer(&mut self) {
+    pub fn open_printer(&mut self) {
         self.open(&PropKind::Printer);
         assert!(matches!(self.app.prop().unwrap().page(), Page::Printer));
         self.settle();
@@ -180,8 +180,7 @@ fn a_used_file_stays_and_shows_its_tickets() {
     for i in 3..30 {
         files.ticket(&format!("A longer title of ticket {i}"), &[id]);
     }
-    desktop.close();
-    desktop.open_printer();
+    desktop.key(Key::KEY_ESCAPE);
     let shown = desktop.items("Used in").len();
     assert!((3..10).contains(&shown), "{shown}");
     let place = desktop.control("Used in", "#1").unwrap();

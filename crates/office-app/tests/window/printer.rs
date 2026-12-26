@@ -113,6 +113,9 @@ fn a_file_of_an_agent_stays_in_the_printer() {
     end(&world, &mut app);
 }
 
+/// The back button of the mouse for the X server.
+const BACK: &str = "8";
+
 /// The user attaches a file in a ticket. The printer has it until 24 hours after the ticket is gone.
 #[test]
 fn a_file_of_a_ticket_stays_as_long_as_the_ticket() {
@@ -144,6 +147,15 @@ fn a_file_of_a_ticket_stays_as_long_as_the_ticket() {
     changes(&screen, PANE, || screen.click((FIRST_CHIP.0, 180)));
     screen.save("ticket-to-printer");
     assert!(screen.area(PANE.0, PANE.1) == printer, "the same page");
+    changes(&screen, PANE, || screen.click(FIRST_USE));
+    // The pointer must not be over the link.
+    screen.send(&[screen.moves_to((FIRST_CHIP.0, 180))]);
+    changes(&screen, PANE, || screen.xdo(&["click", BACK]));
+    screen.save("printer-back");
+    assert!(
+        screen.area(PANE.0, PANE.1) == printer,
+        "the same page again"
+    );
     changes(&screen, PANE, || screen.click(FIRST_USE));
 
     // Its 24 hours start with the end of the ticket.

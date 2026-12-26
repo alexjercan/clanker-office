@@ -74,6 +74,9 @@ pub fn poll(window: &mut RaylibHandle) -> Poll {
         click: window.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT),
         release: window.is_mouse_button_released(MouseButton::MOUSE_BUTTON_LEFT),
         button_down: window.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT),
+        back: BACK
+            .into_iter()
+            .any(|button| window.is_mouse_button_pressed(button)),
         mouse: Point::new(mouse.x, mouse.y),
         wheel: window.get_mouse_wheel_move(),
         modifiers,
@@ -96,6 +99,12 @@ pub fn poll(window: &mut RaylibHandle) -> Poll {
     }
     poll
 }
+
+/// The system decides which of them is the back button of the mouse.
+const BACK: [MouseButton; 2] = [
+    MouseButton::MOUSE_BUTTON_SIDE,
+    MouseButton::MOUSE_BUTTON_BACK,
+];
 
 const BUTTONS: [MouseButton; 7] = [
     MouseButton::MOUSE_BUTTON_LEFT,

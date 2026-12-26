@@ -1,5 +1,4 @@
 //! The computer of a desk: the conversation, the settings of the agent, and the form for a new agent.
-
 use office_core::agent::{AgentSummary, Desk, ProcessState};
 use office_core::api::{AgentView, Command, FloorApi, FloorView, SettingsApi};
 use office_core::ids::AgentId;
@@ -10,6 +9,7 @@ use super::chat::{Chat, Context, Role, Style};
 use super::controls::{ButtonKind, FIELD_PAD};
 use super::form::{Form, Source};
 use super::history::{Ink, MemoColors};
+use super::prop::draw_back;
 use super::tooltip::{return_text, state_text};
 use super::{GAP, Ui, columns};
 use crate::input::Key;
@@ -138,6 +138,16 @@ fn chat_button(ui: &mut Ui, label: &str, area: Rect, enabled: bool, role: Role) 
     ui.button(label, "", area, enabled, kind)
 }
 
+/// What happens after a frame of the computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    Stay,
+    /// Close it. The window that opened it is there again.
+    Back,
+    /// Close it, and also the windows behind it.
+    Close,
+}
+
 /// The open computer.
 #[derive(Debug)]
 pub struct Computer {
@@ -252,15 +262,15 @@ impl Computer {
         }
     }
 
-    /// Draw the computer. Returns false if it must close.
-    pub fn update(&mut self, ui: &mut Ui, place: &Place) -> bool {
+    /// Draw the computer. `back` is the name of the window that opened it.
+    pub fn update(&mut self, ui: &mut Ui, place: &Place, back: Option<&str>) -> Next {
         let agent = self.agent().map(|agent| place.view.agent(agent));
         let agent = match agent {
             // Another agent can remove this one.
-            Some(None) => return false,
+            Some(None) => return Next::Back,
             Some(agent) => agent,
             // It can also hire someone for this desk.
-            None if place.agent_at(self.desk).is_some() => return false,
+            None if place.agent_at(self.desk).is_some() => return Next::Back,
             None => None,
         };
         let summary = agent.map(|agent| &agent.summary);
@@ -288,13 +298,21 @@ impl Computer {
         let outside = ui.input.clicked() && !case.outer.contains(ui.input.mouse());
         let has_menu = self.form.has_menu();
         // Escape or a click outside closes an open menu first.
-        let mut closes = accept && !has_menu && (ui.input.pressed(Key::KEY_ESCAPE) || outside);
-        let screen = case.screen;
-        let content = screen.shrink(GAP as f32);
         ui.accept = accept && !has_menu;
+        let mut goes_back = ui.accept && ui.input.pressed(Key::KEY_ESCAPE);
+        let mut closes = ui.accept && outside;
+        let screen = case.screen;
+        let mut content = screen.shrink(GAP as f32);
+        let all = content;
+        if let Some(back) = back {
+            content.height = ui.button_height() as f32;
+            goes_back |= draw_back(ui, back, &mut content);
+            content.height = all.height;
+        }
         let is_chat = summary.is_some() && self.page == Page::Activity;
         let (gap, b) = (GAP as f32, ui.border as f32);
         let header = self.draw_header(ui, place, summary, content, &mut closes) + gap;
+        let content = all;
         ui.rule(content, content.y + header, ui.theme.border);
         let top = content.y + header + b + gap;
         let mut bottom = content.bottom();
@@ -303,12 +321,12 @@ impl Computer {
             let height = ui.button_height() as f32;
             let row = Rect::new(content.x, bottom - height, content.width, height);
             ui.rule(content, row.y - gap - b, ui.theme.border);
-            closes |= self.draw_footer(ui, place, summary, row);
+            goes_back |= self.draw_footer(ui, place, summary, row);
             bottom = row.y - 2.0 * gap - b;
         }
-        if closes {
+        if closes || goes_back {
             ui.accept = true;
-            return false;
+            return if closes { Next::Close } else { Next::Back };
         }
         ui.accept = accept;
         let body = Rect::new(content.x, top, content.width, bottom - top);
@@ -324,7 +342,7 @@ impl Computer {
             ui.cues.error(&notice.text);
         }
         ui.accept = true;
-        true
+        Next::Stay
     }
 
     /// Returns the height.

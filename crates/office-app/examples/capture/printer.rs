@@ -15,7 +15,7 @@ use crate::tickets::{
 const PRINTER: (f32, f32) = (704.0, 80.0);
 /// The 25 December.
 const DAY: i64 = 358;
-const FILE: &str = "File";
+pub const FILE: &str = "File";
 const REPORT: &str = "test-report.md";
 const LOG: &str = "build.log";
 const COVERAGE: &str = "coverage.html";
