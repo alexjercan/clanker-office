@@ -169,24 +169,6 @@ This measures the CPU time while nobody uses the app. It takes about eight minut
 nix develop .#ci --command python3 tools/measure_idle.py target/result-office target/debug/examples/fake_claude
 ```
 
-## Migrate to-do metadata
-
-Close Office before you run the standalone tool. On Linux, each project's saved
-file is in `$XDG_STATE_HOME/clanker-office-v2` or `~/.local/state/clanker-office-v2`.
-On Windows, look in `%LOCALAPPDATA%\clanker-office-v2`. Supply the path to
-`floor.json` in the project folder under that state directory.
-
-```fish
-nix develop --command cargo run -p office-core --bin migrate-todo-metadata -- "/path/to/project-state/floor.json"
-nix develop --command cargo run -p office-core --bin migrate-todo-metadata -- --apply "/path/to/project-state/floor.json"
-```
-
-The first command checks the file. The second saves the original as
-`floor.json.v1.bak` and replaces `floor.json` with version 2. Each existing
-to-do starts with normal priority and an empty tag list. Keep the backup if
-you need to use the file with the old app. Office must be closed when you
-restore the backup.
-
 ## Generated files
 
 `tools/gen_assets.py` makes the pictures and `tools/gen_sfx.py` makes the sounds. Change the tool,
