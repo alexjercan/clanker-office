@@ -18,6 +18,22 @@ env OFFICE_RESOURCES=$PWD cargo run -p office-app -- ~/path/to/project
 
 Nix sees only the files that Git tracks. Use `git add` for a new file before a Nix build.
 
+## Codex and Copilot
+
+`nix run .` also has the CLIs of Codex and GitHub Copilot. An own installation on `PATH` comes first. The
+package `office`, the AppImage and the Windows ZIP do not have them. Sign in one time:
+
+```fish
+nix run .#codex -- login
+nix run .#copilot -- login
+```
+
+They come from their own input, so a newer version does not change the fonts of the app:
+
+```fish
+nix flake update nixpkgs-clis
+```
+
 ## Checks
 
 The `ci` shell draws without a graphics card.

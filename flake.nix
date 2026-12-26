@@ -4,6 +4,8 @@
   inputs = {
     # The C reference renders its fonts with the Raylib of this revision.
     nixpkgs.url = "github:nixos/nixpkgs/23bf3288d87fd6d46b0f2ef6e7050b770839f5d6";
+    # Update the CLIs of Codex and Copilot with `nix flake update nixpkgs-clis`.
+    nixpkgs-clis.url = "github:nixos/nixpkgs/nixos-unstable";
     flake-parts.url = "github:hercules-ci/flake-parts";
     rust-flake = {
       url = "github:juspay/rust-flake";
@@ -24,6 +26,7 @@
         inputs.rust-flake.flakeModules.default
         inputs.rust-flake.flakeModules.nixpkgs
         ./nix/appimage.nix
+        ./nix/clis.nix
         ./nix/raylib.nix
         ./nix/windows.nix
       ];
@@ -82,8 +85,8 @@
         packages = let
           office = config.rust-project.crates.office-app.crane.outputs.drv.crate;
         in {
+          # Without the CLIs. `default` is in nix/clis.nix.
           inherit office;
-          default = office;
         };
 
         devShells = {
