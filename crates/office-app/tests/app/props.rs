@@ -495,3 +495,49 @@ fn a_running_job_shows_its_lamp_and_an_open_window_stops_the_number_keys() {
     let desk = desktop.app.computer().map(|computer| computer.desk());
     assert_eq!(desk, Desk::new(3));
 }
+
+#[test]
+fn the_form_scrolls_in_a_small_window() {
+    let floor = floor(1, PROJECT, &["Ada", "Bob", "Cleo", "Dan"]);
+    floor.change(|view| {
+        view.todos = todos(&[(1, "Clock", TodoStatus::Pending, None, Some(1))]).into();
+    });
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open(&PropKind::Whiteboard);
+    desktop.press("To-do", "Clock");
+    let title = desktop.control("Title", "").unwrap();
+    desktop.wheel(title.center(), -5.0);
+    assert_eq!(desktop.control("Title", ""), Some(title), "it fits");
+
+    desktop.size = (640, 360);
+    desktop.frame();
+    let title = desktop.control("Title", "").unwrap();
+    let save = desktop.control("Delete...", "").unwrap();
+    assert!(desktop.control("Description", "").is_none());
+    desktop.wheel(title.center(), -5.0);
+    let field = desktop.control("Description", "").unwrap();
+    assert!(
+        field.height >= 60.0 && field.bottom() <= save.y,
+        "{field:?}"
+    );
+    assert!(desktop.control("Title", "").is_none());
+    desktop.press("Description", "");
+    desktop.write("It ticks.");
+
+    // Tab shows the field that gets the focus.
+    desktop.key(Key::KEY_TAB);
+    assert_eq!(desktop.control("Title", ""), Some(title));
+    desktop.write("Big ");
+    desktop.key(Key::KEY_TAB);
+    assert_eq!(desktop.control("Description", ""), Some(field));
+    desktop.write(" Loud.");
+    desktop.press("Save", "");
+    let task = floor.view().todos.get(id(1)).unwrap().record.clone();
+    assert!(task.title.contains("Big "), "{}", task.title);
+    assert_eq!(task.description, "It ticks. Loud.");
+
+    // The bar is at the right end of the form.
+    let bar = Point::new(title.right() + 4.0, title.y);
+    desktop.click_at(bar);
+    assert_eq!(desktop.control("Title", ""), Some(title));
+}

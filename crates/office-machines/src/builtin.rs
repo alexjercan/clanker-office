@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use office_core::event::Activity;
-use office_core::host::{FloorHost, MailDraft, MailTarget, PresentKind, TicketResult};
-use office_core::ids::{AgentId, FileId, JobId, MachineId, MailId, TicketId, TodoId};
+use office_core::host::{FloorHost, MailDraft, MailTarget, PresentKind, TicketResult, WorkAction};
+use office_core::ids::{AgentId, CommentId, FileId, JobId, MachineId, MailId, TicketId, TodoId};
 use office_core::job::{ARGUMENT_LIMIT, DEFAULT_TIMEOUT_SECONDS, JobView, MAX_TIMEOUT_SECONDS};
 use office_core::machine::{
     Bay, Facing, Footprint, Inspector, MachineStatus, MachineTool, MachineView, Spot, Sprite,
@@ -16,6 +16,7 @@ use office_core::ticket::{TicketError, TicketStatus, key as ticket};
 use office_core::todo::{
     TodoChange, TodoError, TodoFields, TodoFilter, TodoStatus, TodoTree, key as todo,
 };
+use office_core::work::{LineSide, key as work};
 use serde_json::{Value, json};
 
 use crate::arguments::{Arguments, need};
@@ -39,6 +40,14 @@ pub const TODO_GET: &str = "todo_get";
 pub const TODO_CLAIM: &str = "todo_claim";
 pub const TODO_UPDATE: &str = "todo_update";
 pub const TODO_DELETE: &str = "todo_delete";
+pub const WORK_START: &str = "work_start";
+pub const WORK_GET: &str = "work_get";
+pub const WORK_UPDATE: &str = "work_update";
+pub const WORK_SUBMIT: &str = "work_submit";
+pub const WORK_REPLY: &str = "work_reply";
+pub const WORK_COMMENT: &str = "work_comment";
+pub const WORK_SEND_BACK: &str = "work_send_back";
+pub const WORK_APPROVE: &str = "work_approve";
 pub const TICKET_LIST: &str = "ticket_list";
 pub const TICKET_GET: &str = "ticket_get";
 pub const TICKET_PLAN: &str = "ticket_plan";
@@ -66,6 +75,8 @@ const MAIL_RULE: &str = "use the ID of a mail";
 const FILES_RULE: &str = "use an array with the IDs of files in the printer";
 const FILE_RULE: &str = "use the ID of a file in the printer";
 const JOB_RULE: &str = "use the ID of a background job";
+const COMMENT_RULE: &str = "use the ID of a comment on this work";
+const SIDE_RULE: &str = "use old for a removed line, or new";
 const INTERNAL: &str = "The tool stopped because of an internal error.";
 
 const PRINTER_TOOLS: &[ToolSpec] = &[
@@ -108,8 +119,13 @@ const SERVER_TOOLS: &[ToolSpec] = &[
             The job wakes only your agent after completion; check it with background_output. \
             A finished job and its output are removed after one hour. \
             Pass the executable and arguments as argv; no shell is added. \
-            The default timeout is one hour.",
-        fields: &[required(ARGV, Kind::Argv), optional(TIMEOUT, Kind::Timeout)],
+            The default timeout is one hour. \
+            With todo_id the job runs in the copy of the project for this to-do, which work_start made.",
+        fields: &[
+            required(ARGV, Kind::Argv),
+            optional(TIMEOUT, Kind::Timeout),
+            optional(work::TODO, Kind::Id),
+        ],
         hint: Hint::None,
     },
     ToolSpec {
@@ -204,6 +220,92 @@ const WHITEBOARD_TOOLS: &[ToolSpec] = &[
             optional(todo::RECURSIVE, Kind::Bool),
         ],
         hint: Hint::Destructive,
+    },
+];
+
+/// The work of a to-do in its own copy of the project. The tools are at the whiteboard too.
+const WORK_TOOLS: &[ToolSpec] = &[
+    ToolSpec {
+        name: WORK_START,
+        description: "Make a separate copy of the project for a to-do, with its own branch, and set the to-do in progress. \
+            Use it if the work is big or if others change the project at the same time. \
+            The result has the path of the copy: work there with full paths. Your session stays in the project folder. \
+            The copy has only what is committed in the project. A second call gives the same copy again.",
+        fields: &[required(work::TODO, Kind::Id)],
+        hint: Hint::None,
+    },
+    ToolSpec {
+        name: WORK_GET,
+        description: "Read the work of a to-do: its state, the path of its copy, the changed files, \
+            the files that are not committed, and the comments of the review.",
+        fields: &[required(work::TODO, Kind::Id)],
+        hint: Hint::ReadOnly,
+    },
+    ToolSpec {
+        name: WORK_UPDATE,
+        description: "Bring the newest changes of the project into the copy of a to-do. Commit your changes first. \
+            If the result has conflicts, solve them in these files of the copy and commit. \
+            Work that was handed in must be handed in again.",
+        fields: &[required(work::TODO, Kind::Id)],
+        hint: Hint::None,
+    },
+    ToolSpec {
+        name: WORK_SUBMIT,
+        description: "Hand in the work of a to-do for review. All changes must be committed in the copy. \
+            The summary says what changed and which checks passed. The team lead or the user gets it. \
+            The approval is only for this state: hand it in again after each change. \
+            Do not bring the work into the project yourself, and do not complete the to-do.",
+        fields: &[
+            required(work::TODO, Kind::Id),
+            required(work::SUMMARY, Kind::Text),
+        ],
+        hint: Hint::None,
+    },
+    ToolSpec {
+        name: WORK_REPLY,
+        description: "Answer a comment on the work of a to-do.",
+        fields: &[
+            required(work::TODO, Kind::Id),
+            required(work::COMMENT, Kind::Id),
+            required(work::TEXT, Kind::Text),
+        ],
+        hint: Hint::None,
+    },
+    ToolSpec {
+        name: WORK_COMMENT,
+        description: "Comment on a line of work that is ready for review. The agent of the to-do cannot use this, except the team lead. \
+            The line number is the one in the complete file: after the work for the side new, before it for the side old. \
+            The agent gets the comments when the team lead or the user sends the work back.",
+        fields: &[
+            required(work::TODO, Kind::Id),
+            required(work::FILE, Kind::Text),
+            required(work::LINE, Kind::Id),
+            required(work::SIDE, Kind::Side),
+            required(work::TEXT, Kind::Text),
+        ],
+        hint: Hint::None,
+    },
+    ToolSpec {
+        name: WORK_SEND_BACK,
+        description: "Send work that is ready for review back to its agent, with a text and all comments that the agent does not have. \
+            The text can be empty if there are such comments. Only the team lead can use this.",
+        fields: &[
+            required(work::TODO, Kind::Id),
+            required(work::TEXT, Kind::String),
+        ],
+        hint: Hint::None,
+    },
+    ToolSpec {
+        name: WORK_APPROVE,
+        description: "Bring work that is ready for review into the project as one commit, and complete the to-do. \
+            Only the team lead can use this, and only if the user allowed it. \
+            authority has the words of the user that allow it, from the to-do, the ticket or a mail. \
+            Without such words, ask the user with mail_send and todo_id.",
+        fields: &[
+            required(work::TODO, Kind::Id),
+            required(work::AUTHORITY, Kind::Text),
+        ],
+        hint: Hint::None,
     },
 ];
 
@@ -398,7 +500,7 @@ pub fn machines() -> [Builtin; id::ALL.len()] {
                     Spot::new(11, 2, Up),
                 ]
             },
-            tools: tools(WHITEBOARD_TOOLS),
+            tools: tools(&[WHITEBOARD_TOOLS, WORK_TOOLS].concat()),
             activity: |tool| Some(Activity::Todo { tool }),
             run: run_whiteboard,
         },
@@ -653,8 +755,10 @@ fn run_server(
                 return Err(format!("Invalid {ARGV}, item 1: the text is empty."));
             }
             let timeout = arguments.integer(TIMEOUT, MAX_TIMEOUT_SECONDS)?;
-            arguments.finish(&[ARGV, TIMEOUT])?;
-            let job = host.start_job(agent, argv, timeout.unwrap_or(DEFAULT_TIMEOUT_SECONDS))?;
+            let timeout = timeout.unwrap_or(DEFAULT_TIMEOUT_SECONDS);
+            let todo = arguments.id(work::TODO, TODO_RULE, TodoId::new)?;
+            arguments.finish(&[ARGV, TIMEOUT, work::TODO])?;
+            let job = host.start_job(agent, argv, timeout, todo)?;
             Ok(job_json(&job))
         }
         BACKGROUND_LIST => {
@@ -804,8 +908,58 @@ fn run_whiteboard(
             host.change_todos(agent, TodoChange::Delete { id, recursive })?;
             Ok(json!({todo::ID: id, STATE: DELETED}))
         }
-        tool => Err(unknown_tool(tool)),
+        tool => run_work(host, agent, tool, arguments),
     }
+}
+
+fn run_work(
+    host: &dyn FloorHost,
+    agent: AgentId,
+    tool: &str,
+    mut arguments: Arguments,
+) -> Result<Value, String> {
+    let todo = arguments.id(work::TODO, TODO_RULE, TodoId::new);
+    let (action, known): (_, &[&str]) = match tool {
+        WORK_START => (WorkAction::Start, &[]),
+        WORK_GET => (WorkAction::Get, &[]),
+        WORK_UPDATE => (WorkAction::Update, &[]),
+        WORK_SUBMIT => {
+            let summary = need(arguments.text(work::SUMMARY)?, work::SUMMARY)?;
+            (WorkAction::Submit { summary }, &[work::SUMMARY])
+        }
+        WORK_REPLY => {
+            let comment = arguments.id(work::COMMENT, COMMENT_RULE, CommentId::new)?;
+            let action = WorkAction::Reply {
+                comment: need(comment, work::COMMENT)?,
+                text: need(arguments.text(work::TEXT)?, work::TEXT)?,
+            };
+            (action, &[work::COMMENT, work::TEXT])
+        }
+        WORK_COMMENT => {
+            let side = arguments.string(work::SIDE)?;
+            let side = need(side, work::SIDE)?;
+            let side = LineSide::ALL.into_iter().find(|it| it.id() == side);
+            let action = WorkAction::Comment {
+                file: need(arguments.text(work::FILE)?, work::FILE)?,
+                side: side.ok_or_else(|| format!("Invalid {}: {SIDE_RULE}.", work::SIDE))?,
+                line: need(arguments.integer(work::LINE, u32::MAX)?, work::LINE)?,
+                text: need(arguments.text(work::TEXT)?, work::TEXT)?,
+            };
+            (action, &[work::FILE, work::SIDE, work::LINE, work::TEXT])
+        }
+        WORK_SEND_BACK => {
+            let text = need(arguments.string(work::TEXT)?, work::TEXT)?;
+            (WorkAction::SendBack { text }, &[work::TEXT])
+        }
+        WORK_APPROVE => {
+            let authority = need(arguments.text(work::AUTHORITY)?, work::AUTHORITY)?;
+            (WorkAction::Approve { authority }, &[work::AUTHORITY])
+        }
+        tool => return Err(unknown_tool(tool)),
+    };
+    let todo = need(todo?, work::TODO)?;
+    arguments.finish(&[&[work::TODO], known].concat())?;
+    Ok(host.work(agent, todo, action)?.json(todo))
 }
 
 fn run_tickets(

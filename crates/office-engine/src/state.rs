@@ -22,6 +22,7 @@ use office_core::ticket::{TicketList, TicketsView};
 use office_core::time;
 use office_core::todo::{TodoChange, TodoError, TodoFile, TodoTree};
 use office_core::transcript::{RecordBody, RecordId, ToolState, UnsavedRecords};
+use office_core::work::WorkRecord;
 use office_harnesses::protocol::OpenSession;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -78,6 +79,11 @@ pub(crate) enum Effect {
     Start(StartRequest),
     Probe(ProbeKey),
     Side(SideRequest),
+    /// Remove these works after the change with the mark is on the disk.
+    RemoveWork {
+        works: Vec<WorkRecord>,
+        mark: u64,
+    },
 }
 
 /// A change that must be on the disk before the next step.
@@ -402,10 +408,20 @@ impl State {
         if assignee.is_some_and(|agent| self.agent(agent).is_none()) {
             return Err(TodoError::AssigneeNotFound);
         }
+        let removed = match &change {
+            TodoChange::Delete { id, .. } => self.removed_works(*id)?,
+            _ => Vec::new(),
+        };
         let result = Arc::make_mut(&mut self.todos).apply(change)?;
         self.touch();
         self.log_tickets();
+        self.drop_works(removed);
         Ok(result)
+    }
+
+    /// The to-dos on the disk.
+    pub fn saved_todos(&self) -> &TodoTree {
+        &self.saved_todos
     }
 
     /// The mark tells if the changes until now are on the disk.

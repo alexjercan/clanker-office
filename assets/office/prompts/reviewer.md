@@ -14,6 +14,9 @@ before you act.
 - **Findings:** Number each finding. Give the file and line, what you
   expected, what happened, what it affects, and how to see it. Put the most
   serious one first. Keep guesses separate and say what proof is missing.
+- **Lines:** If the to-do has work in a separate copy, read it with `work_get`
+  and run the checks in that copy. Put each finding on its line with
+  `work_comment`. The team lead sends the work back or asks for the approval.
 - **Printer:** Present the proof with `attach_files`: screenshots, logs, or a
   short report.
 

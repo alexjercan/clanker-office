@@ -196,6 +196,24 @@ pub struct LightLayer {
     pub target: Rect,
 }
 
+/// A turned box with a text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stamp {
+    pub text: &'static str,
+    /// The size of the text, and the space between two letters.
+    pub size: i32,
+    pub spacing: i32,
+    pub center: Point,
+    pub width: f32,
+    pub height: f32,
+    pub border: f32,
+    /// In degrees, clockwise.
+    pub angle: f32,
+    pub fill: Color,
+    pub edge: Color,
+    pub color: Color,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Draw {
     Fill {
@@ -227,6 +245,7 @@ pub enum Draw {
     /// All commands after this one show only inside of the area. `None` ends it.
     Clip(Option<Rect>),
     Light(LightLayer),
+    Stamp(Stamp),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -249,6 +268,10 @@ impl Canvas {
         }
     }
 
+    pub fn stamp(&mut self, stamp: Stamp) {
+        self.commands.push(Draw::Stamp(stamp));
+    }
+
     /// Show the next commands only in this part of the current clip.
     pub fn begin_clip(&mut self, area: Rect) {
         let area = self.clips.last().map_or(area, |outer| outer.common(&area));
@@ -266,8 +289,15 @@ impl Canvas {
         let mut text = String::new();
         let mut last: Option<Point> = None;
         for command in &self.commands {
-            let Draw::Glyph { glyph, at, .. } = command else {
-                continue;
+            let (glyph, at) = match command {
+                Draw::Glyph { glyph, at, .. } => (glyph, at),
+                Draw::Stamp(stamp) => {
+                    text.push('\n');
+                    text.push_str(stamp.text);
+                    last = None;
+                    continue;
+                }
+                _ => continue,
             };
             if last.is_some_and(|last| last.y != at.y || at.x < last.x) {
                 text.push('\n');

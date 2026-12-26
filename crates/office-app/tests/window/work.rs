@@ -1,0 +1,142 @@
+//! The work of an agent in a separate copy of the project, with a real Git, the mouse and the keyboard.
+use std::fs;
+use std::path::Path;
+use std::thread::sleep;
+
+use office_core::floor::FLOOR_FILE;
+use office_core::harness::Harness;
+use serde_json::{Value, json};
+
+use crate::screen::*;
+use crate::tickets::changes;
+use crate::world::*;
+
+const WORK_TAB: (u32, u32) = (714, 38);
+const SEND_BACK: (u32, u32) = (718, 448);
+/// Also the button that sends the text.
+const APPROVE: (u32, u32) = (790, 448);
+/// The first new line of the file.
+const NEW_LINE: (u32, u32) = (500, 206);
+const ADD_COMMENT: (u32, u32) = (758, 293);
+/// The to-do in the list of the whiteboard, and the button of its form.
+const TODO: (u32, u32) = (250, 69);
+const SHOW_WORK: (u32, u32) = (662, 421);
+/// The right side of the page, and the row of the buttons.
+const PANE: ((usize, usize), (usize, usize)) = ((380, 140), (430, 280));
+const BUTTONS: ((usize, usize), (usize, usize)) = ((380, 436), (440, 28));
+const APP: &str = "app.txt";
+
+fn todo(world: &World) -> Value {
+    let path = world.state(&world.project()).join(FLOOR_FILE);
+    let file: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    file["todos"]["tasks"][0].clone()
+}
+
+fn wait_work(world: &World, what: &str, is_it: impl Fn(&Value) -> bool) -> Value {
+    until(what, || {
+        let work = todo(world)["work"].clone();
+        is_it(&work).then_some(work)
+    })
+}
+
+#[test]
+fn work_goes_from_a_comment_to_the_approval() {
+    let mut world = World::new();
+    let home = world.path("home");
+    fs::create_dir(&home).unwrap();
+    world.repository(&home);
+    prepare_team(
+        &world,
+        &world.project(),
+        &[form("Boss", Harness::Claude, None)],
+    );
+    world.shutdown();
+    let mut screen = Screen::new();
+    let mut app = start(&world, &screen);
+    screen.find_window(TITLE);
+    screen.wait_room();
+
+    let mcp = wake_boss(&world, &screen, Harness::Claude);
+    let new = json!({"title": "Draw the clock", "status": "in_progress", "assigned_to": 1});
+    mcp.ok("todo_create", new);
+    let started = mcp.ok("work_start", json!({"todo_id": 1}));
+    let copy = Path::new(started["path"].as_str().unwrap());
+    screen.key("1");
+    screen.wait_window();
+    changes(&screen, PANE, || screen.click(WORK_TAB));
+
+    // The page follows the files of the agent.
+    changes(&screen, PANE, || {
+        fs::write(copy.join(APP), "one\n2\nthree\n").unwrap();
+    });
+    screen.save("work-in-progress");
+    world.commit(copy, "Use a number");
+    changes(&screen, BUTTONS, || {
+        let submit = json!({"todo_id": 1, "summary": "It is a number."});
+        mcp.ok("work_submit", submit);
+    });
+
+    // The comment is on the disk before it goes to the agent.
+    changes(&screen, PANE, || screen.click(NEW_LINE));
+    screen.write("Is it 2?");
+    sleep(MOMENT);
+    screen.save("work-comment");
+    changes(&screen, PANE, || screen.click(ADD_COMMENT));
+    let saved = wait_work(&world, "the comment is saved", |work| {
+        work["comments"][0]["text"] == "Is it 2?"
+    });
+    let place = &saved["comments"][0]["place"];
+    assert_eq!((&place["file"], &place["line"]), (&json!(APP), &json!(2)));
+    assert_eq!(place["line_text"], "2");
+    changes(&screen, PANE, || screen.click(SEND_BACK));
+    screen.write("Write the word.");
+    sleep(MOMENT);
+    screen.save("work-send-back");
+    screen.click(APPROVE);
+    wait_work(&world, "the work goes back", |work| {
+        work["state"] == "in_progress" && work["comments"][0]["sent"] == true
+    });
+    wait_transcript(&world, &world.project(), "Is it 2?");
+    let answer = json!({"todo_id": 1, "comment_id": 1, "text": "Yes. It is a word now."});
+    mcp.ok("work_reply", answer);
+    fs::write(copy.join(APP), "one\nTWO\nthree\n").unwrap();
+    world.commit(copy, "Use a word");
+    mcp.ok(
+        "work_submit",
+        json!({"todo_id": 1, "summary": "It is a word."}),
+    );
+    sleep(MOMENT);
+    screen.save("work-again");
+
+    // Escape leaves the page, and the whiteboard opens it again.
+    screen.key("Escape");
+    screen.wait_room();
+    screen.click(WHITEBOARD);
+    screen.wait_window();
+    changes(&screen, PANE, || screen.click(TODO));
+    changes(&screen, PANE, || screen.click(SHOW_WORK));
+    screen.save("work-from-whiteboard");
+    changes(&screen, PANE, || screen.click(APPROVE));
+    wait_work(&world, "the work is approved", |work| {
+        work["state"] == "approved"
+    });
+    sleep(MOMENT);
+    screen.save("work-approved");
+    assert_eq!(todo(&world)["status"], "completed");
+    let project = world.project();
+    assert_eq!(
+        fs::read_to_string(project.join(APP)).unwrap(),
+        "one\nTWO\nthree\n"
+    );
+    assert_eq!(
+        world.git(&project, &["log", "--format=%s"]),
+        "Draw the clock\nFirst"
+    );
+    assert!(world.git(&project, &["status", "--porcelain"]).is_empty());
+    until("the copy goes away", || (!copy.exists()).then_some(()));
+    // Escape goes back to the whiteboard, and then to the room.
+    changes(&screen, PANE, || screen.key("Escape"));
+    screen.key("Escape");
+    screen.wait_room();
+    end(&world, &mut app);
+}

@@ -12,7 +12,7 @@ use crate::event::EventBatch;
 
 use crate::harness::{AgentConfig, Harness};
 use crate::ids::{
-    AgentId, FileId, FloorId, JobId, MachineId, MailId, QuestionId, TicketId, TodoId,
+    AgentId, CommentId, FileId, FloorId, JobId, MachineId, MailId, QuestionId, TicketId, TodoId,
 };
 use crate::job::{JobOutput, JobView};
 use crate::machine::{MachinesView, SecretValue};
@@ -24,6 +24,9 @@ use crate::settings::{FloorSettings, VoiceSettings};
 use crate::ticket::{TicketForm, TicketHandler, TicketsView};
 use crate::todo::{TodoChange, TodoTree};
 use crate::transcript::TranscriptView;
+use crate::work::{
+    ChangePart, Changes, FileChange as ChangedFile, FileLines, FileMode, LinePlace, WorkSource,
+};
 
 /// One agent with all that its windows show, without the transcript.
 #[derive(Clone, Debug, PartialEq)]
@@ -198,6 +201,26 @@ pub enum FileChange {
     Keep { file: FileId, kept: bool },
 }
 
+/// What the user does with the work of a to-do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkChange {
+    Comment {
+        place: LinePlace,
+        text: String,
+    },
+    /// Change an own comment that is not sent. `None` deletes it.
+    EditComment {
+        comment: CommentId,
+        text: Option<String>,
+    },
+    /// The agent gets the text and all comments that are not sent.
+    SendBack {
+        text: String,
+    },
+    /// The project gets the work, and the to-do is completed.
+    Approve,
+}
+
 /// What the user does with an external machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MachineChange {
@@ -258,6 +281,22 @@ pub trait FloorApi: Send + Sync {
     /// Copy files of the user to the printer on another thread. The result has their IDs in the same order.
     /// It comes when the files are on the disk. After an error nothing changed, and the text is for the user.
     fn add_files(&self, files: Vec<NewFile>) -> Receiver<Result<Vec<FileId>, String>>;
+
+    /// The changes of a work or of the project folder. Git runs on another thread, and the error is for the user.
+    fn work_changes(&self, source: WorkSource) -> Receiver<Result<Changes, String>>;
+
+    /// The lines of one file of these changes.
+    fn work_file(
+        &self,
+        source: WorkSource,
+        part: ChangePart,
+        file: ChangedFile,
+        mode: FileMode,
+    ) -> Receiver<Result<FileLines, String>>;
+
+    /// Change the work of a to-do. The result comes when the change is on the disk. After an error the project
+    /// folder is as before, and the text is for the user.
+    fn change_work(&self, todo: TodoId, change: WorkChange) -> Receiver<Result<(), String>>;
 
     /// The events since the last call.
     fn drain_events(&self) -> EventBatch;

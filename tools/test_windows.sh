@@ -10,7 +10,7 @@ export WINEPREFIX=${WINEPREFIX:-$work/prefix} WINEDEBUG=${WINEDEBUG:--all} WINED
 # Without these folders and servers, Wine cannot use the real sound devices.
 export XDG_RUNTIME_DIR=$work/runtime PULSE_SERVER=unix:$work/runtime/none ALSA_CONFIG_PATH=$work/none.conf
 
-cargo test -p office-core -p office-harnesses -p office-mcp --lib
+cargo test -p office-core -p office-harnesses -p office-mcp -p office-engine --lib
 cargo test -p office-mcp --test browser
 for microphone in none file; do
     # A Wine server that is still there has the old settings.

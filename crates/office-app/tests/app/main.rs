@@ -14,6 +14,7 @@ mod props;
 mod scroll;
 mod settings;
 mod tickets;
+mod work;
 
 use std::sync::Arc;
 

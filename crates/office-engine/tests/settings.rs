@@ -80,7 +80,7 @@ fn models_and_voice_settings_stay_after_a_restart() {
     );
     assert_eq!(again.voice().settings, voice);
     assert!(again.models_warning().is_none() && again.content_problem().is_none());
-    assert_eq!(again.skills().len(), 4);
+    assert_eq!(again.skills().len(), 5);
     assert!(!again.prompts().is_empty());
 }
 

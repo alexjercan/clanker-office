@@ -11,7 +11,8 @@ use office_core::content::Skill;
 use office_core::event::Activity;
 use office_core::harness::{Harness, Thinking};
 use office_core::host::{
-    AgentEdit, AgentEntry, FloorHost, MailDraft, MailTarget, PresentKind, TicketResult,
+    AgentEdit, AgentEntry, FloorHost, MailDraft, MailTarget, PresentKind, TicketResult, WorkAction,
+    WorkStatus,
 };
 use office_core::ids::{
     AgentId, FileId, FloorId, JobId, MachineId, MailId, MessageId, QuestionId, TicketId, TodoId,
@@ -24,6 +25,7 @@ use office_core::question::QuestionItem;
 use office_core::state::{Folders, sha256_hex};
 use office_core::ticket::{NewAttachment, TicketForm, TicketList, TicketSource};
 use office_core::todo::{TodoChange, TodoTree};
+use office_core::work::WorkRecord;
 use office_harnesses::environment::Environment;
 use office_machines::builtin::{self, id};
 use office_machines::{MachineOptions, Machines, TrustStore};
@@ -177,6 +179,11 @@ impl FloorHost for FakeFloor {
         let id = todos.apply(change).map_err(|error| error.to_string())?;
         Ok((Arc::new(todos.clone()), id))
     }
+    fn work(&self, _: AgentId, todo: TodoId, action: WorkAction) -> Result<WorkStatus, String> {
+        self.record(format!("work {todo} {action:?}"));
+        let work = WorkRecord::new("todo-1".into(), "main".into(), "a".repeat(40));
+        Ok(WorkStatus::new(work, Some("/copy".into())))
+    }
     fn tickets(&self) -> Arc<TicketList> {
         Arc::new(self.tickets.lock().unwrap().clone())
     }
@@ -226,8 +233,15 @@ impl FloorHost for FakeFloor {
         let id = sent.map_err(|error| error.to_string())?;
         Ok((Arc::new(mails.clone()), id))
     }
-    fn start_job(&self, _: AgentId, argv: Vec<String>, timeout: u32) -> Result<JobView, String> {
-        self.record(format!("job {argv:?} {timeout}"));
+    fn start_job(
+        &self,
+        _: AgentId,
+        argv: Vec<String>,
+        timeout: u32,
+        todo: Option<TodoId>,
+    ) -> Result<JobView, String> {
+        let todo = todo.map_or_else(String::new, |todo| format!(" to-do {todo}"));
+        self.record(format!("job {argv:?} {timeout}{todo}"));
         Ok(Self::job(JobId::FIRST))
     }
     fn jobs(&self, _: AgentId) -> Vec<JobView> {
@@ -566,13 +580,23 @@ async fn the_c_office_has_the_same_texts() {
     let (new, tools): (Vec<Value>, Vec<Value>) =
         tools.as_array().unwrap().iter().cloned().partition(|tool| {
             let name = tool["name"].as_str().unwrap();
-            name.starts_with("ticket_") || name.starts_with("mail_")
+            ["ticket_", "mail_", "work_"]
+                .iter()
+                .any(|start| name.starts_with(start))
         });
     let text = |value: &Value| serde_json::to_string_pretty(value).unwrap();
     assert_eq!(text(&json!(tools)), text(&expected["tools"]));
-    // The C version has no tickets and no mails.
+    // The C version has no tickets, no mails and no work.
     let names: Vec<_> = new.iter().map(|tool| tool["name"].as_str()).collect();
     let known = [
+        builtin::WORK_START,
+        builtin::WORK_GET,
+        builtin::WORK_UPDATE,
+        builtin::WORK_SUBMIT,
+        builtin::WORK_REPLY,
+        builtin::WORK_COMMENT,
+        builtin::WORK_SEND_BACK,
+        builtin::WORK_APPROVE,
         builtin::TICKET_LIST,
         builtin::TICKET_GET,
         builtin::TICKET_PLAN,
@@ -820,6 +844,73 @@ async fn an_agent_writes_mails_and_reads_them() {
 }
 
 #[tokio::test]
+async fn the_work_tools_check_their_arguments() {
+    let office = Office::new().await;
+    for (tool, arguments, expected) in [
+        ("work_start", json!({}), "Missing todo_id."),
+        ("work_start", json!({"todo_id": 0}), "todo_id"),
+        ("work_get", json!({"todo_id": 1, "id": 1}), "\"id\""),
+        ("work_submit", json!({"todo_id": 1}), "Missing summary."),
+        (
+            "work_submit",
+            json!({"todo_id": 1, "summary": " "}),
+            "summary",
+        ),
+        (
+            "work_reply",
+            json!({"todo_id": 1, "text": "x"}),
+            "Missing comment_id.",
+        ),
+        (
+            "work_comment",
+            json!({"todo_id": 1, "file": "a", "line": 1, "side": "left", "text": "x"}),
+            "Invalid side: use old for a removed line, or new.",
+        ),
+        (
+            "work_comment",
+            json!({"todo_id": 1, "file": "a", "line": 0, "side": "new", "text": "x"}),
+            "line",
+        ),
+        ("work_send_back", json!({"todo_id": 1}), "Missing text."),
+        ("work_approve", json!({"todo_id": 1}), "Missing authority."),
+        (
+            "work_approve",
+            json!({"todo_id": 1, "authority": ""}),
+            "authority",
+        ),
+    ] {
+        let error = office.error(tool, arguments.clone()).await;
+        assert!(error.contains(expected), "{tool} {arguments}: {error}");
+    }
+    assert!(office.floor.calls.lock().unwrap().is_empty());
+
+    let started = office.data("work_start", json!({"todo_id": 1})).await;
+    assert_eq!(
+        started,
+        json!({"todo_id": 1, "state": "in_progress", "path": "/copy", "branch": "todo-1",
+            "target_branch": "main", "comments": []})
+    );
+    let comment = json!({"todo_id": 1, "file": "a b", "line": 7, "side": "old", "text": "Why?"});
+    office.data("work_comment", comment).await;
+    office
+        .data("work_send_back", json!({"todo_id": 1, "text": ""}))
+        .await;
+    let job = json!({"argv": ["make"], "todo_id": 1});
+    office.data("background_start", job).await;
+    let calls = office.floor.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls[1..],
+        [
+            "work 1 Comment { file: \"a b\", side: Old, line: 7, text: \"Why?\" }",
+            "work 1 SendBack { text: \"\" }",
+            "job [\"make\"] 3600 to-do 1",
+        ]
+    );
+    let activities = office.floor.activities.lock().unwrap();
+    assert!(matches!(&activities[0], Activity::Todo { tool } if tool == "work_start"));
+}
+
+#[tokio::test]
 async fn wrong_arguments_name_the_field() {
     let office = Office::new().await;
     for (tool, arguments, expected) in [
@@ -949,7 +1040,7 @@ async fn external_machines_are_in_the_list_and_a_client_hears_of_changes() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names[27..29], ["ask_user", "tests__echo"]);
+    assert_eq!(names[35..37], ["ask_user", "tests__echo"]);
     assert_eq!(names.iter().collect::<HashSet<_>>().len(), names.len());
     let result = office.call("tests__echo", json!({"a": 1})).await;
     assert_eq!(result["structuredContent"], json!({"a": 1}));

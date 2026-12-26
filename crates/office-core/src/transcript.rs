@@ -20,6 +20,8 @@ pub const MESSAGE_DELIVERY: &str = "Message delivery";
 pub const TICKET_RECEIVED: &str = "Ticket";
 /// The name of the row of a mail that an agent got, or of a report that it must write.
 pub const MAIL_RECEIVED: &str = "Mail";
+/// The name of the row of a message about the work of a to-do.
+pub const WORK_RECEIVED: &str = "Work";
 pub const NO_TEXT: &str = "[No text]";
 pub const TURN_INTERRUPTED: &str = "\n[Turn interrupted]";
 pub const TURN_CANCELLED: &str = "[Turn cancelled]";

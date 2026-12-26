@@ -44,6 +44,8 @@ Related documents:
 11. [Known gaps](#11-known-gaps)
 12. [Tickets](#12-tickets)
 13. [Mail](#13-mail)
+14. [Way back](#14-way-back)
+15. [Work](#15-work)
 
 ## 1. Main room
 
@@ -370,7 +372,7 @@ case. The header has:
 - a portrait, 2 lines high;
 - "Name, state" in `heading`;
 - harness, model, and thinking level in `muted`, with MIDDLE DOT between them;
-- the buttons Activity, Settings, and X. The active page button has the accent
+- the buttons Activity, Work (new in v2, see [15. Work](#15-work)), Settings, and X. The active page button has the accent
   colors. An away employee also has the primary button Return.
 
 After a failure the second line is the reason in the danger color. For an away
@@ -768,6 +770,13 @@ to (3 columns of names and "Nobody"), and Description ("Details for the agent").
 | New | Discard and Add. Add needs a title |
 | Delete question | Keep and "Yes, delete" |
 
+New in v2: if the description has no space for 4 rows, for example at 640 x 360 with two rows of
+names, the fields scroll and the buttons stay.
+
+"Show work" opens the page of section 15. It is disabled if the to-do has no work or no
+assignee. If the work is not approved, the delete question names it: "Delete #4? The work of
+#4 is not approved."
+
 New subtask.
 
 | Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
@@ -966,6 +975,9 @@ table. Each card has a face, the name, a role line, and a badge. The role line i
 "Boss", "Reports to you", or "Reports to X", with the desk number, and "Temporary
 lead" if true. The badge is Lounge, "Coffee table", a state, or a red Away. An
 away card also has the reason, the return time, and Return.
+
+New in v2: a card also has the to-do of the employee, its state, and "Show work" if there
+is work.
 
 An away lead, Return, and a temporary lead.
 
@@ -1362,6 +1374,9 @@ Loader status bar.
 | Composer | Enter / Shift+Enter | Send / new line |
 | Composer | Ctrl+R | Start or stop dictation |
 | Computer history | PageUp, PageDown, wheel | Scroll |
+| Work page | Up, Down | Select a changed file |
+| Work page | PageUp, PageDown, wheel | Scroll the file |
+| Work page | Escape | Close the question, or a box without text. Else go back one window |
 | Question | Up, Down, Space, Enter, Tab, Shift+Tab | Move, select, continue, change the focus |
 | Lists | Up, Down, wheel | Move the selection, scroll |
 | Forms | Tab | Next field |
@@ -1560,6 +1575,8 @@ empty space for it.
 | Mail | `< Mail` |
 | Printer | `< Printer` |
 | Whiteboard | `< Whiteboard` |
+| Coffee table | `< Coffee Table` |
+| Work page of a computer | `< Work` |
 
 The button, Escape and the back button of the mouse do the same. Escape first closes a menu
 or a list, or answers a question. In the first window, Escape closes it, and the back button
@@ -1575,5 +1592,46 @@ of the mouse does nothing. X and a click outside close all windows, from each de
   another to-do, it shows them with "Save or discard your changes first.". "Show on
   whiteboard" for another to-do also goes back to the changes with this message.
 - "Open chat with <name>" opens the computer in front of the Tickets window. If the agent is
-  gone, the ticket shows again. The computer has no link to another window.
+  gone, the ticket shows again. The only link of the computer is the to-do on its Work page.
 - A window from the room, or another floor, starts with an empty stack.
+
+## 15. Work
+
+New in v2, so it has no reference picture. Source: `ui/work.rs`. It is the page "Work" of the
+desk computer, between Activity and Settings. The rules of the work are in
+[v2-architecture.md](v2-architecture.md#37-work). The command of section 12 draws all states
+in the 3 themes as `target/captures/v2/v2-work-*.png`.
+
+The page never says "worktree", "merge", "commit" or "rebase", and has no hints or
+explanations.
+
+- **Top row:** `#id title` as a link to the Whiteboard, the branch in `muted`, and at the
+  right the changed lines as `+110 -9`.
+- **To-dos:** the to-dos of this agent that are not completed or cancelled, with the state at
+  the right: "In progress", "Ready for review", or the state of the to-do. "Show work" also
+  opens an approved to-do, which is not in this list.
+- **Changed files:** first the changes that are still open, under the time of the last one.
+  Then each finished part under its title, the newest first. A row has a letter (`M`, `A`,
+  `D`, `R`), the name, the folder in `muted`, and the changed lines.
+- **Right side:** a terminal in each theme (the `term` and `diff` colors), with the name of
+  the file and "Changes" or "File". Long lines wrap. Only the visible lines are drawn. Other
+  texts: "Binary file", "No changes.", or an error.
+- A to-do without work shows the open changes of the project folder, without buttons.
+
+The page opens with the to-do that is ready for review, else with the one in progress. It
+reads the changes again 2 seconds after the last answer, on another thread.
+
+**Review.** Only if the work is ready for review:
+
+- A click on a line opens a box below it, with Cancel and "Add comment". A comment is on the
+  disk at once. The user has Edit and Delete until it is sent.
+- A comment has the name, the time and the text. The answers are below it. If its line is
+  gone, the comment is at the top of the file with the old line in `muted`.
+- "Send back..." opens a big field with Cancel and "Send back". The text can be empty if
+  there are new comments.
+- Approve (primary). With new comments, the question is "Approve without the new comments?".
+
+Approved work has the stamp "APPROVED" and no buttons. A text that is not saved stays in
+memory if the window closes.
+
+A mail about a to-do with work has the button "Show work".

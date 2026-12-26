@@ -436,11 +436,12 @@ pub(crate) fn start(
     agent: AgentId,
     argv: &[String],
     timeout: Duration,
+    folder: &Path,
 ) -> Result<(JobRun, JobView), Result<JobView, String>> {
     let (job, credential) = shared
         .with(|state| state.new_job(agent, argv))
         .map_err(Err)?;
-    let started = spawn(shared, agent, job, argv);
+    let started = spawn(shared, agent, job, argv, folder);
     let (result, parts) = match started {
         Ok((process, output, log)) => {
             let (sender, stop) = watch::channel(false);
@@ -472,23 +473,24 @@ fn spawn(
     agent: AgentId,
     job: JobId,
     argv: &[String],
+    folder: &Path,
 ) -> Result<(Process, PipeReader, File), String> {
     let log = shared
         .folder
         .create_file(&job_log_file(agent, job))
         .map_err(|error| error.to_string())?;
-    let launch = launch(argv, &shared.project, &shared.environment);
+    let launch = launch(argv, folder, &shared.environment);
     let (output, input) = std::io::pipe().map_err(|error| error.to_string())?;
-    let process = Process::start_merged(&launch, &shared.project, input)
-        .map_err(|error| error.to_string())?;
+    let process =
+        Process::start_merged(&launch, folder, input).map_err(|error| error.to_string())?;
     Ok((process, output, log))
 }
 
-fn launch(argv: &[String], project: &Path, environment: &Environment) -> Launch {
+fn launch(argv: &[String], folder: &Path, environment: &Environment) -> Launch {
     let name = argv.first().map_or("", String::as_str);
     let program = if name.contains(std::path::is_separator) {
-        // A relative program is one of the project.
-        project.join(name)
+        // A relative program is one of the project or of its copy.
+        folder.join(name)
     } else {
         environment
             .find_program(name)

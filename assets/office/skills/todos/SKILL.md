@@ -32,5 +32,9 @@ The statuses are `pending`, `in_progress`, `completed`, `blocked`, and
   the request, the goal, the files, the decisions, and how to check the result.
 - Keep the status correct. Set `blocked` with the reason. Set `completed` only
   after you checked the result.
+- A to-do can have work in a separate copy of the project: `todo_get` then shows
+  its state in `work`. Read it with `work_get`. If you get such a to-do, go on in
+  its copy. You cannot complete or delete it before its work is approved. Hand
+  the work in with `work_submit`, and the approval completes the to-do.
 - An idle agent gets its assigned pending tasks automatically, one at a time.
   An agent with auto-claim also takes tasks that nobody has.

@@ -455,6 +455,34 @@ impl Ui {
         self.end_clip();
     }
 
+    /// Scroll content whose rows go from edge to edge. The bar takes its space only if the content is
+    /// higher. Returns the visible part. The content starts at its top minus the offset.
+    pub fn pane(&mut self, area: Rect, content: i32, scroll: &mut Scroll) -> Rect {
+        let mut view = area;
+        let bar = Bar {
+            track: Rect {
+                x: area.right() - LIST_BAR_SPACE as f32,
+                width: LIST_BAR_SPACE as f32,
+                ..area
+            },
+            visible: area.height as i32,
+            content,
+            minimum: self.line,
+        };
+        if self.hovers(area) && !scroll.yields {
+            scroll.offset -= (self.input.wheel() * (WHEEL_LINES * self.line) as f32) as i32;
+        }
+        let limit = bar.limit();
+        scroll.offset = scroll.offset.clamp(0, limit);
+        if limit > 0 {
+            view.width -= LIST_BAR_SPACE as f32;
+            let hover = self.hovers(bar.track);
+            let thumb = self.scroll_bar(&bar, hover, &mut scroll.drag, &mut scroll.offset);
+            self.thin_bar(thumb);
+        }
+        view
+    }
+
     /// Update and draw a field. With `follow`, the end stays visible until the user moves.
     fn framed_field(
         &mut self,

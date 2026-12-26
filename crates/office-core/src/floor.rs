@@ -471,6 +471,7 @@ pub(crate) mod tests {
             description: String::new(),
             created_by: AgentId::new(3),
             collapsed: false,
+            work: None,
         });
         assert_eq!(
             file.check().unwrap_err(),

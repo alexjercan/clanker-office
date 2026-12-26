@@ -9,6 +9,7 @@ use thiserror::Error;
 
 use crate::ids::{AgentId, TodoId};
 use crate::text::{has_control_characters, has_line_control_characters};
+use crate::work::{self, WorkRecord};
 
 /// The only length limit of user text. It is a rule of the user interface.
 pub const TITLE_MAX: usize = 256;
@@ -124,6 +125,10 @@ pub enum TodoError {
     AssigneeNotFound,
     #[error("Could not save project to-dos.")]
     NotSaved,
+    #[error("The work of to-do #{0} is not approved.")]
+    WorkOpen(TodoId),
+    #[error("The work of to-do #{0} goes into the project now.")]
+    WorkLanding(TodoId),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -160,6 +165,9 @@ pub struct TodoRecord {
     pub created_by: Option<AgentId>,
     #[serde(default)]
     pub collapsed: bool,
+    /// The work in its own copy of the project. `None`: it has no copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<WorkRecord>,
 }
 
 /// The saved form of a tree.
@@ -190,6 +198,11 @@ impl Todo {
 
     pub fn has_children(&self) -> bool {
         self.child.is_some()
+    }
+
+    /// The work that nobody approved.
+    pub fn open_work(&self) -> Option<&WorkRecord> {
+        self.record.work.as_ref().filter(|work| !work.is_approved())
     }
 }
 
@@ -300,6 +313,8 @@ impl TodoTree {
             check_title(&record.title)
                 .and_then(|()| check_description(&record.description))
                 .map_err(|problem| error(&problem.to_string()))?;
+            let work = record.work.as_ref().map_or(Ok(()), WorkRecord::check);
+            work.map_err(error)?;
             tree.tasks.push(Todo::new(record));
         }
         tree.rebuild();
@@ -511,6 +526,10 @@ impl TodoTree {
             TodoChange::Update { id, fields } => {
                 let index = find(self, id)?;
                 fields.check()?;
+                let completes = fields.status == Some(TodoStatus::Completed);
+                if completes && self.tasks[index].open_work().is_some() {
+                    return Err(TodoError::WorkOpen(id));
+                }
                 fields.write(&mut self.tasks[index].record);
                 self.rebuild();
                 Ok(Some(id))
@@ -552,6 +571,7 @@ impl TodoTree {
                     description: String::new(),
                     created_by,
                     collapsed: false,
+                    work: None,
                 };
                 fields.write(&mut record);
                 self.last_id = Some(id);
@@ -564,6 +584,30 @@ impl TodoTree {
                 Ok(Some(id))
             }
         }
+    }
+
+    /// Change the work of a to-do, and what depends on it.
+    pub fn edit(
+        &mut self,
+        id: TodoId,
+        change: impl FnOnce(&mut TodoRecord),
+    ) -> Result<(), TodoError> {
+        let index = self.index(id).ok_or(TodoError::NotFound)?;
+        change(&mut self.tasks[index].record);
+        self.rebuild();
+        Ok(())
+    }
+
+    /// All to-dos in the order of their IDs.
+    pub fn iter(&self) -> impl Iterator<Item = &Todo> {
+        self.tasks.iter()
+    }
+
+    /// The to-do and all to-dos below it.
+    pub fn subtree(&self, id: TodoId) -> impl Iterator<Item = &Todo> {
+        let is_below =
+            move |task: &Todo| task.id() == id || self.ancestors(task).any(|task| task.id() == id);
+        self.tasks.iter().filter(move |task| is_below(task))
     }
 
     /// Remove an agent from all its to-dos.
@@ -657,6 +701,9 @@ impl Todo {
         }
         if let Some(agent) = record.assigned_to {
             value[key::ASSIGNED] = json!(agent);
+        }
+        if let Some(work) = &record.work {
+            value[work::key::WORK] = json!(work.state);
         }
         value
     }
@@ -907,5 +954,64 @@ mod tests {
             }),
             4
         );
+    }
+
+    #[test]
+    fn a_todo_with_open_work_cannot_be_completed() {
+        let mut tree = TodoTree::default();
+        for parent in [None, Some(id(1)), None] {
+            let fields = TodoFields {
+                title: Some("Draw".into()),
+                ..TodoFields::default()
+            };
+            let change = TodoChange::Create {
+                fields,
+                parent,
+                created_by: None,
+            };
+            tree.apply(change).unwrap();
+        }
+        let commit = "a".repeat(40);
+        let work = WorkRecord::new("todo-2-draw".into(), "main".into(), commit.clone());
+        let set = |work: WorkRecord| |record: &mut TodoRecord| record.work = Some(work);
+        tree.edit(id(2), set(work.clone())).unwrap();
+        assert_eq!(tree.edit(id(9), |_| ()), Err(TodoError::NotFound));
+
+        let complete = |tree: &mut TodoTree| {
+            let fields = TodoFields {
+                status: Some(TodoStatus::Completed),
+                ..TodoFields::default()
+            };
+            tree.apply(TodoChange::Update { id: id(2), fields })
+        };
+        assert_eq!(complete(&mut tree), Err(TodoError::WorkOpen(id(2))));
+        let below: Vec<_> = tree.subtree(id(1)).map(Todo::id).collect();
+        assert_eq!(below, [id(1), id(2)]);
+        let detail = tree.json(tree.get(id(2)).unwrap(), false);
+        assert_eq!(detail["work"], "in_progress");
+
+        // The saved form gives the same tree again, and a wrong work is an error.
+        assert_eq!(TodoTree::load(tree.save()).unwrap(), tree);
+        let wrong = WorkRecord::new("main".into(), "main".into(), commit.clone());
+        let mut file = tree.save();
+        file.tasks[1].work = Some(wrong);
+        let error = TodoTree::load(file).unwrap_err();
+        assert!(
+            error.starts_with("todos.tasks[1] (to-do #2): work.branch"),
+            "{error}"
+        );
+
+        let approved = WorkRecord {
+            state: work::WorkState::Approved,
+            head: Some(commit),
+            approval: Some(work::Approval {
+                by: crate::mail::MailAuthor::User,
+                at: 1,
+                authority: None,
+            }),
+            ..work
+        };
+        tree.edit(id(2), set(approved)).unwrap();
+        assert_eq!(complete(&mut tree), Ok(Some(id(2))));
     }
 }

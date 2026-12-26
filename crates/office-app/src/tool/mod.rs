@@ -7,6 +7,7 @@ mod display;
 use office_core::ids::JobId;
 use office_core::mail::key as mail;
 use office_core::transcript::{INITIAL_PROMPT_APPLIED, ToolCall, ToolReport, ToolState};
+use office_core::work::key as work;
 use office_engine::tool_names;
 use office_harnesses::protocol::MCP_NAME;
 use office_machines::builtin;
@@ -26,6 +27,7 @@ const MCP_STARTS: [&str; 2] = ["mcp_", "MCP "];
 const JOB_PREFIX: &str = "background_";
 const TICKET_PREFIX: &str = "ticket_";
 const MAIL_PREFIX: &str = "mail_";
+const WORK_PREFIX: &str = "work_";
 /// The name of the record of a finished job.
 pub const FINISHED_JOB: &str = "Background job";
 
@@ -371,6 +373,24 @@ impl Tool {
                 };
                 place(self, Icon::Memo, "TICKETS");
             }
+            name if is_ours && name.starts_with(WORK_PREFIX) => {
+                let id = field(input, work::TODO).map_or(0, body::integer);
+                self.target = match name {
+                    builtin::WORK_START => format!("Start the work on #{id}"),
+                    builtin::WORK_UPDATE => format!("Update the work on #{id}"),
+                    builtin::WORK_SUBMIT => format!("Hand in the work on #{id}"),
+                    builtin::WORK_REPLY => format!("Answer a comment on #{id}"),
+                    builtin::WORK_COMMENT => format!("Comment on the work on #{id}"),
+                    builtin::WORK_SEND_BACK => format!("Send back the work on #{id}"),
+                    builtin::WORK_APPROVE => format!("Approve the work on #{id}"),
+                    _ => format!("Read the work on #{id}"),
+                };
+                let text = [work::FILE, work::SUMMARY, work::TEXT]
+                    .iter()
+                    .find_map(|key| text_field(input, key));
+                self.note = first_line(text.unwrap_or_default()).to_owned();
+                place(self, Icon::Whiteboard, "WHITEBOARD");
+            }
             name if is_ours && name.starts_with(MAIL_PREFIX) => {
                 let id = field(input, mail::ID).map_or(0, body::integer);
                 self.target = match name {
@@ -521,6 +541,17 @@ mod tests {
         assert_eq!(row(&send), expected);
         let read = call("clanker_mail_get", "", json!({"id": 3}));
         assert_eq!(row(&read), ("MAIL", "Read mail #3".into(), "".into()));
+        let submit = call(
+            "mcp__clanker__work_submit",
+            "",
+            json!({"todo_id": 4, "summary": "All done.\nCheck it."}),
+        );
+        let expected = (
+            "WHITEBOARD",
+            "Hand in the work on #4".into(),
+            "All done.".into(),
+        );
+        assert_eq!(row(&submit), expected);
         for (call, words) in [
             (&start, "Start a job sh -c exit 3"),
             (&plan, "Plan ticket #4"),

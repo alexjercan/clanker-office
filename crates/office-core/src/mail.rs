@@ -647,6 +647,16 @@ impl MailList {
         Some(list)
     }
 
+    /// The user answered the questions of a mail in another way. The user wrote no message.
+    pub fn close_questions(&mut self, id: MailId) {
+        if let Ok(index) = self.index(id) {
+            let mail = Arc::make_mut(&mut self.mails[index]);
+            mail.messages
+                .iter_mut()
+                .for_each(|message| message.needs_answer = false);
+        }
+    }
+
     /// An agent has all messages of the user now.
     pub fn delivered(&mut self, id: MailId) {
         self.waiting.remove(&id);

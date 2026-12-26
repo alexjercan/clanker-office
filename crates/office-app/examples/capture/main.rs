@@ -21,6 +21,7 @@ mod scenes;
 mod settings;
 mod tickets;
 mod whiteboard;
+mod work;
 
 use std::error::Error;
 use std::fs;
@@ -64,6 +65,7 @@ use crate::scenes::{NEW_SCENES, Pose, SCENES, Scene, Stage, Stand, Step};
 use crate::settings::{SETTINGS_ERRORS, SETTINGS_SCENES};
 use crate::tickets::{TICKET_ROOMS, TICKET_SCENES};
 use crate::whiteboard::WHITEBOARD_SCENES;
+use crate::work::WORK_SCENES;
 
 const FIT: &str = "--fit";
 const BACKGROUND: Color = Color::new(0x18, 0x18, 0x18, 0xff);
@@ -707,6 +709,7 @@ fn all_scenes() -> impl Iterator<Item = &'static Scene> {
         .chain(MAIL_ROOMS)
         .chain(MAIL_SCENES)
         .chain(BACK_SCENES)
+        .chain(WORK_SCENES)
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -754,7 +757,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             .chain(PRINTER_SCENES)
             .chain(MAIL_ROOMS)
             .chain(MAIL_SCENES)
-            .chain(BACK_SCENES);
+            .chain(BACK_SCENES)
+            .chain(WORK_SCENES);
         if new_scenes.any(|new| new.name == scene.name) {
             if !is_fit {
                 let mut shot = Shot::new(&studio, scene, Layout::Second);

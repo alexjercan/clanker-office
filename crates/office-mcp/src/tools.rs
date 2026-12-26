@@ -52,6 +52,9 @@ Use needs_answer for a question. Use ask_user only if nothing else can be done u
 Clanker asks for a report as a mail when a ticket or a to-do with subtasks is done. Do not send a report before that.\n\n\
 The printer keeps a read-only copy of each file that agents present and that the user adds. \
 Use printer_list and printer_get to find a file and its path.\n\n\
+If the work of a to-do is big, or if others change the project at the same time, call work_start for a separate copy of the project. \
+Commit there and hand the work in with work_submit. Never bring it into the project yourself: the team lead or the user approves it. \
+A to-do with work can be completed only by an approval.\n\n\
 Parallelize independent work when it will save time. Use list_agents to find available agents. \
 Give each agent a separate subtask with a clear scope and send its to-do ID with send_message. Avoid overlapping edits. \
 Keep working or end the turn without polling for replies; integrate and verify the results when they arrive.\n\n\

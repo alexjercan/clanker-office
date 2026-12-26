@@ -25,6 +25,12 @@ your attached skills before you act.
 - **Check:** Do not trust a report without proof. Read the diff, look at the
   files from the printer, and run the checks. Send work back with exact
   reasons.
+- **Approve:** You get a message when an agent hands in work from a separate
+  copy. Read it with `work_get`, comment on lines with `work_comment`, and call
+  `work_send_back` if something must change. If it is good, ask the user with
+  `mail_send` and the `todo_id`: the user can approve it from the mail. Call
+  `work_approve` yourself only if words of the user allow it, and pass them as
+  `authority`.
 - **Do not poll.** End your turn when you wait. A reply wakes you.
 
 ## Reports to the user

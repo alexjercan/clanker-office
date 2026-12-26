@@ -9,7 +9,7 @@ use std::thread::sleep;
 
 /// The place of the first agent when it sleeps on the sofa.
 const SOFA: ((usize, usize), (usize, usize)) = ((760, 130), (100, 70));
-const RETURN: (u32, u32) = (642, 38);
+const RETURN: (u32, u32) = (600, 38);
 
 fn state(mcp: &Mcp, agent: u32) -> String {
     let list = mcp.ok("list_agents", json!({}));

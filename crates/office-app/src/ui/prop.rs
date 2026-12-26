@@ -14,6 +14,7 @@ use super::lounge::Lounge;
 use super::mails::{self, Mails};
 use super::tickets::{self, Tickets};
 use super::todos::{Board, UNSAVED};
+use super::work::Work;
 use super::{GAP, Ui};
 use crate::input::Key;
 
@@ -34,6 +35,8 @@ const TO_WHITEBOARD: &str = "Whiteboard";
 const TO_PRINTER: &str = "Printer";
 const TO_TICKETS: &str = "Tickets";
 const TO_MAIL: &str = "Mail";
+const TO_COFFEE_TABLE: &str = "Coffee Table";
+const TO_WORK: &str = "Work";
 
 /// The line at the bottom of a window.
 #[derive(Clone, Debug, Default)]
@@ -112,6 +115,7 @@ pub struct Memory {
     pub tickets: Tickets,
     pub mails: Mails,
     pub printer: Files,
+    pub work: Work,
 }
 
 #[derive(Debug)]
@@ -143,6 +147,8 @@ impl Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Go {
     Chat(AgentId),
+    /// The work of a to-do, on the computer of the agent.
+    Work(AgentId, TodoId),
     Whiteboard(TodoId),
     Ticket(TicketId),
     Mail(MailId),
@@ -153,14 +159,17 @@ pub enum Go {
     Back,
 }
 
-/// A window before the open one, as the user left it. The machines, the server rack and the coffee table have
-/// no links to another window.
+/// A window before the open one, as the user left it. The machines and the server rack have no links to
+/// another window.
 #[derive(Debug)]
 enum Stop {
     Whiteboard(Box<Board>),
     Printer(Box<files::View>),
     Tickets(Box<tickets::View>),
     Mail(Box<mails::View>),
+    CoffeeTable,
+    /// The computer of the agent. The page of the window before it stays behind it.
+    Work(AgentId, TodoId),
 }
 
 /// The name of the tickets window for the user.
@@ -180,7 +189,8 @@ impl Stop {
             Page::Printer => Self::Printer(Box::new(memory.printer.leave())),
             Page::Tickets => Self::Tickets(Box::new(memory.tickets.leave())),
             Page::Mail => Self::Mail(Box::new(memory.mails.leave())),
-            Page::ServerRack(_) | Page::CoffeeTable | Page::Machine(_) => return None,
+            Page::CoffeeTable => Self::CoffeeTable,
+            Page::ServerRack(_) | Page::Machine(_) => return None,
         })
     }
 
@@ -191,6 +201,7 @@ impl Stop {
             (Self::Printer(files), Go::File(file)) => files.file() == Some(file),
             (Self::Tickets(tickets), Go::Ticket(ticket)) => tickets.ticket() == Some(ticket),
             (Self::Mail(mails), Go::Mail(mail)) => mails.mail() == Some(mail),
+            (Self::Work(_, todo), Go::Work(_, next)) => *todo == next,
             _ => false,
         }
     }
@@ -201,6 +212,8 @@ impl Stop {
             Self::Printer(_) => TO_PRINTER.to_owned(),
             Self::Tickets(tickets) => ticket_name(tickets, view),
             Self::Mail(_) => TO_MAIL.to_owned(),
+            Self::CoffeeTable => TO_COFFEE_TABLE.to_owned(),
+            Self::Work(..) => TO_WORK.to_owned(),
         }
     }
 }
@@ -226,6 +239,10 @@ pub enum Next {
     Close,
     /// Open the computer of the agent in front of it.
     Chat(AgentId),
+    /// The same with the work of a to-do.
+    Work(AgentId, TodoId),
+    /// The same, and nothing is behind the computer.
+    OnlyWork(AgentId, TodoId),
 }
 
 /// The parts of a window for its page.
@@ -260,6 +277,38 @@ impl Prop {
         }
     }
 
+    /// The whiteboard with a to-do, in place of the computer that shows its work.
+    pub fn show_todo(
+        prop: Option<Self>,
+        memory: &mut Memory,
+        agent: AgentId,
+        todo: TodoId,
+    ) -> Self {
+        let work = Stop::Work(agent, todo);
+        let Some(mut prop) = prop else {
+            let mut prop = Self::open(Page::Whiteboard);
+            prop.trail.push(work);
+            prop.show_board(memory, todo);
+            return prop;
+        };
+        prop.opening = true;
+        let is_there = matches!(prop.page, Page::Whiteboard) && memory.board.todo() == Some(todo);
+        if !is_there {
+            prop.trail.extend(Stop::leave(&prop.page, memory));
+            prop.trail.push(work);
+            prop.show_board(memory, todo);
+        }
+        prop
+    }
+
+    fn show_board(&mut self, memory: &mut Memory, todo: TodoId) {
+        self.message.clear();
+        if !memory.board.open(todo) {
+            self.message.error(UNSAVED);
+        }
+        self.page = Page::Whiteboard;
+    }
+
     /// The name of the open place for a window in front of it.
     pub fn name(&self, memory: &Memory, view: &FloorView) -> String {
         match self.page {
@@ -267,9 +316,8 @@ impl Prop {
             Page::Whiteboard => TO_WHITEBOARD.to_owned(),
             Page::Printer => TO_PRINTER.to_owned(),
             Page::Mail => TO_MAIL.to_owned(),
-            Page::ServerRack(_) | Page::CoffeeTable | Page::Machine(_) => {
-                self.page.label().to_owned()
-            }
+            Page::CoffeeTable => TO_COFFEE_TABLE.to_owned(),
+            Page::ServerRack(_) | Page::Machine(_) => self.page.label().to_owned(),
         }
     }
 
@@ -366,8 +414,7 @@ impl Prop {
             return Next::Close;
         }
         if goes_back {
-            self.go_back(place, memory);
-            return Next::Stay;
+            return self.go_back(place, memory);
         }
         match go {
             None => {}
@@ -375,35 +422,38 @@ impl Prop {
                 self.message.clear();
                 return Next::Chat(agent);
             }
-            Some(go) => self.go(place, memory, go),
+            Some(go) => return self.go(place, memory, go),
         }
         Next::Stay
     }
 
     /// The same case shows another page. The click of this frame must not use its controls.
-    fn go(&mut self, place: &Place, memory: &mut Memory, go: Go) {
+    fn go(&mut self, place: &Place, memory: &mut Memory, go: Go) -> Next {
         let last = self.trail.last();
         if go == Go::Back || last.is_some_and(|stop| stop.is_at(go)) {
-            self.go_back(place, memory);
-            return;
+            return self.go_back(place, memory);
+        }
+        if let Go::Work(agent, todo) = go {
+            self.message.clear();
+            return Next::Work(agent, todo);
         }
         if let Go::Whiteboard(todo) = go
             && let Some(Stop::Whiteboard(_)) = last
             && !memory.board.can_show(todo)
         {
             // The form stays at its to-do, so this is the window before.
-            self.go_back(place, memory);
+            let next = self.go_back(place, memory);
             self.message.error(UNSAVED);
-            return;
+            return next;
         }
         self.trail.extend(Stop::leave(&self.page, memory));
         self.message.clear();
         self.page = match go {
             Go::Whiteboard(todo) => {
-                if !memory.board.open(todo) {
-                    self.message.error(UNSAVED);
-                }
-                Page::Whiteboard
+                return {
+                    self.show_board(memory, todo);
+                    Next::Stay
+                };
             }
             Go::Ticket(ticket) => {
                 memory.tickets.show(ticket);
@@ -421,16 +471,27 @@ impl Prop {
                 memory.printer.show(file);
                 Page::Printer
             }
-            Go::Chat(_) | Go::Back => return,
+            Go::Chat(_) | Go::Work(..) | Go::Back => return Next::Stay,
         };
+        Next::Stay
     }
 
     /// Show the window before again, as the user left it.
-    fn go_back(&mut self, place: &Place, memory: &mut Memory) {
-        let Some(stop) = self.trail.pop() else { return };
+    fn go_back(&mut self, place: &Place, memory: &mut Memory) -> Next {
+        let Some(mut stop) = self.trail.pop() else {
+            return Next::Stay;
+        };
         // Nobody comes back to this place.
         drop(Stop::leave(&self.page, memory));
         self.message.clear();
+        let mut next = Next::Stay;
+        if let Stop::Work(agent, todo) = stop {
+            next = Next::Work(agent, todo);
+            match self.trail.pop() {
+                Some(behind) => stop = behind,
+                None => return Next::OnlyWork(agent, todo),
+            }
+        }
         // The entry can be gone since the start of the frame.
         let view = place.floor.view();
         self.page = match stop {
@@ -452,6 +513,9 @@ impl Prop {
                 memory.mails.restore(*mails);
                 Page::Mail
             }
+            Stop::CoffeeTable => Page::CoffeeTable,
+            Stop::Work(..) => unreachable!("a computer is never behind another one"),
         };
+        next
     }
 }

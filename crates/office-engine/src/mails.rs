@@ -6,7 +6,7 @@ use std::sync::Arc;
 use office_core::api::MailChange;
 use office_core::event::Activity;
 use office_core::host::MailTarget;
-use office_core::ids::{AgentId, FileId, MailId, TicketId};
+use office_core::ids::{AgentId, FileId, MailId, TicketId, TodoId};
 use office_core::mail::{
     EndedWork, Mail, MailAuthor, MailError, MailForm, MailList, ReportRequest, RequestStep, Topic,
     ended_work,
@@ -214,6 +214,41 @@ impl State {
         Ok(())
     }
 
+    /// The user approved the work of a to-do or sent it back. That answers the open questions about the to-do.
+    /// A question about its ticket stays while another to-do of the ticket is open, because it can be about that one.
+    pub fn answer_with_review(&mut self, todo: TodoId) {
+        let tickets = self.tickets.iter();
+        let ended = tickets.filter(|ticket| ticket.ends_with(todo, &self.todos));
+        let ended: Vec<TicketId> = ended.map(|ticket| ticket.id).collect();
+        let topics = ended.iter().map(|id| Topic::Ticket(*id));
+        let answered: Vec<MailId> = topics
+            .chain([Topic::Todo(todo)])
+            .flat_map(|topic| self.mails.about(topic))
+            .filter(|mail| mail.needs_answer())
+            .map(|mail| mail.id)
+            .collect();
+        if answered.is_empty() {
+            return;
+        }
+        let mails = Arc::make_mut(&mut self.mails);
+        answered
+            .iter()
+            .for_each(|mail| mails.close_questions(*mail));
+        let tickets = Arc::make_mut(&mut self.tickets);
+        let mut errors = Vec::new();
+        for ticket in ended {
+            // Only the mail that the ticket waits for changes it.
+            for mail in &answered {
+                if let Err(error) = tickets.answer(ticket, *mail, None, time::now()) {
+                    errors.push(text::ticket_not_changed(ticket, &error));
+                }
+            }
+        }
+        errors.into_iter().for_each(|error| self.notice(error));
+        self.log_tickets();
+        self.touch();
+    }
+
     // The answers of the user.
 
     /// The agent that gets the answers in a mail. If its agent left, it is the team lead.
@@ -331,6 +366,13 @@ impl State {
         }?;
         let agent = self.agent(wanted).or_else(|| self.team_lead())?;
         Some(agent.id)
+    }
+
+    /// An agent gets or has the order for a report about ended work with this to-do.
+    pub fn has_report_request(&self, todo: TodoId) -> bool {
+        let ended = ended_work(&self.tickets, &self.todos).into_iter();
+        let mut open = ended.filter(|work| !self.mails.is_reported(work));
+        open.any(|work| work.completed.contains(&todo) && self.reporter(&work).is_some())
     }
 
     /// Find the ended work without a report, and forget the requests that nobody needs any more.

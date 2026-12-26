@@ -127,6 +127,10 @@ impl Desktop {
         Some(found.area)
     }
 
+    pub fn offers(&self, control: &str) -> bool {
+        self.control(control, "").is_some()
+    }
+
     pub fn controls(&self) -> Vec<(&str, &str)> {
         let controls = self.app.ui.controls.iter();
         controls

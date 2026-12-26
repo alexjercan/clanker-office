@@ -2,7 +2,7 @@
 
 #![allow(dead_code, reason = "each user needs a part of this module")]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -12,12 +12,12 @@ use office_core::agent::{AgentSummary, Avatar, Desk, ProcessState, TurnState};
 use office_core::api::{
     AgentView, CloseResult, Command, DictationEvent, DictationState, FileChange, FloorApi,
     FloorEntry, FloorView, FloorWork, FolderContents, MailChange, OfficeApi, OpenAnswer, OpenId,
-    OpenState, Outcome, SettingsApi, TicketChange, VoiceCheck, VoiceView,
+    OpenState, Outcome, SettingsApi, TicketChange, VoiceCheck, VoiceView, WorkChange,
 };
 use office_core::content::{Prompt, Skill};
 use office_core::event::{Activity, AgentEvent, EventBatch, TicketEvent};
 use office_core::harness::{AgentConfig, ContextUsage, Harness, Thinking};
-use office_core::ids::{AgentId, FileId, FloorId, JobId, MailId, TicketId, TodoId};
+use office_core::ids::{AgentId, CommentId, FileId, FloorId, JobId, MailId, TicketId, TodoId};
 use office_core::job::{JobOutput, JobState};
 use office_core::machine::{Bay, Inspector, MachineStatus, MachineView, MachinesView, Sprite};
 use office_core::mail::{MailAuthor, MailError, MailForm, MailList, MailsView, Topic, ended_work};
@@ -31,12 +31,18 @@ use office_core::ticket::{
     AttachmentData, NewAttachment, TicketError, TicketForm, TicketHandler, TicketList,
     TicketSource, TicketsView,
 };
-use office_core::todo::{TodoChange, TodoFile, TodoRecord, TodoStatus, TodoTree};
+use office_core::todo::{TodoChange, TodoFields, TodoFile, TodoRecord, TodoStatus, TodoTree};
 use office_core::transcript::{Record, RecordBody, TranscriptView};
+use office_core::work::{
+    Approval, ChangePart, Changes, FileChange as ChangedFile, FileLines, FileMode, WorkRecord,
+    WorkReply, WorkSource, WorkState, branch_name,
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 pub const TEST_MODEL: &str = "test/gpt";
+/// The commit of all works.
+pub const COMMIT: &str = "0123456789012345678901234567890123456789";
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap()
@@ -140,6 +146,7 @@ pub fn todos(list: &[Task]) -> TodoTree {
             description: String::new(),
             created_by: None,
             collapsed: false,
+            work: None,
         });
     TodoTree::load(TodoFile {
         last_id: list.iter().map(|task| id(task.0)).max(),
@@ -177,6 +184,14 @@ struct FloorState {
     holds_saves: bool,
     held_save: Option<(Option<TicketId>, TicketForm, Sender<Saved>)>,
     held_reply: Option<(MailId, MailForm, Sender<Replied>)>,
+
+    changes: HashMap<WorkSource, Result<Changes, String>>,
+    lines: HashMap<(WorkSource, PathBuf, FileMode), FileLines>,
+    /// The number of times that the window asked for changes.
+    change_requests: usize,
+    /// A test ends the changes of works by itself.
+    holds_works: bool,
+    held_work: Option<(TodoId, WorkChange, Sender<Replied>)>,
 }
 
 type Saved = Result<TicketId, String>;
@@ -691,6 +706,105 @@ impl FakeFloor {
         self.change_agent(agent, |agent| agent.has_unsent = true);
     }
 
+    /// Set the changes of a work, or of the project.
+    pub fn set_changes(&self, source: WorkSource, changes: Result<Changes, String>) {
+        lock(&self.state).changes.insert(source, changes);
+    }
+
+    /// Set what the window shows of a file.
+    pub fn set_lines(&self, source: WorkSource, file: &str, mode: FileMode, lines: FileLines) {
+        let key = (source, file.into(), mode);
+        lock(&self.state).lines.insert(key, lines);
+    }
+
+    pub fn change_requests(&self) -> usize {
+        lock(&self.state).change_requests
+    }
+
+    /// Change the work of a to-do. A to-do without work gets one.
+    pub fn edit_work(&self, todo: u32, change: impl FnOnce(&mut WorkRecord)) {
+        let id = TodoId::new(todo).unwrap();
+        self.change(|view| {
+            let todos = Arc::make_mut(&mut view.todos);
+            let edit = |record: &mut TodoRecord| {
+                let new = || {
+                    let branch = branch_name(id, &record.title, 1);
+                    WorkRecord::new(branch, "master".into(), COMMIT.into())
+                };
+                change(record.work.get_or_insert_with(new));
+            };
+            todos.edit(id, edit).unwrap();
+        });
+    }
+
+    /// The agent hands the work in.
+    pub fn submit(&self, todo: u32) {
+        self.edit_work(todo, |work| {
+            work.state = WorkState::ReadyForReview;
+            work.head = Some(COMMIT.into());
+        });
+    }
+
+    /// An agent answers a comment.
+    pub fn reply_comment(&self, agent: u32, todo: u32, comment: u32, text: &str, at: i64) {
+        let reply = WorkReply {
+            author: self.author(agent),
+            at,
+            text: text.into(),
+        };
+        let comment = CommentId::new(comment).unwrap();
+        self.edit_work(todo, |work| work.reply(comment, reply).unwrap());
+    }
+
+    fn apply_work(&self, todo: TodoId, change: WorkChange) -> Replied {
+        let at = lock(&self.state).ticket_time.unwrap_or(NOON);
+        let mut result = Ok(());
+        let is_approval = change == WorkChange::Approve;
+        self.edit_work(todo.get(), |work| {
+            result = match change {
+                WorkChange::Comment { place, text } => work
+                    .add_comment(MailAuthor::User, at, place, text)
+                    .map(|_| ()),
+                WorkChange::EditComment { comment, text } => work.change_comment(comment, text),
+                WorkChange::SendBack { text } => work.send_back(MailAuthor::User, text),
+                WorkChange::Approve => {
+                    work.state = WorkState::Approved;
+                    work.approval = Some(Approval {
+                        by: MailAuthor::User,
+                        at,
+                        authority: None,
+                    });
+                    Ok(())
+                }
+            };
+        });
+        if is_approval {
+            let fields = TodoFields {
+                status: Some(TodoStatus::Completed),
+                ..TodoFields::default()
+            };
+            self.change_todos(TodoChange::Update { id: todo, fields })?;
+        }
+        result.map_err(|error| error.to_string())
+    }
+
+    /// Keep the next change of a work until `finish_work`.
+    pub fn hold_works(&self) {
+        lock(&self.state).holds_works = true;
+    }
+
+    pub fn finish_work(&self, error: Option<&str>) {
+        let mut state = lock(&self.state);
+        state.holds_works = false;
+        let (todo, change, sender) = state.held_work.take().expect("a change is on its way");
+        drop(state);
+        let result = match error {
+            Some(error) => Err(error.to_owned()),
+            None => self.apply_work(todo, change),
+        };
+        sender.send(result).unwrap();
+    }
+
     pub fn take_commands(&self) -> Vec<Command> {
         std::mem::take(&mut lock(&self.state).commands)
     }
@@ -768,6 +882,47 @@ impl FloorApi for FakeFloor {
         let store = |file: &NewFile| self.store(file, FileOwner::User, time);
         let result = error.map_or_else(|| files.iter().map(store).collect(), Err);
         sender.send(result).unwrap();
+        receiver
+    }
+
+    fn work_changes(&self, source: WorkSource) -> Receiver<Result<Changes, String>> {
+        let (sender, receiver) = channel();
+        let mut state = lock(&self.state);
+        state.change_requests += 1;
+        let changes = state.changes.get(&source).cloned();
+        let changes = changes.unwrap_or_else(|| Ok(Changes::default()));
+        sender.send(changes).unwrap();
+        receiver
+    }
+
+    fn work_file(
+        &self,
+        source: WorkSource,
+        _: ChangePart,
+        file: ChangedFile,
+        mode: FileMode,
+    ) -> Receiver<Result<FileLines, String>> {
+        let (sender, receiver) = channel();
+        let lines = lock(&self.state)
+            .lines
+            .get(&(source, file.path, mode))
+            .cloned();
+        let lines = lines.ok_or_else(|| "The file does not exist.".to_owned());
+        sender.send(lines).unwrap();
+        receiver
+    }
+
+    fn change_work(&self, todo: TodoId, change: WorkChange) -> Receiver<Result<(), String>> {
+        let (sender, receiver) = channel();
+        let mut state = lock(&self.state);
+        if state.holds_works {
+            state.held_work = Some((todo, change, sender));
+        } else {
+            let error = state.error.take();
+            drop(state);
+            let result = error.map_or_else(|| self.apply_work(todo, change), Err);
+            sender.send(result).unwrap();
+        }
         receiver
     }
 

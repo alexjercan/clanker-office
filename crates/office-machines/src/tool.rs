@@ -5,6 +5,7 @@ use office_core::job::{ARGUMENT_LIMIT, MAX_TIMEOUT_SECONDS};
 use office_core::question::{OPTION_LIMIT, QUESTION_LIMIT};
 use office_core::ticket::TicketStatus;
 use office_core::todo::{TITLE_MAX, TodoStatus};
+use office_core::work::LineSide;
 use serde_json::{Map, Value, json};
 
 /// Files in one call of `attach_files`.
@@ -60,6 +61,7 @@ pub enum Kind {
     Title,
     Status,
     TicketStatus,
+    Side,
     Paths,
     Argv,
     Timeout,
@@ -187,6 +189,7 @@ impl Kind {
             Self::Harness => json!({"enum": HARNESSES.map(Harness::id)}),
             Self::Status => json!({"enum": TodoStatus::ALL.map(TodoStatus::id)}),
             Self::TicketStatus => json!({"enum": TicketStatus::ALL.map(TicketStatus::id)}),
+            Self::Side => json!({"enum": LineSide::ALL.map(LineSide::id)}),
             Self::Paths => array_schema(PATH_LIMIT, Self::Text.schema()),
             Self::Argv => array_schema(
                 ARGUMENT_LIMIT,

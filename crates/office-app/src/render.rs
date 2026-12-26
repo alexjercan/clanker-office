@@ -11,7 +11,9 @@ use raylib::prelude::*;
 
 use crate::assets::{FOLDER, FONT, Sheet};
 use crate::preview::Pixels;
-use crate::ui::canvas::{Canvas, Color as Tint, Draw, Lamp, LightLayer, Picture, Rect, WHITE};
+use crate::ui::canvas::{
+    Canvas, Color as Tint, Draw, Lamp, LightLayer, Picture, Rect, Stamp, WHITE,
+};
 
 /// The Unicode ranges in the font file.
 const FONT_RANGES: [std::ops::RangeInclusive<char>; 4] = [
@@ -273,6 +275,12 @@ impl Renderer {
                     let texture = known.unwrap_or_else(|| load_image(window, thread, pixels));
                     images.insert(pixels.id, texture);
                 }
+                Draw::Stamp(stamp) => {
+                    // The same file has the text of the window, so it is there.
+                    if let Err(error) = self.use_font(window, thread, stamp.size) {
+                        eprintln!("office: {error}");
+                    }
+                }
                 _ => {}
             }
         }
@@ -397,9 +405,39 @@ impl Renderer {
                         color(WHITE),
                     );
                 }
+                Draw::Stamp(stamp) => self.stamp(target, stamp),
                 Draw::Clip(_) => {}
             }
         }
+    }
+
+    fn stamp(&self, target: &mut impl RaylibDraw, stamp: &Stamp) {
+        let center = point(stamp.center);
+        let mut turned = |width: f32, height: f32, tint: Tint| {
+            // The place of the box is the one of its center.
+            let area = Rectangle::new(center.x, center.y, width, height);
+            let origin = Vector2::new(width / 2.0, height / 2.0);
+            target.draw_rectangle_pro(area, origin, stamp.angle, color(tint));
+        };
+        turned(stamp.width, stamp.height, stamp.edge);
+        let edge = 2.0 * stamp.border;
+        turned(stamp.width - edge, stamp.height - edge, stamp.fill);
+        let Some(font) = self.fonts.get(&stamp.size) else {
+            return;
+        };
+        let (size, spacing) = (stamp.size as f32, stamp.spacing as f32);
+        let text = font.measure_text(stamp.text, size, spacing);
+        let origin = Vector2::new(text.x / 2.0, text.y / 2.0);
+        target.draw_text_pro(
+            font,
+            stamp.text,
+            center,
+            origin,
+            stamp.angle,
+            size,
+            spacing,
+            color(stamp.color),
+        );
     }
 
     fn image(

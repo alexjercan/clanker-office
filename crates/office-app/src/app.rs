@@ -384,7 +384,10 @@ impl App {
         let floor = self.active.and_then(|active| self.floors.get(&active));
         floor.is_some_and(|floor| {
             let prop = floor.open_prop();
-            prop.is_some_and(|prop| prop.is_loading(&floor.memory))
+            let computer = floor.computer.as_ref();
+            let shows_work = computer.is_some_and(Computer::shows_work);
+            shows_work && floor.memory.work.is_loading()
+                || prop.is_some_and(|prop| prop.is_loading(&floor.memory))
         })
     }
 
@@ -642,14 +645,22 @@ impl App {
             };
             let prop = floor.prop.as_ref();
             let back = prop.map(|prop| prop.name(&floor.memory, &floor.view));
-            let next = computer.update(&mut self.ui, &place, back.as_deref());
+            let work = &mut floor.memory.work;
+            let next = computer.update(&mut self.ui, &place, back.as_deref(), work);
+            let agent = computer.agent();
             if next == computer::Next::Stay {
                 floor.computer = Some(computer);
             } else {
                 computer.close(&*self.settings);
             }
-            if next == computer::Next::Close {
-                floor.close_prop(&*self.settings);
+            match (next, agent) {
+                (computer::Next::Close, _) => floor.close_prop(&*self.settings),
+                (computer::Next::Todo(todo), Some(agent)) => {
+                    let prop = floor.prop.take();
+                    let prop = Prop::show_todo(prop, &mut floor.memory, agent, todo);
+                    floor.prop = Some(prop);
+                }
+                _ => {}
             }
             self.ui.accept = true;
             // The window behind it gets only the next input.
@@ -661,16 +672,22 @@ impl App {
                 view: &floor.view,
             };
             let next = prop.update(&mut self.ui, &place, &floor.sim, &mut floor.memory);
-            if next == Next::Close {
+            if matches!(next, Next::Close | Next::OnlyWork(..)) {
                 prop.close(&place, &mut floor.memory);
             } else {
                 floor.prop = Some(prop);
             }
-            if let Next::Chat(agent) = next
-                && let Some(agent) = floor.view.agent(agent)
-            {
+            let (agent, todo) = match next {
+                Next::Stay | Next::Close => (None, None),
+                Next::Chat(agent) => (Some(agent), None),
+                Next::Work(agent, todo) | Next::OnlyWork(agent, todo) => (Some(agent), Some(todo)),
+            };
+            if let Some(agent) = agent.and_then(|agent| floor.view.agent(agent)) {
                 let desk = agent.summary.desk;
                 floor.show_computer(desk, &*self.settings, self.ui.clock.elapsed);
+                if let (Some(computer), Some(todo)) = (&mut floor.computer, todo) {
+                    computer.show_work(&mut floor.memory.work, todo);
+                }
             }
             self.ui.accept = true;
         }

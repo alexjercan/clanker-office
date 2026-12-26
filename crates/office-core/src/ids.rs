@@ -73,6 +73,10 @@ number_id!(
     MailId
 );
 number_id!(
+    /// A comment on the work of one to-do.
+    CommentId
+);
+number_id!(
     /// A background job of one agent.
     JobId
 );

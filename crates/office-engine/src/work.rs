@@ -43,6 +43,7 @@ impl State {
         self.update_reporting();
         self.settle_tickets();
         self.settle_reports();
+        self.settle_reviews();
 
         for id in &ids {
             self.send_next(*id);
@@ -52,6 +53,7 @@ impl State {
             self.deliver_notices(*id);
             self.deliver_job_notice(*id);
             self.deliver_mail(*id);
+            self.deliver_work(*id);
             self.remind_ticket(*id);
             self.request_report(*id);
             self.dispatch_ticket(*id);
@@ -323,8 +325,11 @@ impl State {
         }
     }
 
+    /// An answer of the user, a message about the work of a to-do, or a report.
     fn has_mail_work(&self, agent: &Agent) -> bool {
-        self.mail_candidate(agent).is_some() || self.report_candidate(agent).is_some()
+        self.mail_candidate(agent).is_some()
+            || self.work_candidate(agent).is_some()
+            || self.report_candidate(agent).is_some()
     }
 
     /// Stop the process of an agent that had nothing to do for some time.

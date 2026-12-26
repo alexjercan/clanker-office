@@ -504,6 +504,21 @@ impl Ticket {
         }
     }
 
+    /// True if this to-do is a part of the ticket, and no other to-do of the ticket is open.
+    pub fn ends_with(&self, todo: TodoId, todos: &TodoTree) -> bool {
+        let linked = self.todos();
+        let is_part = todos.get(todo).is_some_and(|task| {
+            let mut tasks = std::iter::once(task).chain(todos.ancestors(task));
+            tasks.any(|task| linked.contains(&task.id()))
+        });
+        if !is_part {
+            return false;
+        }
+        let mut after = todos.clone();
+        let ended = after.edit(todo, |record| record.status = TodoStatus::Completed);
+        ended.is_ok() && planned_status(linked, &after).0 == TicketStatus::Done
+    }
+
     /// False if the to-dos changed the status after the last line of the history.
     fn is_logged(&self, todos: &TodoTree) -> bool {
         let (status, reason) = self.status(todos);

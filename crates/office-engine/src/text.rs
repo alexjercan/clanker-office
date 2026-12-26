@@ -1,9 +1,13 @@
 //! The texts of the engine for the user and for the agents. Most of them are the ones of the C version.
 
+use std::fmt::Display;
+use std::path::Path;
+
 use office_core::floor::QueuedMessage;
 use office_core::ids::{JobId, MailId, MessageId, TicketId, TodoId};
-use office_core::mail::Topic;
+use office_core::mail::{MailAuthor, Topic};
 use office_core::ticket::{TicketError, TicketStatus};
+use office_core::work::{LineSide, WorkComment};
 
 pub const UNKNOWN_AGENT: &str = "Unknown agent";
 
@@ -29,6 +33,14 @@ pub const MAILS_NOT_SAVED: &str = "Could not save the mails.";
 pub const FILES_NOT_SAVED: &str = "Could not save the files of the printer.";
 pub const NOT_OPEN: &str = "The office is not open any more.";
 pub const DELETE_NOT_SAVED: &str = "Could not save agent deletion and to-do unassignment.";
+
+pub const WORK_WORKER: &str = "Only the agent of the to-do and the team lead can change its work.";
+pub const WORK_LEAD: &str = "Only the team lead can send work back or approve it.";
+pub const WORK_OWN: &str = "You cannot comment on your own work. Answer a comment with work_reply.";
+pub const WORK_NOBODY: &str = "Nobody has this to-do. Assign it first.";
+pub const WORK_ENDED: &str = "This to-do is completed or cancelled.";
+pub const WORK_CHANGED: &str = "The to-do changed at the same time. Read it again.";
+pub const WORK_AUTHORITY: &str = "Name the words of the user that allow this approval. If there are none, ask the user with mail_send.";
 
 pub const TICKET_HANDLER_GONE: &str =
     "The agent for the tickets is not here any more. The team lead gets the tickets now.";
@@ -204,6 +216,122 @@ pub fn report_prompt(topic: Topic, title: &str, old: Option<MailId>) -> String {
 pub fn report_reminder(topic: Topic, old: Option<MailId>) -> String {
     let tool = report_tool(topic, "", old);
     format!("The user has no report about {topic} yet. {tool} Clanker does not ask again.")
+}
+
+/// The message for the team lead about work that is ready for review.
+pub fn review_prompt(id: TodoId, title: &str, agent: Option<&str>, summary: &str) -> String {
+    let agent = agent.unwrap_or("An agent");
+    format!(
+        "{agent} handed in the work of to-do #{id}: {title}\n\n{summary}\n\n\
+        Review it. Read the to-do with todo_get and the work with work_get. \
+        The changes are in the copy of the project at its path. Read them and run the checks there.\n\
+        If something must change, comment on the lines with work_comment, then call work_send_back.\n\
+        If the work is good and the user must decide, call mail_send with todo_id {id}. \
+        The user can approve it from the mail.\n\
+        Call work_approve only if words of the user allow it: in the to-do, the ticket or a mail."
+    )
+}
+
+/// One message with all that the review says.
+pub fn returned_prompt<'a>(
+    id: TodoId,
+    title: &str,
+    by: &MailAuthor,
+    text: &str,
+    comments: impl Iterator<Item = &'a WorkComment>,
+) -> String {
+    let by = match by {
+        MailAuthor::User => "The user",
+        MailAuthor::Agent { name, .. } => name,
+    };
+    let mut prompt = format!("{by} sent back the work of to-do #{id}: {title}\n\n");
+    if !text.trim().is_empty() {
+        prompt.push_str(text.trim_end());
+        prompt.push_str("\n\n");
+    }
+    for comment in comments {
+        let place = &comment.place;
+        let side = match place.side {
+            LineSide::Old => ", removed line",
+            LineSide::New => "",
+        };
+        prompt.push_str(&format!(
+            "Comment #{} at {}:{}{side}\n> {}\n{}\n\n",
+            comment.id,
+            place.file,
+            place.line,
+            place.line_text.trim_end(),
+            comment.text.trim_end()
+        ));
+    }
+    prompt.push_str(&format!(
+        "Make the changes in the copy of the project. work_get has its path. \
+        Answer a comment with work_reply. Then commit and call work_submit with todo_id {id} again."
+    ));
+    prompt
+}
+
+/// The project got other changes in the same lines.
+pub fn conflict_prompt(id: TodoId, title: &str, target: &str, files: &[String]) -> String {
+    let files = files.join("\n");
+    format!(
+        "The work of to-do #{id} was approved, but it does not fit into the project any more: {title}\n\n\
+        The branch {target} has other changes in the same lines of these files:\n{files}\n\n\
+        Call work_update with todo_id {id}. It brings {target} into the copy of the project. \
+        Solve the conflicts there, run the checks and commit. Then call work_submit again."
+    )
+}
+
+/// The user approved the work. The team lead can go on with the next step.
+pub fn approved_prompt(id: TodoId, title: &str, target: &str) -> String {
+    format!(
+        "The user approved the work of to-do #{id}: {title}\n\n\
+        The project has it now, on the branch {target}. The to-do is completed. \
+        If other work waited for it, go on with that work. If not, end your turn."
+    )
+}
+
+pub fn work_approved(id: TodoId) -> String {
+    format!("The work of to-do #{id} is approved. Make a new to-do for more work.")
+}
+
+pub fn work_not_ready(id: TodoId) -> String {
+    format!("The work of to-do #{id} is not ready for review.")
+}
+
+pub fn work_not_removed(id: TodoId) -> String {
+    format!("The work of to-do #{id} is not approved. Only the user can delete it.")
+}
+
+/// The app ended during an approval, and the project does not have the work.
+pub fn work_not_landed(id: TodoId) -> String {
+    format!(
+        "The approval of the work of to-do #{id} was interrupted. The project did not change. Approve it again."
+    )
+}
+
+pub fn landing_failed(id: TodoId, error: &str) -> String {
+    format!("Could not finish the approval of the work of to-do #{id}: {error}")
+}
+
+/// Only an agent gets it.
+pub fn copy_gone(path: &str, branch: &str) -> String {
+    format!(
+        "The copy of the project is gone: {path}\n\
+        Its commits are still on the branch {branch}. Run this in the project folder to get the copy back: \
+        git worktree add --force \"{path}\" {branch}"
+    )
+}
+
+pub fn copy_stays(path: &Path) -> String {
+    format!(
+        "This copy of the project has changes that are nowhere else, so it stays: {}",
+        path.display()
+    )
+}
+
+pub fn copy_not_removed(branch: &str, error: &impl Display) -> String {
+    format!("Could not remove the copy \"{branch}\" of the project: {error}")
 }
 
 pub fn ticket_not_changed(id: TicketId, error: &TicketError) -> String {

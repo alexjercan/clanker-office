@@ -11,14 +11,15 @@ use std::time::{Duration, Instant};
 
 use office_core::agent::AgentError;
 use office_core::api::{
-    AgentForm, Command, FloorApi, FloorView, FloorWork, MachineChange, Outcome,
+    AgentForm, Command, FloorApi, FloorView, FloorWork, MachineChange, Outcome, WorkChange,
 };
 use office_core::content::{Content, Skill, SkillId};
 use office_core::event::{Activity, EventBatch};
 use office_core::floor::job_log_file;
 use office_core::harness::Harness;
 use office_core::host::{
-    AgentEdit, AgentEntry, FloorHost, MailDraft, MailTarget, PresentKind, TicketResult,
+    AgentEdit, AgentEntry, FloorHost, MailDraft, MailTarget, PresentKind, TicketResult, WorkAction,
+    WorkStatus,
 };
 use office_core::ids::{
     AgentId, FileId, FloorId, JobId, MailId, MessageId, QuestionId, TicketId, TodoId,
@@ -38,6 +39,7 @@ use office_core::ticket::{
 use office_core::time;
 use office_core::todo::{TodoChange, TodoTree};
 use office_core::transcript::TranscriptView;
+use office_core::work::{ChangePart, Changes, FileChange, FileLines, FileMode, WorkSource};
 use office_harnesses::environment::Environment;
 use office_harnesses::fork;
 use office_harnesses::launch;
@@ -50,6 +52,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{Notify, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
+use crate::copies::Copies;
 use crate::files::{self, Copied, Origin};
 use crate::jobs;
 use crate::saver::Saver;
@@ -100,8 +103,8 @@ pub(crate) struct Shared {
     /// The copies of the printer.
     copies: StateFolder,
     pub environment: Environment,
-    common: Common,
-    content: Content,
+    pub common: Common,
+    pub content: Content,
     machines: Arc<Machines>,
     machines_view: Mutex<(Option<u64>, Arc<MachinesView>)>,
     /// The address of the MCP server.
@@ -118,6 +121,10 @@ pub(crate) struct Shared {
     /// One process of an agent at a time.
     starts: Mutex<BTreeMap<AgentId, Arc<tokio::sync::Mutex<()>>>>,
     tasks: Mutex<JoinSet<()>>,
+    /// Git, after its first use.
+    pub works: Mutex<Option<Arc<Copies>>>,
+    /// One change of a work at a time. Git runs while it is held, so never take it with the lock of the state.
+    pub work_turn: Mutex<()>,
     saver: Mutex<Option<JoinHandle<Result<(), String>>>>,
 }
 
@@ -176,6 +183,8 @@ impl Shared {
                 stage: watch::Sender::new(Stage::Open),
                 starts: Mutex::default(),
                 tasks: Mutex::default(),
+                works: Mutex::default(),
+                work_turn: Mutex::default(),
                 saver: Mutex::default(),
                 project,
                 common,
@@ -196,6 +205,7 @@ impl Shared {
         let saving = Arc::clone(&shared).save(saver, state_lock);
         *lock(&shared.saver) = Some(shared.common.runtime.spawn(saving));
         shared.save.notify_one();
+        shared.work_later(Self::settle_works);
         Ok(shared)
     }
 
@@ -254,6 +264,9 @@ impl Shared {
             Effect::Start(request) => self.spawn(me.start(request)),
             Effect::Probe(key) => self.spawn(me.probe(key)),
             Effect::Side(request) => self.spawn(me.side(request)),
+            Effect::RemoveWork { works, mark } => {
+                self.work_later(move |floor| floor.remove_works(&works, mark));
+            }
         }
     }
 
@@ -564,7 +577,7 @@ impl Shared {
     }
 
     /// Wait for the disk. It must not run in the thread of the user interface.
-    fn wait_saved(&self, mark: u64, error: &str) -> Result<(), String> {
+    pub fn wait_saved(&self, mark: u64, error: &str) -> Result<(), String> {
         let end = Instant::now() + SAVE_WAIT;
         let mut state = self.lock();
         loop {
@@ -767,8 +780,8 @@ impl Shared {
         self.lock().closing
     }
 
-    /// Change a ticket or a mail. The error is for the user or for the model.
-    fn change_open<T, E: Display>(
+    /// Change something that can be refused. The error is for the user or for the model.
+    pub fn change_open<T, E: Display>(
         &self,
         change: impl FnOnce(&mut State) -> Result<T, E>,
     ) -> Result<T, String> {
@@ -794,6 +807,17 @@ impl Shared {
                 self.lock().notice(error.to_string());
             }
         }
+    }
+
+    /// Run work without an answer on another thread.
+    fn work_later(&self, work: impl FnOnce(&Self) + Send + 'static) {
+        let Some(me) = self.me.upgrade() else { return };
+        self.spawn(async move {
+            let floor = Arc::clone(&me);
+            if let Err(error) = tokio::task::spawn_blocking(move || work(&floor)).await {
+                me.lock().notice(error.to_string());
+            }
+        });
     }
 
     /// Run work that waits for the disk on another thread.
@@ -942,6 +966,24 @@ impl FloorApi for Shared {
 
     fn add_files(&self, files: Vec<NewFile>) -> Receiver<Result<Vec<FileId>, String>> {
         self.answer_later(move |floor| Shared::add_files(floor, files, &FileOwner::User))
+    }
+
+    fn work_changes(&self, source: WorkSource) -> Receiver<Result<Changes, String>> {
+        self.answer_later(move |floor| floor.changes(source))
+    }
+
+    fn work_file(
+        &self,
+        source: WorkSource,
+        part: ChangePart,
+        file: FileChange,
+        mode: FileMode,
+    ) -> Receiver<Result<FileLines, String>> {
+        self.answer_later(move |floor| floor.changed_file(source, &part, &file, mode))
+    }
+
+    fn change_work(&self, todo: TodoId, change: WorkChange) -> Receiver<Result<(), String>> {
+        self.answer_later(move |floor| floor.user_work(todo, change))
     }
 
     fn drain_events(&self) -> EventBatch {
@@ -1101,6 +1143,9 @@ impl FloorHost for Shared {
     ) -> Result<(Arc<TodoTree>, Option<TodoId>), String> {
         let (todos, id, mark) = self.with(|state| {
             state.agent(agent).ok_or(text::UNKNOWN_AGENT)?;
+            if let TodoChange::Delete { id, .. } = change {
+                state.check_removal(id)?;
+            }
             let id = state
                 .change_todos(change)
                 .map_err(|error| error.to_string())?;
@@ -1108,6 +1153,10 @@ impl FloorHost for Shared {
         })?;
         self.wait_saved(mark, text::NOT_SAVED)?;
         Ok((todos, id))
+    }
+
+    fn work(&self, agent: AgentId, todo: TodoId, action: WorkAction) -> Result<WorkStatus, String> {
+        self.agent_work(agent, todo, action)
     }
 
     fn tickets(&self) -> Arc<TicketList> {
@@ -1164,10 +1213,15 @@ impl FloorHost for Shared {
         agent: AgentId,
         argv: Vec<String>,
         timeout_seconds: u32,
+        todo: Option<TodoId>,
     ) -> Result<JobView, String> {
+        let folder = match todo {
+            Some(todo) => self.job_folder(todo)?,
+            None => self.project.clone(),
+        };
         let timeout = Duration::from_secs(timeout_seconds.into());
         let _runtime = self.common.runtime.enter();
-        match jobs::start(self, agent, &argv, timeout) {
+        match jobs::start(self, agent, &argv, timeout, &folder) {
             Ok((run, view)) => {
                 if let Some(me) = self.me.upgrade() {
                     self.spawn(jobs::run(me, run));

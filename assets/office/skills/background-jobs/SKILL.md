@@ -12,7 +12,9 @@ Each job belongs to the agent that started it.
 
 - `background_start`: Starts an executable and returns a `job_id`. Pass the
   command as an `argv` array. There is no shell, so use `["bash", "-c", "..."]`
-  for pipes. `timeout_seconds` is optional. The default is one hour.
+  for pipes. `timeout_seconds` is optional. The default is one hour. The job
+  starts in the project folder. With `todo_id` it starts in the separate copy of
+  the project for this to-do.
 - `background_list`: Lists your jobs with their state and exit code.
 - `background_output`: Reads the state, exit code, and recent output of a job.
 - `background_stop`: Cancels a running job.

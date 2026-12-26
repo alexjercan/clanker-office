@@ -35,6 +35,7 @@ pub mod tickets;
 pub mod toast;
 pub mod todos;
 pub mod tooltip;
+pub mod work;
 
 use std::path::PathBuf;
 
@@ -390,6 +391,20 @@ impl Ui {
     /// The height of text in rows of a width in pixels. A limit of rows cuts a longer text.
     pub fn text_height(&self, text: &str, width: i32, limit: Option<usize>) -> i32 {
         self.wrap(text, width, limit).len() as i32 * self.line
+    }
+
+    /// The number of rows of a text in a width in pixels.
+    pub fn row_count(&self, text: &str, width: i32) -> i32 {
+        self.wrap(text, width, None).len() as i32
+    }
+
+    /// Draw text in rows of another height.
+    pub fn rows_at(&mut self, text: &str, at: Point, width: i32, height: i32, color: Color) {
+        let columns = (width / self.cell).max(1);
+        let y = at.y as i32 + (height - self.line) / 2;
+        for (i, row) in self.wrap(text, width, None).into_iter().enumerate() {
+            self.text(row, at.x as i32, y + i as i32 * height, columns, color);
+        }
     }
 
     /// Draw text in rows. With a limit of rows, "..." replaces the end of a longer text.

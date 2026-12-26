@@ -61,10 +61,6 @@ impl Desktop {
         self.key(Key::KEY_ESCAPE);
         assert!(!self.has_window());
     }
-
-    fn has(&self, name: &str) -> bool {
-        self.control(name, "").is_some()
-    }
 }
 
 #[test]
@@ -86,7 +82,7 @@ fn each_tab_has_its_controls() {
     ]) {
         desktop.press("Tab", tab);
         for name in hidden {
-            assert!(!desktop.has(name), "{tab} has {name}");
+            assert!(!desktop.offers(name), "{tab} has {name}");
         }
         assert_eq!(desktop.control("X", ""), Some(close), "{tab} has its size");
     }
@@ -137,9 +133,9 @@ fn one_agent_combines_a_retro() {
     }
     desktop.sees(&["Boss in turn 1", "Ada in turn 1"]);
     // The takeaways need all answers, and a running retro does not start again.
-    assert!(!desktop.has("Start Retro") && !desktop.shows("Combined takeaways"));
+    assert!(!desktop.offers("Start Retro") && !desktop.shows("Combined takeaways"));
     desktop.write("Too early");
-    assert!(!desktop.has("Send"));
+    assert!(!desktop.offers("Send"));
     assert!(prompts(&floor).is_empty());
 
     answer(&floor, 3, "Bob had no blocker");
@@ -152,7 +148,7 @@ fn one_agent_combines_a_retro() {
     let notes = "\n\nBoss: Boss in turn 1\n\nAda: Ada in turn 1\n\nBob: Bob had no blocker";
     assert!(prompt.ends_with(notes), "{prompt}");
     desktop.sees(&["Combined takeaways", TAKEAWAYS, "AGENTS.md"]);
-    assert!(desktop.has("Start Retro"));
+    assert!(desktop.offers("Start Retro"));
 
     // A reply goes only to the agent with the takeaways.
     desktop.key(Key::KEY_ENTER);
@@ -189,7 +185,7 @@ fn a_retro_goes_on_without_the_user() {
     );
     // The other floor has its own table.
     desktop.open_table("Team Retro");
-    assert!(!desktop.shows(TAKEAWAYS) && desktop.has("Start Retro"));
+    assert!(!desktop.shows(TAKEAWAYS) && desktop.offers("Start Retro"));
     desktop.close_table();
     desktop.click_at(ELEVATOR);
     desktop.key(Key::KEY_ESCAPE);
@@ -216,7 +212,7 @@ fn a_message_for_everybody_tells_who_missed_it() {
     let list = desktop.control("Messages", "").unwrap();
     desktop.wheel(list.center(), 50.0);
     desktop.sees(&["Did not get it. Answer its question first."]);
-    assert!(!desktop.has("Send"), "the sent text is gone");
+    assert!(!desktop.offers("Send"), "the sent text is gone");
     assert_eq!(prompts(&floor).len(), 3);
 
     // The text stays when the window closes or another tab opens.
@@ -253,14 +249,14 @@ fn nobody_gets_a_message_that_the_engine_refuses() {
     assert_eq!(desktop.message(), "1 of 1 agents did not get the message.");
     desktop.sees(&["Not sent", "The disk is full."]);
     // The text is still in the field.
-    assert!(desktop.has("Send"));
+    assert!(desktop.offers("Send"));
 
     // An empty office has nobody for a message or a break.
     floor.change(|view| view.agents.clear());
     desktop.frame();
-    assert!(!desktop.has("Send"));
+    assert!(!desktop.offers("Send"));
     desktop.press("Tab", "Team");
-    assert!(!desktop.has("Call Break"));
+    assert!(!desktop.offers("Call Break"));
     desktop.sees(&["Nobody works here yet. Click a free desk to hire somebody."]);
 }
 
@@ -302,7 +298,7 @@ fn the_microphone_writes_into_the_message() {
     assert_eq!(desktop.message(), "");
     desktop.settings.say("hello world");
     desktop.frame();
-    assert!(desktop.has("Rec") && !desktop.has("Send"));
+    assert!(desktop.offers("Rec") && !desktop.offers("Send"));
     desktop.press("Rec", "");
     desktop.settings.say("again");
     desktop.settings.finish();
@@ -327,7 +323,7 @@ fn the_microphone_writes_into_the_message() {
     let canceled = [SettingsCall::StartDictation, SettingsCall::CancelDictation];
     assert_eq!(desktop.settings.take_calls(), canceled);
     desktop.open(&TABLE);
-    assert!(desktop.has("Mic") && !desktop.has("Send"));
+    assert!(desktop.offers("Mic") && !desktop.offers("Send"));
     desktop.press("Mic", "");
     desktop.press("Tab", "Team Retro");
     assert_eq!(desktop.settings.take_calls(), canceled);

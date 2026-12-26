@@ -112,10 +112,6 @@ impl Desktop {
             _ => None,
         })
     }
-
-    fn offers(&self, control: &str) -> bool {
-        self.control(control, "").is_some()
-    }
 }
 
 #[test]

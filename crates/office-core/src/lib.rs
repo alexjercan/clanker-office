@@ -29,3 +29,4 @@ pub mod ticket;
 pub mod time;
 pub mod todo;
 pub mod transcript;
+pub mod work;

@@ -4,10 +4,11 @@ use office_core::ids::{AgentId, TodoId};
 use office_core::todo::{Todo, TodoChange, TodoFields, TodoStatus, TodoTree};
 
 use super::canvas::{Color, Rect};
-use super::controls::{ButtonKind, FIELD_PAD, ListState};
+use super::controls::{ButtonKind, FIELD_PAD, ListState, Scroll};
 use super::editor::Editor;
 use super::prop::{Frame, Go, Message, agent_name, agents_by_desk};
 use super::tickets::ticket_of;
+use super::work::{self, SHOW_WORK};
 use super::{GAP, Ui, columns};
 use crate::input::Key;
 
@@ -17,6 +18,8 @@ const INDENT_COLUMNS: i32 = 2;
 const NAME_COLUMNS: i32 = 12;
 /// The choices of the form in one row.
 const NAMES_IN_ROW: usize = 3;
+/// The form scrolls if the description has no space for these rows.
+const DESCRIPTION_ROWS: i32 = 4;
 /// The space between two choices.
 const CHOICE_SPACE: f32 = 2.0;
 const NOBODY: &str = "Nobody";
@@ -101,6 +104,7 @@ struct Form {
     fields: Fields,
     title: Editor,
     description: Editor,
+    scroll: Scroll,
 }
 
 impl Form {
@@ -195,6 +199,28 @@ fn tasks_below(tree: &TodoTree, root: &Todo) -> usize {
     rest.skip(1)
         .take_while(|todo| todo.depth > root.depth)
         .count()
+}
+
+fn delete_question(tree: &TodoTree, todo: &Todo) -> String {
+    let id = todo.id();
+    match tasks_below(tree, todo) {
+        0 => format!("Delete #{id}?"),
+        1 => format!("Delete #{id} and 1 subtask?"),
+        below => format!("Delete #{id} and {below} subtasks?"),
+    }
+}
+
+/// The question if work that is not approved goes away too.
+fn work_question(tree: &TodoTree, todo: &Todo) -> Option<String> {
+    let open = tree.subtree(todo.id());
+    let open = open.filter(|todo| todo.open_work().is_some());
+    let names: Vec<_> = open.map(|todo| format!("#{}", todo.id())).collect();
+    if names.is_empty() {
+        return None;
+    }
+    let question = delete_question(tree, todo);
+    let names = names.join(", ");
+    Some(format!("{question} The work of {names} is not approved."))
 }
 
 /// Take a row from the top of a space.
@@ -496,6 +522,38 @@ impl Board {
             height: area.height - button - gap,
             ..area
         };
+        let asks = todo.filter(|_| self.form.confirms_delete);
+        if let Some(question) = asks.and_then(|todo| work_question(tree, todo)) {
+            let width = space.width as i32;
+            let height = ui.text_height(&question, width, None);
+            space.height -= height as f32 + gap;
+            let at = (space.x as i32, (space.bottom() + gap) as i32);
+            let color = ui.theme.danger_text;
+            ui.paragraph(&question, at, width, None, color);
+        }
+        let names = agents_by_desk(place);
+        let names = std::iter::once((None, NOBODY)).chain(
+            names
+                .iter()
+                .map(|agent| (Some(agent.id), agent.name.as_str())),
+        );
+        let names: Vec<_> = names.collect();
+        // The labels, and all controls above the description.
+        let choices = names.len().div_ceil(NAMES_IN_ROW) as f32 * button;
+        let above = 4.0 * ui.line as f32 + field + button + choices + 3.0 * gap;
+        let least = (DESCRIPTION_ROWS * ui.line + 2 * FIELD_PAD) as f32;
+        let scrolls = above + least > space.height;
+        if scrolls {
+            self.form.scroll.yields = self.form.description.takes_wheel;
+            let content = above + least;
+            let view = ui.pane(space, content as i32, &mut self.form.scroll);
+            ui.begin_clip(view);
+            space = Rect {
+                y: view.y - self.form.scroll.offset as f32,
+                height: content,
+                ..view
+            };
+        }
         let row = Rect {
             height: ui.line as f32,
             ..space
@@ -520,18 +578,7 @@ impl Board {
         let row = take_row(&mut space, button, gap);
         draw_statuses(ui, &mut fields.status, row);
         draw_label(ui, "Assigned to", &mut space);
-        let names = agents_by_desk(place);
-        let names = std::iter::once((None, NOBODY)).chain(
-            names
-                .iter()
-                .map(|agent| (Some(agent.id), agent.name.as_str())),
-        );
-        draw_assignees(
-            ui,
-            &mut fields.assignee,
-            &names.collect::<Vec<_>>(),
-            &mut space,
-        );
+        draw_assignees(ui, &mut fields.assignee, &names, &mut space);
         draw_label(ui, DESCRIPTION, &mut space);
         ui.text_field(
             DESCRIPTION,
@@ -552,6 +599,11 @@ impl Board {
             };
             from.focused = false;
             to.focus(elapsed);
+            let to_end = self.form.description.focused;
+            self.form.scroll.offset = if to_end { i32::MAX } else { 0 };
+        }
+        if scrolls {
+            ui.end_clip();
         }
         self.draw_buttons(ui, tree, todo, buttons, frame);
     }
@@ -567,10 +619,10 @@ impl Board {
         let mut right = row.right();
         if let Some(todo) = todo.filter(|_| self.form.confirms_delete) {
             let id = todo.id();
-            let question = match tasks_below(tree, todo) {
-                0 => format!("Delete #{id}?"),
-                1 => format!("Delete #{id} and 1 subtask?"),
-                below => format!("Delete #{id} and {below} subtasks?"),
+            // The question is above the buttons if it names the work.
+            let question = match work_question(tree, todo) {
+                Some(_) => String::new(),
+                None => delete_question(tree, todo),
             };
             let answer = ask_delete(ui, row, &question, KEEP);
             if answer == Some(false) {
@@ -618,6 +670,14 @@ impl Board {
             if ui.button(ADD_SUBTASK, "", place, true, ButtonKind::Plain) {
                 let parent = Some(todo.id());
                 self.show(Subject::New { parent });
+                return;
+            }
+            let agent = work::worker(frame.place.view, todo);
+            let place = ui.from_right(&mut right, row.y, SHOW_WORK);
+            if ui.button(SHOW_WORK, "", place, agent.is_some(), ButtonKind::Plain)
+                && let Some(agent) = agent
+            {
+                *frame.go = Some(Go::Work(agent, todo.id()));
                 return;
             }
             let place = Rect {

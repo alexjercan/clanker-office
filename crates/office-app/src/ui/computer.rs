@@ -1,7 +1,7 @@
 //! The computer of a desk: the conversation, the settings of the agent, and the form for a new agent.
 use office_core::agent::{AgentSummary, Desk, ProcessState};
 use office_core::api::{AgentView, Command, FloorApi, FloorView, SettingsApi};
-use office_core::ids::AgentId;
+use office_core::ids::{AgentId, TodoId};
 use office_core::theme::ThemeColors;
 
 use super::canvas::{Color, Rect};
@@ -11,6 +11,7 @@ use super::form::{Form, Source};
 use super::history::{Ink, MemoColors};
 use super::prop::draw_back;
 use super::tooltip::{return_text, state_text};
+use super::work::Work;
 use super::{GAP, Ui, columns};
 use crate::input::Key;
 
@@ -27,6 +28,7 @@ const FIRE_GAP_COLUMNS: i32 = 12;
 
 const CLOSE: &str = "X";
 const ACTIVITY: &str = "Activity";
+const WORK: &str = "Work";
 const SETTINGS: &str = "Settings";
 const RETURN: &str = "Return";
 const HIRE: &str = "Hire";
@@ -40,6 +42,7 @@ const HIRE_TITLE: &str = "Hire an agent";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Activity,
+    Work,
     Settings,
 }
 
@@ -47,6 +50,7 @@ impl Page {
     const fn label(self) -> &'static str {
         match self {
             Self::Activity => ACTIVITY,
+            Self::Work => WORK,
             Self::Settings => SETTINGS,
         }
     }
@@ -146,6 +150,8 @@ pub enum Next {
     Back,
     /// Close it, and also the windows behind it.
     Close,
+    /// Show the to-do on the whiteboard in place of the computer.
+    Todo(TodoId),
 }
 
 /// The open computer.
@@ -183,6 +189,18 @@ impl Computer {
             problem: None,
             opening: true,
         }
+    }
+
+    /// Show the page with the work of the agent. `todo` selects one.
+    pub fn show_work(&mut self, work: &mut Work, todo: TodoId) {
+        if let Some(agent) = self.agent() {
+            work.open(agent, Some(todo));
+            self.page = Page::Work;
+        }
+    }
+
+    pub fn shows_work(&self) -> bool {
+        self.page == Page::Work
     }
 
     pub fn desk(&self) -> Desk {
@@ -263,7 +281,13 @@ impl Computer {
     }
 
     /// Draw the computer. `back` is the name of the window that opened it.
-    pub fn update(&mut self, ui: &mut Ui, place: &Place, back: Option<&str>) -> Next {
+    pub fn update(
+        &mut self,
+        ui: &mut Ui,
+        place: &Place,
+        back: Option<&str>,
+        work: &mut Work,
+    ) -> Next {
         let agent = self.agent().map(|agent| place.view.agent(agent));
         let agent = match agent {
             // Another agent can remove this one.
@@ -300,6 +324,10 @@ impl Computer {
         // Escape or a click outside closes an open menu first.
         ui.accept = accept && !has_menu;
         let mut goes_back = ui.accept && ui.input.pressed(Key::KEY_ESCAPE);
+        if goes_back && self.page == Page::Work {
+            // Escape answers an open question first.
+            goes_back = !work.keep();
+        }
         let mut closes = ui.accept && outside;
         let screen = case.screen;
         let mut content = screen.shrink(GAP as f32);
@@ -309,15 +337,19 @@ impl Computer {
             goes_back |= draw_back(ui, back, &mut content);
             content.height = all.height;
         }
-        let is_chat = summary.is_some() && self.page == Page::Activity;
+        let was_work = self.page == Page::Work;
         let (gap, b) = (GAP as f32, ui.border as f32);
         let header = self.draw_header(ui, place, summary, content, &mut closes) + gap;
+        if let (Some(summary), true, false) = (summary, self.page == Page::Work, was_work) {
+            work.open(summary.id, None);
+        }
+        let is_form = summary.is_none() || self.page == Page::Settings;
         let content = all;
         ui.rule(content, content.y + header, ui.theme.border);
         let top = content.y + header + b + gap;
         let mut bottom = content.bottom();
-        // The chat has its own buttons at the bottom.
-        if !is_chat {
+        // The other pages have their own buttons at the bottom.
+        if is_form {
             let height = ui.button_height() as f32;
             let row = Rect::new(content.x, bottom - height, content.width, height);
             ui.rule(content, row.y - gap - b, ui.theme.border);
@@ -330,8 +362,15 @@ impl Computer {
         }
         ui.accept = accept;
         let body = Rect::new(content.x, top, content.width, bottom - top);
+        let mut next = Next::Stay;
         match (&mut self.chat, &context) {
-            (Some(chat), Some(context)) if is_chat => {
+            (Some(_), Some(context)) if self.page == Page::Work => {
+                let agent = context.agent.summary.id;
+                if let Some(todo) = work.update(ui, place, agent, body) {
+                    next = Next::Todo(todo);
+                }
+            }
+            (Some(chat), Some(context)) if !is_form => {
                 let notice = self.notice.as_ref().map(|notice| notice.text.as_str());
                 draw_activity(ui, chat, context, &style, notice, body);
             }
@@ -342,7 +381,7 @@ impl Computer {
             ui.cues.error(&notice.text);
         }
         ui.accept = true;
-        Next::Stay
+        next
     }
 
     /// Returns the height.
@@ -368,7 +407,7 @@ impl Computer {
             ui.label(HIRE_TITLE, title, color);
             return height;
         };
-        for page in [Page::Settings, Page::Activity] {
+        for page in [Page::Settings, Page::Work, Page::Activity] {
             let label = page.label();
             let tab = ui.from_right(&mut right, area.y, label);
             let color = ui.choice_box(tab, self.page == page);

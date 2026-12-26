@@ -399,6 +399,7 @@ Every schema is an object with `"additionalProperties":false`. `!` means require
 | paths | array of text, 1 to 16 items |
 | ids | array of id, 1 or more items |
 | ticket status | `{"enum":["new","planning","planned","done","declined","needs_you"]}` |
+| side | `{"enum":["old","new"]}` |
 | argv | array of strings, 1 to 64 items, `maxLength` 4096 each |
 | timeout | integer, 1 to 21600 |
 | questions | array of 1 to 3 question objects (below) |
@@ -424,7 +425,7 @@ RO = `readOnlyHint:true`. D = `destructiveHint:true`.
 | `mail_get` | `id`! id | RO |
 | `mail_reply` | `id`! id, `body`! text, `needs_answer` boolean, `paths` paths, `file_ids` ids | |
 
-| `background_start` | `argv`! argv, `timeout_seconds` timeout (default 3600) | |
+| `background_start` | `argv`! argv, `timeout_seconds` timeout (default 3600), `todo_id` id | |
 | `background_list` | none | RO |
 | `background_output` | `job_id`! id | RO |
 | `background_stop` | `job_id`! id | D |
@@ -435,6 +436,14 @@ RO = `readOnlyHint:true`. D = `destructiveHint:true`.
 | `todo_claim` | `id`! id | |
 | `todo_update` | `id`! id, `title` title, `description` string, `assigned_to` id or null, `status` status | |
 | `todo_delete` | `id`! id, `recursive` boolean | D |
+| `work_start` | `todo_id`! id | |
+| `work_get` | `todo_id`! id | RO |
+| `work_update` | `todo_id`! id | |
+| `work_submit` | `todo_id`! id, `summary`! text | |
+| `work_reply` | `todo_id`! id, `comment_id`! id, `text`! text | |
+| `work_comment` | `todo_id`! id, `file`! text, `line`! id, `side`! side, `text`! text | |
+| `work_send_back` | `todo_id`! id, `text`! string | |
+| `work_approve` | `todo_id`! id, `authority`! text | |
 | `ask_user` | `questions`! questions | |
 
 A question object has `question`! text, `options` (array of 1 to 4 texts),
@@ -468,6 +477,7 @@ app and are not part of the Office.
 | `todo_list` | `{tasks:[entry], progress}` |
 | `todo_get`, `todo_claim` | entry plus `description`, `ancestors[]`, `subtasks[]` |
 | `todo_delete` | `{id, state:"deleted"}` |
+| `work_*` | `{todo_id, state, branch, target_branch, path?, summary?, comments:[{id, file, side, line, line_text, text, from, agent_id?, agent_name?, commit?, replies?}], files?, not_committed?, conflicts?}`. `state` is `in_progress`, `ready_for_review` or `approved`. Only `work_get` has `files:[{path, change, old_path?, added_lines?, removed_lines?}]` |
 | `ask_user` | `{question_id, state:"waiting_for_user"}` |
 
 - A to-do entry is `{id, title, status, parent_id?, assigned_to?, progress}`.
@@ -515,6 +525,22 @@ empty", "the text has control characters". N and M start at 1.
   project."; "Cannot add a subtask below a completed or cancelled to-do.";
   "Project to-do limit reached."; "Assigned agent not found in this project.";
   "Could not save project to-dos."
+
+**work_\***
+
+- New in v2. The rules are in section 3.7 of v2-architecture.md.
+- `work_start`, `work_update`, `work_submit` and `work_reply`: only the assignee and the team
+  lead. "Only the agent of the to-do and the team lead can change its work."
+- `work_send_back` and `work_approve`: only the team lead, also a temporary one. "Only the team
+  lead can send work back or approve it."
+- `work_comment`: each agent except the assignee, and always the team lead. "You cannot comment
+  on your own work. Answer a comment with work_reply."
+- `work_get`: each agent.
+- `authority` has the words of the user that allow the approval. Office saves them.
+- A second `work_start` returns the same copy. `work_update` sets the work back to in progress.
+- `work_comment` uses the line number of the complete file, for all changes together.
+- `todo_update` cannot complete a to-do with work that is not approved, and `todo_delete`
+  cannot delete it.
 
 **send_message**
 
@@ -573,6 +599,8 @@ empty", "the text has control characters". N and M start at 1.
 
 - For each agent: 4 running jobs, 16 jobs in the list. The output keeps the last
   16 KiB (`truncated`). Standard input is empty. Standard error goes to the output.
+- New in v2: `todo_id` runs the job in the copy of the project for this to-do. Without a copy it
+  is an error.
 - States: `running`, `cancelling`, `timing_out`, `finishing`, `exited`,
   `terminated`, `cancelled`, `timed_out`, `failed`.
 - When a job ends and the agent is idle, the agent gets the prompt "Clanker
@@ -678,7 +706,8 @@ Sender name: NAME
 
 - **Auto-claim:** an idle agent without jobs, messages and questions takes pending
   work that is assigned to it. It takes unassigned work only if
-  `autoClaimTodos` is true. It takes nothing while it has a to-do in progress. The
+  `autoClaimTodos` is true. It takes nothing while it has a to-do in progress, also
+  if the work of this to-do waits for the review. The
   prompt text is `TODO_AUTO_PROMPT` (`agent_manager.c:109`).
 - **Jobs:** removed one hour after the agent got the notice.
 - **Files:** in C, removed from the printer list 24 hours after they were last shown,
@@ -868,7 +897,9 @@ another app.
   folder) and `description`, and a body.
 - Skill ID: lowercase letters, digits, single hyphens inside, at most 63 bytes.
 - Packaged prompts: `team-lead`, `engineer`, `reviewer`. Packaged Office skills:
-  none.
+  `attachments`, `background-jobs`, `questions`, `todos`
+  and `work`. A new agent has no skill. The
+  user selects them in the hire form or on the Settings page.
 - Theme: `assets/office/themes/<id>.json`, `{"name","colors"}`. Colors are
   `#rrggbb` or `#rrggbbaa`. Every key is required and unknown keys are an error. At
   most 16 themes. IDs: `retro-90s`, `phosphor-green`, `warm-amber` (default). The

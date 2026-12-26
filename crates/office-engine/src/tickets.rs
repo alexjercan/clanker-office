@@ -45,6 +45,11 @@ impl State {
             .min_by_key(|agent| (!leads(agent.id), agent.desk))
     }
 
+    /// The team lead, or the agent that replaces it.
+    pub fn acting_team_lead(&self) -> Option<AgentId> {
+        present(self.team_lead()?)
+    }
+
     pub fn change_tickets(&mut self, change: TicketChange) -> Result<(), TicketError> {
         match change {
             TicketChange::Delete { ticket } => {

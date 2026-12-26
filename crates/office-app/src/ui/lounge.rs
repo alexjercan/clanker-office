@@ -2,20 +2,23 @@
 
 use office_core::agent::{AgentSummary, ProcessState};
 use office_core::api::{Command, DictationEvent, SettingsApi};
-use office_core::ids::AgentId;
+use office_core::ids::{AgentId, TodoId};
 use office_sim::sim::{Gathering, Place as Spot, Sim};
 
 use super::canvas::Rect;
 use super::controls::{BadgeKind, ButtonKind, FIELD_PAD, Scroll};
 use super::editor::Editor;
-use super::prop::{Frame, Message as Line, agent_name, agents_by_desk};
+use super::prop::{Frame, Go, Message as Line, agent_name, agents_by_desk};
 use super::tooltip::{return_text, state_text};
+use super::work::{self, SHOW_WORK};
 use super::{GAP, Ui, columns};
 use crate::input::Key;
 use crate::meetings::{MeetingKind, Meetings, Message, Sent};
 
 const FACE_LINES: i32 = 2;
 const COMPOSER_LINES: i32 = 3;
+/// Where the to-do of an employee starts.
+const WORK_PERCENT: f32 = 43.0;
 const DOT: &str = " \u{b7} ";
 const TITLE: &str = "COFFEE TABLE";
 const TAB: &str = "Tab";
@@ -112,7 +115,7 @@ impl Lounge {
             header,
             body,
             message,
-            ..
+            go,
         } = frame;
         let color = ui.theme.heading;
         ui.label(TITLE, header, color);
@@ -137,13 +140,13 @@ impl Lounge {
             message,
         };
         match self.tab {
-            Tab::Team => self.draw_team(ui, window, body),
+            Tab::Team => self.draw_team(ui, window, body, go),
             Tab::Meeting(MeetingKind::Retro) => self.draw_retro(ui, window, body),
             Tab::Meeting(MeetingKind::AllHands) => self.draw_all_hands(ui, window, body),
         }
     }
 
-    fn draw_team(&mut self, ui: &mut Ui, window: Window, mut area: Rect) {
+    fn draw_team(&mut self, ui: &mut Ui, window: Window, mut area: Rect, go: &mut Option<Go>) {
         let team = agents_by_desk(window.place);
         let has_team = window.is_staffed();
         if toolbar(
@@ -179,8 +182,10 @@ impl Lounge {
                 height: height as f32,
                 ..view
             };
-            if window.draw_employee(ui, agent, area) {
-                returns = Some(agent.id);
+            match window.draw_employee(ui, agent, area) {
+                Some(Act::Return) => returns = Some(agent.id),
+                Some(Act::Work(todo)) => *go = Some(Go::Work(agent.id, todo)),
+                None => {}
             }
             y += (height + gap) as f32;
         }
@@ -383,6 +388,12 @@ impl Lounge {
     }
 }
 
+/// What a click in the row of an employee does.
+enum Act {
+    Return,
+    Work(TodoId),
+}
+
 /// What a tab needs of the window.
 struct Window<'a, 'b> {
     place: &'a super::computer::Place<'b>,
@@ -436,8 +447,7 @@ impl Window<'_, '_> {
         }
     }
 
-    /// Returns true if an away employee must return.
-    fn draw_employee(&self, ui: &mut Ui, agent: &AgentSummary, area: Rect) -> bool {
+    fn draw_employee(&self, ui: &mut Ui, agent: &AgentSummary, area: Rect) -> Option<Act> {
         let (line, cell) = (ui.line as f32, ui.cell as f32);
         let inset = (ui.border + GAP) as f32;
         let face = FACE_LINES as f32 * line;
@@ -465,22 +475,46 @@ impl Window<'_, '_> {
         } else {
             BadgeKind::Run
         };
-        let right = ui.badge(self.state(agent, rests), edge, y, kind) - cell;
+        let mut act = None;
+        let mut right = ui.badge(self.state(agent, rests), edge, y, kind) - GAP as f32;
+        let todo = work::current(self.place.view, agent.id);
+        let shown = todo.filter(|todo| todo.record.work.is_some());
+        let button = ui.from_right(&mut right, y, SHOW_WORK);
+        let is_clicked = ui.button(
+            SHOW_WORK,
+            &agent.name,
+            button,
+            shown.is_some(),
+            ButtonKind::Plain,
+        );
+        if let Some(todo) = shown.filter(|_| is_clicked) {
+            act = Some(Act::Work(todo.id()));
+        }
+        if let Some(todo) = todo {
+            let x = (area.x + area.width * WORK_PERCENT / 100.0).trunc();
+            let row = |index: f32| Rect::new(x, area.y + inset + index * line, right - x, line);
+            let title = format!("#{} {}", todo.id(), todo.record.title);
+            ui.label(&title, row(0.0), text);
+            ui.label(work::state_label(todo), row(1.0), muted);
+            right = x - cell;
+        }
         let row =
             |index: f32, right: f32| Rect::new(x, area.y + inset + index * line, right - x, line);
         ui.label(&agent.name, row(0.0, right), heading);
         ui.label(&self.role(agent), row(1.0, right), muted);
         let Some(away) = &agent.away else {
-            return false;
+            return act;
         };
         let y = area.bottom() - inset - ui.button_height() as f32;
         let button = ui.from_right(&mut edge, y, RETURN);
-        let clicked = ui.button(RETURN, &agent.name, button, true, ButtonKind::Primary);
+        if ui.button(RETURN, &agent.name, button, true, ButtonKind::Primary) {
+            act = Some(Act::Return);
+        }
         let right = button.x - cell;
         ui.label(away.reason_text(), row(2.0, right), text);
         let back = return_text(away, &ui.clock);
         ui.label(&back, row(3.0, right), muted);
-        clicked
+        act
     }
 }
 

@@ -27,7 +27,7 @@ const PORTRAIT: i32 = 32;
 const PILL_COLUMNS: i32 = 10;
 /// A text at the right end shows only if there is this many times more space.
 const FACT_SPACE: i32 = 3;
-const MUTED_FADE: f32 = 0.6;
+pub const MUTED_FADE: f32 = 0.6;
 
 const QUEUED: &str = "Queued";
 const USER: &str = "You";

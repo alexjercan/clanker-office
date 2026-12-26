@@ -24,7 +24,7 @@ const LAST_AGENT: &str = "last_agent";
 const LAST_MESSAGE: &str = "last_message";
 const LAST_ID: &str = "last_id";
 /// The fields of a to-do that can go away without the to-do.
-const TODO_LINKS: [&str; 2] = ["parent_id", "assigned_to"];
+const TODO_LINKS: [&str; 3] = ["parent_id", "assigned_to", "work"];
 
 #[derive(Debug)]
 pub struct Repaired {
@@ -336,6 +336,7 @@ mod tests {
             description: String::new(),
             created_by: None,
             collapsed: false,
+            work: None,
         };
         FloorFile {
             selected: AgentId::new(2),
@@ -390,6 +391,25 @@ mod tests {
             assert_eq!(result.todos.len(), 2, "{path}");
             assert_eq!(result.changes.len(), 1, "{path}: {:?}", result.changes);
             assert!(result.changes[0].ends_with(change), "{:?}", result.changes);
+        }
+    }
+
+    #[test]
+    fn damaged_work_does_not_remove_its_todo() {
+        let commit = "a".repeat(40);
+        let work = |branch: &str, state: &str| json!({"state": state, "branch": branch, "target": "main", "base": commit});
+        let cases = [
+            work("main", "in_progress"),
+            work("todo-1", "lost"),
+            work("todo-1", "approved"),
+            json!(4),
+        ];
+        for case in cases {
+            let result = repaired(|state| state["todos"]["tasks"][0]["work"] = case.clone());
+            assert_eq!(result.todos.len(), 2, "{case}");
+            assert!(result.file.todos.tasks[0].work.is_none(), "{case}");
+            let last = result.changes.last().unwrap();
+            assert!(last.ends_with("Removed \"work\"."), "{case}: {last}");
         }
     }
 

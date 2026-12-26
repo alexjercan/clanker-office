@@ -35,6 +35,9 @@ pub const LIMIT: Duration = Duration::from_secs(20);
 /// No agent sleeps during a normal test.
 pub const NO_SLEEP: Duration = Duration::from_secs(600);
 
+/// The settings of the user for Git, in the home folder.
+const GIT_SETTINGS: &str = ".gitconfig";
+
 const FAKE: &str = concat!(
     include_str!("../fixtures/fake_accounts.py"),
     include_str!("../../../office-harnesses/tests/fixtures/fake_cli.py")
@@ -109,9 +112,39 @@ impl World {
         assert!(writer.wait().unwrap().success());
     }
 
-    fn link(&self, tool: &str) {
+    pub fn link(&self, tool: &str) {
         let program = Environment::inherit().find_program(tool).unwrap();
         std::os::unix::fs::symlink(program, self.path("bin").join(tool)).unwrap();
+    }
+
+    /// Run Git with the settings of `repository`.
+    pub fn git(&self, folder: &Path, arguments: &[&str]) -> String {
+        let output = Process::new("git")
+            .args(arguments)
+            .current_dir(folder)
+            .env("GIT_CONFIG_GLOBAL", self.path(GIT_SETTINGS))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{arguments:?}: {text}{output:?}");
+        text.trim_end().to_owned()
+    }
+
+    pub fn commit(&self, folder: &Path, title: &str) {
+        self.git(folder, &["add", "-A"]);
+        self.git(folder, &["commit", "-q", "-m", title]);
+    }
+
+    /// Make the project a repository with one commit. `home` is the home folder of the office.
+    pub fn repository(&self, home: &Path) {
+        self.link("git");
+        let settings = "[user]\n\tname = Test User\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n";
+        for folder in [self.folder.path(), home] {
+            fs::write(folder.join(GIT_SETTINGS), settings).unwrap();
+        }
+        self.git(&self.project(), &["init", "-q"]);
+        fs::write(self.project().join("app.txt"), "one\ntwo\nthree\n").unwrap();
+        self.commit(&self.project(), "First");
     }
 
     pub fn uninstall(&self, harness: Harness) {

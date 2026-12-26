@@ -71,6 +71,8 @@ capabilities natively from day one:
   outside the app.
 - **Unknown format:** Another `version` in a file is an error that names the file and the
   version. It is no damage, so there is no repair, and the file does not change.
+- **Copies of the project:** `work/<branch>` has one copy for the work of a to-do (see
+  3.7). They are not in the cache folder, because a cleaner must not delete work.
 - **Missing file:** A new office has no files, and its first open writes `printer.json`
   and `mail.json`. If one of them is missing later, that is damage with the normal repair
   question. After a repair of the mails, work that ended already gets no new report.
@@ -501,7 +503,80 @@ printer first. A new mail is on the disk before the ticket that names it, and a 
 goes after it, so a stop between the two files is no damage. The draft of a reply is only in
 memory, as in the ticket form.
 
+### 3.7 Work
 
+A to-do can have its own copy of the project, a Git worktree with its own branch. The agent
+changes files there, the team lead or the user reviews them, and an approval brings them
+into the project as one commit. The page is in
+[ui-catalog.md](ui-catalog.md#15-work), and the tools are in
+[backend-and-mcp.md](backend-and-mcp.md#27-behavior).
+
+**Rules.**
+
+- The user interface never says "worktree", "merge", "commit" or "rebase".
+- Work that is not approved is never deleted without a confirmation of the user. An agent
+  cannot delete it.
+- Office never pushes. The author of a commit is the identity in the Git settings of the
+  user, and the message is only the title of the to-do.
+- The work belongs to the to-do. A new assignee also gets the work.
+
+**State.** The optional field `work` of a to-do in `floor.json`. Without it, there is no work
+yet. It has the state (`in_progress`, `ready_for_review`, `approved`), the branch, the target
+branch, the base commit, the commit that was handed in, the summary, the comments, and after
+the approval the first and the last commit, who approved it, and the words of the user that
+allow it. The five states of a to-do do not change.
+
+**Start.** The branch `todo-<id>-<slug of the title>` starts at the branch of the project
+folder. If a branch, a folder or a ref has this name, Office takes the next free name. The
+copy has no open changes of the project folder. The to-do needs an assignee, and gets
+`in_progress`. The CLI keeps its session and its folder: the agent uses full paths.
+
+**Hand in.** All changes must be committed, and there must be a change. Office saves the
+commit. The team lead gets a message with the summary. If the lead did the work or there is
+no lead, the user gets a mail.
+
+**Messages.** A message about work is saved in the to-do, and goes to the agent after it is on
+the disk. It arrives one time, also after a restart. If the user approves the work, the acting
+team lead gets a message, also about its own work. It gets none if it approved the work, or if
+the approval ends a ticket or a bigger task: then the order for the report is enough.
+
+**Questions.** If the user approves work or sends it back, the open question mails about this
+to-do do not wait for an answer any more. Nobody writes a reply for the user. A question about
+the ticket of the to-do can be about another to-do. So it is answered too only if no other
+to-do of the ticket is open, and the ticket leaves `needs_you`.
+
+**Comments.** A comment has a file, a side, a line and the text of this line. The agent gets
+all of them in one message, when the lead or the user sends the work back. Each agent except
+the assignee can comment, and always the team lead. If the line is gone, the comment stays at
+the top of its file.
+
+**Approval.** One change of a work at a time for each floor.
+
+1. Check the copy. A new commit or an open change after the hand in is an error: the agent
+   must hand it in again.
+2. Check the project folder. It must be on the target branch, without open changes in the
+   same files. Its other open changes stay as they are.
+3. Make the new commit with `git merge-tree`, which touches no folder. It needs Git 2.38.
+4. Save the plan in the to-do, and keep the commits of the work with the ref
+   `refs/clanker-office/<branch>`.
+5. Move the target branch and the files of the project folder.
+6. Save the state `approved`. The to-do is `completed`, and the copy and the branch go away.
+
+If a step before 6 fails, the project folder is as before. After a crash, the next open of the
+office finishes the approval if the target branch has the commit. Else it goes back, and a
+notice asks for a new approval. A conflict changes nothing in the project: the work is in
+progress again, and the agent gets the names of the files and the order to update its copy.
+
+**End.** A to-do with work that is not approved cannot be `completed`. It can be `cancelled`,
+and then keeps its copy. If the user deletes the to-do, its copy, its branch and its ref go
+away. A copy without a to-do is removed at the next open only if it has nothing of its own.
+Else it stays, and a notice names it.
+
+**Folder that is gone.** Nothing starts again silently. The agent gets an error with the
+command that brings the copy back.
+
+**Threads.** Each call of Git runs on a thread that may wait, with a time limit, without a
+prompt, and without the lock of the floor.
 
 ---
 

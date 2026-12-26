@@ -393,7 +393,13 @@ mod tests {
         let ids: Vec<_> = skills.items.iter().map(|skill| skill.id.as_str()).collect();
         assert_eq!(
             ids,
-            ["attachments", "background-jobs", "questions", "todos"]
+            [
+                "attachments",
+                "background-jobs",
+                "questions",
+                "todos",
+                "work"
+            ]
         );
         for template in PromptTemplate::ALL {
             assert!(!content.template(template).unwrap().text.is_empty());

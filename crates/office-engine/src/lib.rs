@@ -3,8 +3,10 @@
 mod agent;
 mod away;
 mod command;
+mod copies;
 mod files;
 mod floor;
+mod git;
 mod jobs;
 mod mails;
 mod office;
@@ -19,6 +21,7 @@ mod tickets;
 pub mod tool_names;
 mod turn;
 mod work;
+mod works;
 
 pub use office::{FLOOR_LIMIT, IDLE_SLEEP, IDLE_SLEEP_VARIABLE, Office, OfficeOptions, idle_sleep};
 pub use settings::Settings;

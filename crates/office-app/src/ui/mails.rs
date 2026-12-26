@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use office_core::api::{Command, MailChange};
 use office_core::ids::{MailId, TicketId};
-use office_core::mail::{MailAuthor, MailView, MailsView};
+use office_core::mail::{MailAuthor, MailView, MailsView, Topic};
 
 use super::canvas::Rect;
 use super::chain::{Chain, Top, face_size};
@@ -16,6 +16,7 @@ use super::controls::{ButtonKind, ListState};
 use super::markdown;
 use super::prop::{Frame, Go, Message};
 use super::todos::{self, take_row};
+use super::work::{self, SHOW_WORK};
 use super::{GAP, Ui, columns};
 
 const LIST_PERCENT: f32 = 47.0;
@@ -347,7 +348,7 @@ impl Mails {
             if let Some(file) = self.view.chain.draw(ui, place.view, view, space, None) {
                 *go = Some(Go::File(file));
             }
-            self.draw_buttons(ui, place, view, row, message);
+            self.draw_buttons(ui, place, view, row, message, go);
             return;
         };
 
@@ -404,6 +405,7 @@ impl Mails {
         view: &MailView,
         row: Rect,
         message: &mut Message,
+        go: &mut Option<Go>,
     ) {
         let mail = &view.mail;
         if self.confirms_delete {
@@ -444,10 +446,24 @@ impl Mails {
                 self.select(next);
             }
         }
-        let reply = ui.from_right(&mut row.right(), row.y, REPLY);
+        let mut right = row.right();
+        let reply = ui.from_right(&mut right, row.y, REPLY);
         if ui.button(REPLY, "", reply, true, ButtonKind::Primary) {
             message.clear();
             self.reply(place, mail.id);
+        }
+        let todo = match mail.topic {
+            Some(Topic::Todo(todo)) => place.view.todos.get(todo),
+            _ => None,
+        };
+        if let Some(todo) = todo.filter(|todo| todo.record.work.is_some()) {
+            let agent = work::worker(place.view, todo);
+            let area = ui.from_right(&mut right, row.y, SHOW_WORK);
+            if ui.button(SHOW_WORK, "", area, agent.is_some(), ButtonKind::Plain)
+                && let Some(agent) = agent
+            {
+                *go = Some(Go::Work(agent, todo.id()));
+            }
         }
     }
 
