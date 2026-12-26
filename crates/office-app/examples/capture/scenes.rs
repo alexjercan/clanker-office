@@ -47,6 +47,8 @@ pub enum Pose {
     Bay(u8, usize),
     /// On the way to the mailbox with a letter.
     Brings,
+    /// On the way to the desk of this other agent with a folder.
+    HandsIn(u32),
     /// It puts a letter into the mailbox.
     Drops,
     /// It writes at a spot of the whiteboard.

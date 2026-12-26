@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use office_app::input::Key;
 use office_core::agent::TurnState;
 use office_core::ids::{CommentId, TodoId};
+use office_core::machine::Facing;
 
 use office_core::mail::{MailAuthor, MailForm, Topic};
 use office_core::todo::TodoStatus::{Completed, InProgress, Pending};
@@ -14,7 +15,7 @@ use office_core::work::{
 
 use crate::common::{COMMIT, agent_id, todos};
 use crate::computer::themes;
-use crate::scenes::{Scene, Stage, Stand, Step, lounge, scene, seat};
+use crate::scenes::{Pose, Scene, Stage, Stand, Step, lounge, scene, seat};
 
 const WORK: &str = "Work";
 const LINE: &str = "Line";
@@ -472,6 +473,20 @@ fn mail(stage: &mut Stage) {
 }
 
 const ROOM: &[Stand] = &[seat(ADA), lounge(BOB), lounge(CLEO), lounge(DAN)];
+/// Bob brings his work to the desk of Ada.
+const FOLDER: &[Stand] = &[
+    seat(ADA),
+    Stand(BOB, Pose::HandsIn(ADA), 176, 224, Facing::Left),
+    lounge(CLEO),
+    lounge(DAN),
+];
+/// The other directions.
+const FOLDERS: &[Stand] = &[
+    seat(ADA),
+    Stand(BOB, Pose::HandsIn(ADA), 240, 400, Facing::Up),
+    Stand(CLEO, Pose::HandsIn(ADA), 336, 384, Facing::Right),
+    Stand(DAN, Pose::HandsIn(ADA), 432, 400, Facing::Down),
+];
 const ALONE: &[Stand] = &[lounge(ADA)];
 
 pub const WORK_SCENES: &[Scene] = themes! {
@@ -505,4 +520,6 @@ pub const WORK_SCENES: &[Scene] = themes! {
     "v2-work-team-small", small_team, ROOM;
     "v2-work-from-team", from_team, ROOM;
     "v2-work-mail", mail, ROOM;
+    "v2-work-room-folder", submitted, FOLDER;
+    "v2-work-room-folders", submitted, FOLDERS;
 };

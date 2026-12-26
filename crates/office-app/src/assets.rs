@@ -50,6 +50,8 @@ pub enum Sheet {
     Letter,
     /// An employee carries it.
     SmallLetter,
+    /// The work that an employee brings to the team lead.
+    SmallFolder,
     /// The letters behind the window of the mailbox. The frame is their number.
     LetterPile,
     Employee(Avatar),
@@ -76,7 +78,7 @@ const EMPLOYEES: [&str; AVATAR_COUNT as usize] = [
 ];
 
 impl Sheet {
-    const PROPS: [Self; 35] = [
+    const PROPS: [Self; 36] = [
         Self::Room,
         Self::RugWork,
         Self::RugLounge,
@@ -111,6 +113,7 @@ impl Sheet {
         Self::Mailbox,
         Self::Letter,
         Self::SmallLetter,
+        Self::SmallFolder,
         Self::LetterPile,
     ];
 
@@ -156,6 +159,7 @@ impl Sheet {
             Self::Mailbox => ("mailbox.png", 64, 64, 2),
             Self::Letter => ("letter.png", 24, 16, 1),
             Self::SmallLetter => ("letter_small.png", 16, 12, 1),
+            Self::SmallFolder => ("folder_small.png", 16, 12, 1),
             Self::LetterPile => ("letter_pile.png", 32, 11, 6),
             Self::Employee(avatar) => (
                 EMPLOYEES[avatar.get() as usize - 1],

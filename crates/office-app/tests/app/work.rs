@@ -1,10 +1,12 @@
 //! The work of an agent: its page of the computer, and the ways to it.
 use std::sync::Arc;
 
+use office_app::assets::Sheet;
 use office_app::input::Key;
-use office_app::ui::canvas::{Draw, Point, Rect};
+use office_app::ui::canvas::{Draw, Picture, Point, Rect};
 use office_app::ui::prop::Page;
 use office_core::api::FloorApi;
+use office_core::event::Activity;
 use office_core::ids::TodoId;
 use office_core::mail::{MailAuthor, MailForm, Topic};
 use office_core::todo::TodoStatus::{Completed, InProgress, Pending};
@@ -154,6 +156,14 @@ impl Desktop {
     fn stamps(&self) -> usize {
         let commands = self.app.ui.canvas.commands.iter();
         commands.filter(|it| matches!(it, Draw::Stamp(_))).count()
+    }
+
+    fn shows_folder(&self) -> bool {
+        let mut commands = self.app.ui.canvas.commands.iter();
+        commands.any(|command| {
+            matches!(command, Draw::Image { picture: Picture::Sheet(it), .. }
+                if *it == Sheet::SmallFolder)
+        })
     }
 
     fn stamp_scale(&self) -> f32 {
@@ -424,6 +434,29 @@ fn an_approval_without_comments_does_not_ask() {
     let mut desktop = desktop(&floor);
     desktop.press(APPROVE, "");
     assert_eq!(work(&floor, 4).state, WorkState::Approved);
+}
+
+#[test]
+fn an_employee_brings_its_work_to_the_lead() {
+    let floor = office();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    assert!(!desktop.shows_folder());
+    let activity = Activity::SubmitWork {
+        todo: todo(4),
+        recipient: Some(agent_id(2)),
+    };
+    floor.event(1, activity);
+    desktop.frame();
+    assert!(desktop.worker(1, 1).carries_folder());
+    assert!(desktop.shows_folder());
+    for _ in 0..200 {
+        if !desktop.worker(1, 1).carries_folder() {
+            break;
+        }
+        desktop.wait(0.1);
+    }
+    assert!(!desktop.worker(1, 1).carries_folder());
+    assert!(!desktop.shows_folder());
 }
 
 #[test]

@@ -95,8 +95,8 @@ const MAIL_COUNTER: (i32, i32) = (17, 25);
 /// The lower side of the letter in the slot, and the letters behind the window, in pixels of the sheet.
 const LETTER_SLOT: (i32, i32) = (18, 16);
 const LETTER_PILE: (i32, i32) = (17, 46);
-/// A letter in the hands of an employee, from its image.
-const LETTER_HAND: (i32, i32) = (17, 7);
+/// A letter or a folder in the hands of an employee, from its image.
+const HAND: (i32, i32) = (17, 7);
 
 /// The frames of the room sheet.
 #[derive(Clone, Copy)]
@@ -608,16 +608,20 @@ impl Room<'_> {
         };
         let desk = desk_index(worker.info.desk);
         let frame = self.frame(rate, desk as i32, EMPLOYEE_FRAMES);
-        let letter = worker.carries_letter().then(|| {
-            let area = worker.area();
-            (area.x + LETTER_HAND.0, area.y + LETTER_HAND.1)
-        });
-        if let Some((x, y)) = letter.filter(|_| facing == Facing::Up) {
-            self.sprite(Sheet::SmallLetter, 0, x, y);
+        let paper = if worker.carries_letter() {
+            Some(Sheet::SmallLetter)
+        } else {
+            worker.carries_folder().then_some(Sheet::SmallFolder)
+        };
+        let area = worker.area();
+        let (x, y) = (area.x + HAND.0, area.y + HAND.1);
+        // The body is in front of the hands if the employee looks away.
+        if let Some(sheet) = paper.filter(|_| facing == Facing::Up) {
+            self.sprite(sheet, 0, x, y);
         }
         self.employee(worker, pose, frame, WHITE);
-        if let Some((x, y)) = letter.filter(|_| facing != Facing::Up) {
-            self.sprite(Sheet::SmallLetter, 0, x, y);
+        if let Some(sheet) = paper.filter(|_| facing != Facing::Up) {
+            self.sprite(sheet, 0, x, y);
         }
         if worker.is_seated() {
             self.chair(desk);

@@ -208,7 +208,7 @@ impl<'a> Shot<'a> {
         let seat = spot_tile(map.spots(Zone::Desks)[desk]);
 
         let mut worker = match pose {
-            Pose::Walk | Pose::Carry | Pose::Leaves | Pose::Brings => {
+            Pose::Walk | Pose::Carry | Pose::Leaves | Pose::Brings | Pose::HandsIn(_) => {
                 let (mut tile, left) = standing_tile(stand);
                 if layout == Layout::Second {
                     tile.y = second_row(tile.y);
@@ -218,6 +218,12 @@ impl<'a> Shot<'a> {
                 worker.carrying_box = pose == Pose::Carry;
                 if pose == Pose::Brings {
                     worker.errands = vec![letter()];
+                }
+                if let Pose::HandsIn(lead) = pose {
+                    let mut errand = Errand::new(Place::Agent, Visit::HandIn, LONG);
+                    errand.target = Some(agent_id(lead));
+                    errand.folder = true;
+                    worker.errands = vec![errand];
                 }
                 worker
             }
