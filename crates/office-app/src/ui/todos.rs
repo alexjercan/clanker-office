@@ -157,6 +157,7 @@ impl Form {
                 .then(|| fields.description.clone()),
             status: (saved.status != fields.status).then_some(fields.status),
             assigned_to: (saved.assignee != fields.assignee).then_some(fields.assignee),
+            ..TodoFields::default()
         }
     }
 }

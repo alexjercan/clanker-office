@@ -430,11 +430,11 @@ RO = `readOnlyHint:true`. D = `destructiveHint:true`.
 | `background_output` | `job_id`! id | RO |
 | `background_stop` | `job_id`! id | D |
 | `background_delete` | `job_id`! id | D |
-| `todo_create` | `title`! title, `description` string, `assigned_to` id or null, `status` status, `parent_id` id | |
-| `todo_list` | `assigned_to` id or null, `status` status, `parent_id` id or null, `root_id` id | RO |
+| `todo_create` | `title`! title, `description` string, `assigned_to` id or null, `status` status, `parent_id` id, `priority` priority, `tags` array of tags | |
+| `todo_list` | `assigned_to` id or null, `status` status, `parent_id` id or null, `root_id` id, `priority` priority, `tag` tag | RO |
 | `todo_get` | `id`! id | RO |
 | `todo_claim` | `id`! id | |
-| `todo_update` | `id`! id, `title` title, `description` string, `assigned_to` id or null, `status` status | |
+| `todo_update` | `id`! id, `title` title, `description` string, `assigned_to` id or null, `status` status, `priority` priority, `tags` array of tags | |
 | `todo_delete` | `id`! id, `recursive` boolean | D |
 | `work_start` | `todo_id`! id | |
 | `work_get` | `todo_id`! id | RO |
@@ -480,8 +480,15 @@ app and are not part of the Office.
 | `work_*` | `{todo_id, state, branch, target_branch, path?, summary?, comments:[{id, file, side, line, line_text, text, from, agent_id?, agent_name?, commit?, replies?}], files?, not_committed?, conflicts?}`. `state` is `in_progress`, `ready_for_review` or `approved`. Only `work_get` has `files:[{path, change, old_path?, added_lines?, removed_lines?}]` |
 | `ask_user` | `{question_id, state:"waiting_for_user"}` |
 
-- A to-do entry is `{id, title, status, parent_id?, assigned_to?, progress}`.
-  `progress` is `{completed, total}` and counts leaves.
+- A to-do entry has `id`, `title`, `status`, `priority`, and `tags`.
+  It can also have `parent_id`, `assigned_to`, or `work`. To-do details and
+  their subtask entries have `progress`, which counts leaves as `{completed, total}`.
+- Priority from highest to lowest is `urgent`, `high`, `normal`, and `low`.
+  A new task defaults to `normal` and an empty tag list. Tags match
+  `^[a-z0-9_-]+$`. Repeated tags are stored once, in first occurrence order.
+  An update replaces the list if `tags` is supplied. An empty array clears
+  the list. The `priority` and `tag` filters match values set on the task
+  itself and combine with the other filters.
 - `state` of an agent, first match: `away`, `waiting_for_user`, `stopped`,
   `active`, `idle`.
 - `parent_id` of an agent is the effective lead, also during an Away failover.
@@ -501,8 +508,8 @@ Other wrong arguments give JSON-RPC -32602 without a field name.
 | `assigned_to` | Invalid assigned_to: use the ID of an agent, or null. |
 | `parent_id`, `id` | Invalid parent_id: use the ID of a to-do. / Invalid id: use the ID of a to-do. |
 | missing | Missing id. / Missing title. / Supply at least one field to update. |
-| unknown (create) | Unknown argument. Use title, description, parent_id, assigned_to, and status. |
-| unknown (update) | Unknown argument. Use id, title, description, assigned_to, and status. |
+| unknown (create) | Unknown argument. Use title, description, parent_id, assigned_to, status, priority, and tags. |
+| unknown (update) | Unknown argument. Use id, title, description, assigned_to, status, priority, and tags. |
 | `questions` | Invalid questions: use an array of 1 to 3 questions. / Unknown argument. Use only questions. |
 | one question | "Question N: " + use an object. / question is missing. / invalid question: PROBLEM. / options must be an array of 1 to 4 strings. / allowFreeform must be true or false. / allowMultiple must be true or false. / unknown field. Use question, options, allowMultiple, and allowFreeform. / give options or allow a typed answer with allowFreeform. / allowMultiple needs options. |
 | one option | "Question N, option M: " + PROBLEM. / use one line without tabs. |
@@ -706,8 +713,11 @@ Sender name: NAME
 
 - **Auto-claim:** an idle agent without jobs, messages and questions takes pending
   work that is assigned to it. It takes unassigned work only if
-  `autoClaimTodos` is true. It takes nothing while it has a to-do in progress, also
-  if the work of this to-do waits for the review. The
+  `autoClaimTodos` is true. It takes its own tasks first, then uses priority
+  and ascending ID within each group. The `backlog` tag on a task or any parent
+  stops automatic pickup. An otherwise eligible task can still be claimed with
+  `todo_claim`. An agent with a to-do in progress takes no new work, including
+  while that work waits for review. The
   prompt text is `TODO_AUTO_PROMPT` (`agent_manager.c:109`).
 - **Jobs:** removed one hour after the agent got the notice.
 - **Files:** in C, removed from the printer list 24 hours after they were last shown,

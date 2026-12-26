@@ -141,6 +141,8 @@ pub fn todos(list: &[Task]) -> TodoTree {
             id: id(*number),
             title: (*title).into(),
             status: *status,
+            priority: Default::default(),
+            tags: Vec::new(),
             parent_id: parent.map(id),
             assigned_to: agent.map(agent_id),
             description: String::new(),

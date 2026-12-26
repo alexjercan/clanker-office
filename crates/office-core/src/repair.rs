@@ -1,5 +1,7 @@
 //! The repair of a damaged `floor.json`, `mail.json`, `tickets.json` or `printer.json`. It keeps all that is valid, and it reports each change.
 
+use std::collections::HashSet;
+
 use serde_json::{Map, Value, json};
 
 use crate::agent::Desk;
@@ -10,7 +12,7 @@ use crate::mail::{self, MailList};
 
 use crate::printer::{self, FileList};
 use crate::ticket::{self, TicketList};
-use crate::todo::{TodoFile, TodoTree};
+use crate::todo::{TodoFile, TodoPriority, TodoTree, check_tag, key as todo};
 
 const AGENTS: &str = "agents";
 const TODOS: &str = "todos";
@@ -150,6 +152,41 @@ fn raise_counters(state: &mut Map<String, Value>) {
 /// Change the value at the path so that the error goes away. The result tells what happened.
 fn mend(state: &mut Value, error: &str) -> String {
     let (mut steps, problem) = split(error);
+    if let [
+        Step::Field(tree),
+        Step::Field(tasks),
+        Step::Index(index),
+        ..,
+    ] = steps.as_slice()
+        && tree == TODOS
+        && tasks == todo::TASKS
+        && let Some(task) = state
+            .get_mut(TODOS)
+            .and_then(|tree| tree.get_mut(todo::TASKS))
+            .and_then(|tasks| tasks.get_mut(*index))
+            .and_then(Value::as_object_mut)
+    {
+        let priority = task.get(todo::PRIORITY).and_then(Value::as_str);
+        if priority.is_none_or(|value| value.parse::<TodoPriority>().is_err()) {
+            task.insert(todo::PRIORITY.into(), json!(TodoPriority::default()));
+            return format!("Restored priority for todos.tasks[{index}].");
+        }
+        if let Some(tags) = task.get_mut(todo::TAGS).and_then(Value::as_array_mut) {
+            let mut seen = HashSet::new();
+            let before = tags.len();
+            tags.retain(|value| {
+                value
+                    .as_str()
+                    .is_some_and(|tag| check_tag(tag).is_ok() && seen.insert(tag.to_owned()))
+            });
+            if tags.len() != before {
+                return format!("Removed invalid or repeated tags from todos.tasks[{index}].");
+            }
+        } else {
+            task.insert(todo::TAGS.into(), json!([]));
+            return format!("Restored tags for todos.tasks[{index}].");
+        }
+    }
     if steps == [Step::Field(AGENTS.to_owned())]
         && let Some(agents) = state.get_mut(AGENTS).and_then(Value::as_array_mut)
     {
@@ -331,6 +368,8 @@ mod tests {
             id: TodoId::new(id).unwrap(),
             title: format!("Task {id}"),
             status: TodoStatus::Pending,
+            priority: TodoPriority::default(),
+            tags: Vec::new(),
             parent_id: (id > 1).then_some(TodoId::FIRST),
             assigned_to: AgentId::new(id),
             description: String::new(),
@@ -361,6 +400,23 @@ mod tests {
     fn a_valid_file_stays_the_same() {
         let same = repaired(|_| {});
         assert_eq!((same.file, same.changes), (file(), vec![]));
+    }
+
+    #[test]
+    fn damaged_todo_metadata_keeps_the_tasks() {
+        let result = repaired(|state| {
+            let tasks = state["todos"]["tasks"].as_array_mut().unwrap();
+            let first = tasks[0].as_object_mut().unwrap();
+            first.remove("priority");
+            first.insert("tags".into(), json!(["backlog", "Bad", "backlog", 2]));
+            tasks[1]["priority"] = json!("invalid");
+            tasks[1]["tags"] = Value::Null;
+        });
+        assert_eq!(result.file.todos.tasks.len(), 2);
+        assert_eq!(result.file.todos.tasks[0].priority, TodoPriority::Normal);
+        assert_eq!(result.file.todos.tasks[0].tags, ["backlog"]);
+        assert_eq!(result.file.todos.tasks[1], file().todos.tasks[1]);
+        assert_eq!(result.changes.len(), 4);
     }
 
     #[test]

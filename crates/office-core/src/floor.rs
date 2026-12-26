@@ -19,7 +19,7 @@ use crate::transcript::RecordId;
 pub const FLOOR_FILE: &str = "floor.json";
 pub const FLOOR_LOCK: &str = "floor.lock";
 pub const TRANSCRIPT_FOLDER: &str = "transcripts";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const PRESET_LIMIT: usize = 16;
 
 pub fn transcript_file(agent: AgentId) -> String {
@@ -412,7 +412,7 @@ pub(crate) mod tests {
     #[test]
     fn errors_name_the_record_and_the_field() {
         let cases: [(&str, Value, &str); 12] = [
-            ("/version", json!(2), "version: 2 is not supported"),
+            ("/version", json!(1), "version: 1 is not supported"),
             (
                 "/agents/1/desk",
                 json!(9),
@@ -466,6 +466,8 @@ pub(crate) mod tests {
             id: crate::ids::TodoId::FIRST,
             title: "x".into(),
             status: TodoStatus::Pending,
+            priority: Default::default(),
+            tags: Vec::new(),
             parent_id: None,
             assigned_to: AgentId::new(3),
             description: String::new(),

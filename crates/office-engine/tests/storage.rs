@@ -222,7 +222,8 @@ fn another_version_is_an_error_without_a_repair() {
         let good = fs::read(&file).unwrap();
         let mut state: Value = serde_json::from_slice(&good).unwrap();
         let known = state["version"].take();
-        for other in [0, 9] {
+        let previous_floor = (name == FLOOR).then_some(1);
+        for other in [0, 9].into_iter().chain(previous_floor) {
             state["version"] = json!(other);
             let text = state.to_string();
             fs::write(&file, &text).unwrap();

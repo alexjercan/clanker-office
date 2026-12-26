@@ -150,23 +150,26 @@ impl Arguments {
             .transpose()
     }
 
-    /// An array of 1 to `limit` strings. `max` is the limit for one string, in bytes.
+    /// With a limit, the array holds 1 to that many strings. `max` limits each string in bytes.
     pub fn strings(
         &mut self,
         name: &str,
-        limit: usize,
+        limit: Option<usize>,
         max: Option<usize>,
     ) -> Result<Option<Vec<String>>> {
         let Some(value) = self.take(name) else {
             return Ok(None);
         };
         let items = match value {
-            Value::Array(items) if (1..=limit).contains(&items.len()) => items,
+            Value::Array(items) if limit.is_none_or(|limit| (1..=limit).contains(&items.len())) => {
+                items
+            }
             _ => {
-                return Err(invalid(
-                    name,
-                    format_args!("use an array of 1 to {limit} strings"),
-                ));
+                let rule = limit.map_or_else(
+                    || "use an array of strings".to_owned(),
+                    |limit| format!("use an array of 1 to {limit} strings"),
+                );
+                return Err(invalid(name, rule));
             }
         };
         items
@@ -404,7 +407,7 @@ mod tests {
 
     #[test]
     fn a_list_error_names_the_item() {
-        let list = |value: Value| read(json!({"argv": value})).strings("argv", 2, Some(4));
+        let list = |value: Value| read(json!({"argv": value})).strings("argv", Some(2), Some(4));
         assert_eq!(
             list(json!(["a", ""])),
             Ok(Some(vec!["a".into(), "".into()]))

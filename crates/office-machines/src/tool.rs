@@ -4,7 +4,7 @@ use office_core::harness::Harness;
 use office_core::job::{ARGUMENT_LIMIT, MAX_TIMEOUT_SECONDS};
 use office_core::question::{OPTION_LIMIT, QUESTION_LIMIT};
 use office_core::ticket::TicketStatus;
-use office_core::todo::{TITLE_MAX, TodoStatus};
+use office_core::todo::{TAG_PATTERN, TITLE_MAX, TodoPriority, TodoStatus};
 use office_core::work::LineSide;
 use serde_json::{Map, Value, json};
 
@@ -60,6 +60,9 @@ pub enum Kind {
     Harness,
     Title,
     Status,
+    Priority,
+    Tag,
+    Tags,
     TicketStatus,
     Side,
     Paths,
@@ -188,6 +191,9 @@ impl Kind {
             Self::Title => json!({"type": "string", "minLength": 1, "maxLength": TITLE_MAX}),
             Self::Harness => json!({"enum": HARNESSES.map(Harness::id)}),
             Self::Status => json!({"enum": TodoStatus::ALL.map(TodoStatus::id)}),
+            Self::Priority => json!({"enum": TodoPriority::ALL.map(TodoPriority::id)}),
+            Self::Tag => json!({"type": "string", "pattern": TAG_PATTERN}),
+            Self::Tags => json!({"type": "array", "items": Self::Tag.schema()}),
             Self::TicketStatus => json!({"enum": TicketStatus::ALL.map(TicketStatus::id)}),
             Self::Side => json!({"enum": LineSide::ALL.map(LineSide::id)}),
             Self::Paths => array_schema(PATH_LIMIT, Self::Text.schema()),

@@ -584,8 +584,18 @@ async fn the_c_office_has_the_same_texts() {
                 .iter()
                 .any(|start| name.starts_with(start))
         });
-    let text = |value: &Value| serde_json::to_string_pretty(value).unwrap();
-    assert_eq!(text(&json!(tools)), text(&expected["tools"]));
+    // These tools now have separate schema coverage for to-do metadata.
+    let unchanged = |tool: &Value| {
+        !matches!(
+            tool["name"].as_str(),
+            Some(builtin::TODO_CREATE | builtin::TODO_UPDATE | builtin::TODO_LIST)
+        )
+    };
+    let text = |tools: &[Value]| {
+        let tools: Vec<_> = tools.iter().filter(|tool| unchanged(tool)).collect();
+        serde_json::to_string_pretty(&tools).unwrap()
+    };
+    assert_eq!(text(&tools), text(expected["tools"].as_array().unwrap()));
     // The C version has no tickets, no mails and no work.
     let names: Vec<_> = new.iter().map(|tool| tool["name"].as_str()).collect();
     let known = [
@@ -908,6 +918,82 @@ async fn the_work_tools_check_their_arguments() {
     );
     let activities = office.floor.activities.lock().unwrap();
     assert!(matches!(&activities[0], Activity::Todo { tool } if tool == "work_start"));
+}
+
+#[tokio::test]
+async fn todo_metadata_is_validated_filtered_and_updated() {
+    let office = Office::new().await;
+    let reply = office.rpc("tools/list", json!({})).await;
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    for (name, tag_field) in [
+        (builtin::TODO_CREATE, "tags"),
+        (builtin::TODO_UPDATE, "tags"),
+        (builtin::TODO_LIST, "tag"),
+    ] {
+        let schema = &tools.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"];
+        let tag = json!({"type": "string", "pattern": "^[a-z0-9_-]+$"});
+        let tag = if tag_field == "tags" {
+            json!({"type": "array", "items": tag})
+        } else {
+            tag
+        };
+        assert_eq!(schema["properties"][tag_field], tag);
+        assert_eq!(
+            schema["properties"]["priority"]["enum"],
+            json!(["urgent", "high", "normal", "low"])
+        );
+    }
+    let root = office
+        .data(
+            "todo_create",
+            json!({"title": "Root", "priority": "high", "tags": ["ops", "fast_2", "ops"]}),
+        )
+        .await;
+    assert_eq!(root["priority"], "high");
+    assert_eq!(root["tags"], json!(["ops", "fast_2"]));
+    let child = office
+        .data("todo_create", json!({"title": "Child", "parent_id": 1}))
+        .await;
+    assert_eq!(child["priority"], "normal");
+    assert_eq!(child["tags"], json!([]));
+    let detail = office.data("todo_get", json!({"id": 2})).await;
+    assert_eq!(detail["ancestors"][0]["tags"], root["tags"]);
+    let detail = office.data("todo_get", json!({"id": 1})).await;
+    assert_eq!(detail["subtasks"][0]["priority"], child["priority"]);
+
+    for (filters, count) in [
+        (json!({"tag": "ops", "priority": "high", "root_id": 1}), 1),
+        (json!({"tag": "ops", "priority": "normal"}), 0),
+        (json!({"tag": "ops", "parent_id": 1}), 0),
+    ] {
+        let list = office.data("todo_list", filters).await;
+        assert_eq!(list["tasks"].as_array().unwrap().len(), count);
+    }
+    let updated = office
+        .data("todo_update", json!({"id": 1, "priority": "low"}))
+        .await;
+    assert_eq!(updated["tags"], root["tags"]);
+    let cleared = office
+        .data("todo_update", json!({"id": 1, "tags": []}))
+        .await;
+    assert_eq!(cleared["priority"], "low");
+    assert_eq!(cleared["tags"], json!([]));
+
+    for (tool, arguments, field) in [
+        ("todo_create", json!({"title": "Bad", "tags": [""]}), "tag"),
+        (
+            "todo_create",
+            json!({"title": "Bad", "priority": null}),
+            "priority",
+        ),
+        ("todo_update", json!({"id": 1, "tags": null}), "tags"),
+        ("todo_update", json!({"id": 1, "tags": [false]}), "tags"),
+        ("todo_update", json!({"id": 1, "tags": ["Upper"]}), "tag"),
+        ("todo_list", json!({"priority": "medium"}), "priority"),
+        ("todo_list", json!({"tag": "with space"}), "tag"),
+    ] {
+        assert!(office.error(tool, arguments).await.contains(field));
+    }
 }
 
 #[tokio::test]

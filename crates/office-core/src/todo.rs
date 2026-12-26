@@ -1,5 +1,6 @@
 //! The to-do tree of one floor.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::str::FromStr;
 
@@ -14,6 +15,8 @@ use crate::work::{self, WorkRecord};
 /// The only length limit of user text. It is a rule of the user interface.
 pub const TITLE_MAX: usize = 256;
 pub const TODO_LIMIT: usize = 512;
+pub const TAG_PATTERN: &str = "^[a-z0-9_-]+$";
+const BACKLOG: &str = "backlog";
 
 /// The keys of the to-do JSON that the agents see.
 pub mod key {
@@ -23,6 +26,9 @@ pub mod key {
     pub const PARENT: &str = "parent_id";
     pub const ASSIGNED: &str = "assigned_to";
     pub const STATUS: &str = "status";
+    pub const PRIORITY: &str = "priority";
+    pub const TAG: &str = "tag";
+    pub const TAGS: &str = "tags";
     pub const ROOT: &str = "root_id";
     pub const RECURSIVE: &str = "recursive";
     pub const TASKS: &str = "tasks";
@@ -91,6 +97,50 @@ impl FromStr for TodoStatus {
     }
 }
 
+/// Sort in declaration order to show the highest priority first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoPriority {
+    Urgent,
+    High,
+    #[default]
+    Normal,
+    Low,
+}
+
+impl TodoPriority {
+    pub const ALL: [Self; 4] = [Self::Urgent, Self::High, Self::Normal, Self::Low];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Urgent => "urgent",
+            Self::High => "high",
+            Self::Normal => "normal",
+            Self::Low => "low",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Urgent => "Urgent",
+            Self::High => "High",
+            Self::Normal => "Normal",
+            Self::Low => "Low",
+        }
+    }
+}
+
+impl FromStr for TodoPriority {
+    type Err = TodoError;
+
+    fn from_str(text: &str) -> Result<Self, TodoError> {
+        Self::ALL
+            .into_iter()
+            .find(|priority| priority.id() == text)
+            .ok_or(TodoError::Priority)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum TodoError {
     #[error("Missing title.")]
@@ -107,6 +157,10 @@ pub enum TodoError {
     DescriptionControl,
     #[error("Invalid status: use pending, in_progress, completed, blocked, or cancelled.")]
     Status,
+    #[error("Invalid priority: use urgent, high, normal, or low.")]
+    Priority,
+    #[error("Invalid tag: use lowercase ASCII letters, digits, hyphens, or underscores.")]
+    Tag,
     #[error("To-do not found in this project.")]
     NotFound,
     #[error(
@@ -155,6 +209,8 @@ pub struct TodoRecord {
     pub id: TodoId,
     pub title: String,
     pub status: TodoStatus,
+    pub priority: TodoPriority,
+    pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<TodoId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -222,6 +278,8 @@ pub struct TodoFields {
     pub title: Option<String>,
     pub description: Option<String>,
     pub status: Option<TodoStatus>,
+    pub priority: Option<TodoPriority>,
+    pub tags: Option<Vec<String>>,
     /// `Some(None)` removes the assignment.
     pub assigned_to: Option<Option<AgentId>>,
 }
@@ -251,12 +309,26 @@ pub enum TodoChange {
     ToggleSection,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TodoFilter {
     pub assigned_to: Option<Option<AgentId>>,
     pub parent_id: Option<Option<TodoId>>,
     pub root_id: Option<TodoId>,
     pub status: Option<TodoStatus>,
+    pub priority: Option<TodoPriority>,
+    pub tag: Option<String>,
+}
+
+pub fn check_tag(tag: &str) -> Result<(), TodoError> {
+    if !tag.is_empty()
+        && tag.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
+    {
+        Ok(())
+    } else {
+        Err(TodoError::Tag)
+    }
 }
 
 /// Check a title. The user interface can call this before it sends a change.
@@ -313,6 +385,13 @@ impl TodoTree {
             check_title(&record.title)
                 .and_then(|()| check_description(&record.description))
                 .map_err(|problem| error(&problem.to_string()))?;
+            let mut tags = HashSet::new();
+            for tag in &record.tags {
+                check_tag(tag).map_err(|problem| error(&format!("tags: {problem}")))?;
+                if !tags.insert(tag) {
+                    return Err(error("tags: duplicate tag"));
+                }
+            }
             let work = record.work.as_ref().map_or(Ok(()), WorkRecord::check);
             work.map_err(error)?;
             tree.tasks.push(Todo::new(record));
@@ -433,10 +512,13 @@ impl TodoTree {
         {
             return None;
         }
-        let mut ready = self.tasks.iter().filter(|task| self.claimable(task, agent));
-        let assigned = ready.clone().find(own);
-        assigned
-            .or_else(|| ready.find(|task| unassigned && task.record.assigned_to.is_none()))
+        let backlog = |task: &Todo| task.record.tags.iter().any(|tag| tag == BACKLOG);
+        self.tasks
+            .iter()
+            .filter(|task| unassigned || own(task))
+            .filter(|task| self.claimable(task, agent))
+            .filter(|task| !backlog(task) && !self.ancestors(task).any(backlog))
+            .min_by_key(|task| (!own(task), task.record.priority, task.id()))
             .map(Todo::id)
     }
 
@@ -566,6 +648,8 @@ impl TodoTree {
                     id,
                     title: String::new(),
                     status: TodoStatus::Pending,
+                    priority: TodoPriority::default(),
+                    tags: Vec::new(),
                     parent_id: parent,
                     assigned_to: None,
                     description: String::new(),
@@ -646,6 +730,13 @@ impl TodoTree {
                 && filter
                     .status
                     .is_none_or(|status| task.record.status == status)
+                && filter
+                    .priority
+                    .is_none_or(|priority| task.record.priority == priority)
+                && filter
+                    .tag
+                    .as_ref()
+                    .is_none_or(|tag| task.record.tags.contains(tag))
         };
         let tasks: Value = self.walk().filter(matches).map(Todo::entry).collect();
         json!({key::TASKS: tasks, key::PROGRESS: self.progress.json()})
@@ -657,7 +748,11 @@ impl TodoFields {
         self.title.as_deref().map_or(Ok(()), check_title)?;
         self.description
             .as_deref()
-            .map_or(Ok(()), check_description)
+            .map_or(Ok(()), check_description)?;
+        for tag in self.tags.iter().flatten() {
+            check_tag(tag)?;
+        }
+        Ok(())
     }
 
     fn write(self, record: &mut TodoRecord) {
@@ -669,6 +764,14 @@ impl TodoFields {
         }
         if let Some(status) = self.status {
             record.status = status;
+        }
+        if let Some(priority) = self.priority {
+            record.priority = priority;
+        }
+        if let Some(mut tags) = self.tags {
+            let mut seen = HashSet::new();
+            tags.retain(|tag| seen.insert(tag.clone()));
+            record.tags = tags;
         }
         if let Some(agent) = self.assigned_to {
             record.assigned_to = agent;
@@ -695,6 +798,8 @@ impl Todo {
             key::ID: record.id,
             key::TITLE: record.title,
             key::STATUS: record.status,
+            key::PRIORITY: record.priority,
+            key::TAGS: record.tags,
         });
         if let Some(parent) = record.parent_id {
             value[key::PARENT] = json!(parent);
@@ -911,6 +1016,49 @@ mod tests {
     }
 
     #[test]
+    fn automatic_pickup_respects_backlog_assignment_priority_and_id() {
+        let mut tree = sample();
+        let update = |tree: &mut TodoTree, number, priority, tags| {
+            tree.apply(TodoChange::Update {
+                id: id(number),
+                fields: TodoFields {
+                    priority: Some(priority),
+                    tags,
+                    ..TodoFields::default()
+                },
+            })
+            .unwrap();
+        };
+        update(&mut tree, 4, TodoPriority::Urgent, None);
+        update(&mut tree, 5, TodoPriority::Urgent, None);
+        assert_eq!(tree.claim_candidate(agent(1), true), Some(id(4)));
+        assign(&mut tree, id(3), 1);
+        assert_eq!(tree.claim_candidate(agent(1), true), Some(id(3)));
+        update(
+            &mut tree,
+            3,
+            TodoPriority::Normal,
+            Some(vec![BACKLOG.into()]),
+        );
+        assert_eq!(tree.claim_candidate(agent(1), true), Some(id(4)));
+        update(
+            &mut tree,
+            1,
+            TodoPriority::Normal,
+            Some(vec![BACKLOG.into()]),
+        );
+        assert_eq!(tree.claim_candidate(agent(1), false), None);
+        assert_eq!(tree.claim_candidate(agent(1), true), Some(id(5)));
+        assert_eq!(
+            tree.apply(TodoChange::Claim {
+                id: id(4),
+                agent: agent(1),
+            }),
+            Ok(Some(id(4)))
+        );
+    }
+
+    #[test]
     fn agents_see_entries_with_relations() {
         let mut tree = sample();
         assign(&mut tree, id(4), 2);
@@ -918,9 +1066,12 @@ mod tests {
             tree.json(tree.get(id(2)).unwrap(), true),
             json!({
                 "id": 2, "title": "Tests", "status": "pending", "parent_id": 1,
+                "priority": "normal", "tags": [],
                 "progress": {"completed": 0, "total": 1}, "description": "",
-                "ancestors": [{"id": 1, "title": "Release", "status": "pending"}],
+                "ancestors": [{"id": 1, "title": "Release", "status": "pending",
+                               "priority": "normal", "tags": []}],
                 "subtasks": [{"id": 4, "title": "Unit tests", "status": "pending", "parent_id": 2,
+                              "priority": "normal", "tags": [],
                               "assigned_to": 2, "progress": {"completed": 0, "total": 1}}],
             })
         );

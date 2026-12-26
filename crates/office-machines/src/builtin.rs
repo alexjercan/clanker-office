@@ -14,7 +14,8 @@ use office_core::mail::{MailError, Topic, key as mail};
 use office_core::printer::{FileError, FileView, key as file};
 use office_core::ticket::{TicketError, TicketStatus, key as ticket};
 use office_core::todo::{
-    TodoChange, TodoError, TodoFields, TodoFilter, TodoStatus, TodoTree, key as todo,
+    TodoChange, TodoError, TodoFields, TodoFilter, TodoPriority, TodoStatus, TodoTree, check_tag,
+    key as todo,
 };
 use office_core::work::{LineSide, key as work};
 use serde_json::{Value, json};
@@ -163,25 +164,32 @@ const WHITEBOARD_TOOLS: &[ToolSpec] = &[
         description: "Create a shared to-do for multi-step project work. \
             The title is one line of at most 256 UTF-8 bytes. Put details in the description. \
             Use todo_list first to avoid duplicates. Create independent subtasks for parallel work and send their IDs to the assigned agents. \
-            A subtask cannot go under a completed or cancelled to-do.",
+            A subtask cannot go under a completed or cancelled to-do. \
+            Priority defaults to normal and tags default to an empty list. \
+            The backlog tag on a task or any parent stops automatic pickup. You can still use todo_claim.",
         fields: &[
             required(todo::TITLE, Kind::Title),
             optional(todo::DESCRIPTION, Kind::String),
             optional(todo::ASSIGNED, Kind::IdOrNull),
             optional(todo::STATUS, Kind::Status),
             optional(todo::PARENT, Kind::Id),
+            optional(todo::PRIORITY, Kind::Priority),
+            optional(todo::TAGS, Kind::Tags),
         ],
         hint: Hint::None,
     },
     ToolSpec {
         name: TODO_LIST,
         description: "Before starting multi-step work, check the shared project tree for an existing task. \
-            Filter by agent, status, direct parent or root. Null means unassigned or no parent.",
+            Filter by agent, status, direct parent, root, priority or tag. \
+            Priority and tag filters match exact values on each task. Null means unassigned or no parent.",
         fields: &[
             optional(todo::ASSIGNED, Kind::IdOrNull),
             optional(todo::STATUS, Kind::Status),
             optional(todo::PARENT, Kind::IdOrNull),
             optional(todo::ROOT, Kind::Id),
+            optional(todo::PRIORITY, Kind::Priority),
+            optional(todo::TAG, Kind::Tag),
         ],
         hint: Hint::ReadOnly,
     },
@@ -202,13 +210,17 @@ const WHITEBOARD_TOOLS: &[ToolSpec] = &[
         name: TODO_UPDATE,
         description: "Update supplied fields on a shared project to-do. \
             The title is one line of at most 256 UTF-8 bytes. Put details in the description. \
-            Record blockers and mark work completed only after verification. Set assigned_to to null to unassign it.",
+            Record blockers and mark work completed only after verification. Set assigned_to to null to unassign it. \
+            Supply priority to change it. Supply tags to replace them or an empty array to clear them. \
+            The backlog tag on a task or any parent stops automatic pickup. You can still use todo_claim.",
         fields: &[
             required(todo::ID, Kind::Id),
             optional(todo::TITLE, Kind::Title),
             optional(todo::DESCRIPTION, Kind::String),
             optional(todo::ASSIGNED, Kind::IdOrNull),
             optional(todo::STATUS, Kind::Status),
+            optional(todo::PRIORITY, Kind::Priority),
+            optional(todo::TAGS, Kind::Tags),
         ],
         hint: Hint::None,
     },
@@ -666,7 +678,7 @@ pub fn run_blocking(call: Call, run: impl FnOnce(Call) -> Reply + Send + 'static
 
 /// Paths of files, without empty ones.
 fn file_paths(arguments: &mut Arguments, name: &str) -> Result<Option<Vec<PathBuf>>, String> {
-    let paths = arguments.strings(name, PATH_LIMIT, None)?;
+    let paths = arguments.strings(name, Some(PATH_LIMIT), None)?;
     let empty = paths.iter().flatten().position(String::is_empty);
     if let Some(i) = empty {
         return Err(format!(
@@ -751,7 +763,7 @@ fn run_server(
     match tool {
         BACKGROUND_START => {
             let argv = need(
-                arguments.strings(ARGV, ARGUMENT_LIMIT, Some(ARGUMENT_MAX))?,
+                arguments.strings(ARGV, Some(ARGUMENT_LIMIT), Some(ARGUMENT_MAX))?,
                 ARGV,
             )?;
             if argv[0].trim().is_empty() {
@@ -807,12 +819,25 @@ fn assignment(arguments: &mut Arguments) -> Result<Option<Option<AgentId>>, Stri
     arguments.id_or_null(todo::ASSIGNED, AGENT_OR_NULL_RULE, AgentId::new)
 }
 
+fn priority(arguments: &mut Arguments) -> Result<Option<TodoPriority>, String> {
+    arguments
+        .string(todo::PRIORITY)?
+        .map(|value| {
+            value
+                .parse::<TodoPriority>()
+                .map_err(|error| error.to_string())
+        })
+        .transpose()
+}
+
 fn todo_fields(arguments: &mut Arguments) -> Result<TodoFields, String> {
     Ok(TodoFields {
         title: arguments.string(todo::TITLE)?,
         description: arguments.string(todo::DESCRIPTION)?,
         status: status(arguments)?,
         assigned_to: assignment(arguments)?,
+        priority: priority(arguments)?,
+        tags: arguments.strings(todo::TAGS, None, None)?,
     })
 }
 
@@ -846,6 +871,8 @@ fn run_whiteboard(
                 todo::PARENT,
                 todo::ASSIGNED,
                 todo::STATUS,
+                todo::PRIORITY,
+                todo::TAGS,
             ])?;
             let change = TodoChange::Create {
                 fields,
@@ -861,8 +888,20 @@ fn run_whiteboard(
                 status: status(&mut arguments)?,
                 parent_id: arguments.id_or_null(todo::PARENT, TODO_OR_NULL_RULE, TodoId::new)?,
                 root_id: arguments.id(todo::ROOT, TODO_RULE, TodoId::new)?,
+                priority: priority(&mut arguments)?,
+                tag: arguments.string(todo::TAG)?,
             };
-            arguments.finish(&[todo::ASSIGNED, todo::STATUS, todo::PARENT, todo::ROOT])?;
+            if let Some(tag) = &filter.tag {
+                check_tag(tag).map_err(|error| error.to_string())?;
+            }
+            arguments.finish(&[
+                todo::ASSIGNED,
+                todo::STATUS,
+                todo::PARENT,
+                todo::ROOT,
+                todo::PRIORITY,
+                todo::TAG,
+            ])?;
             let todos = host.todos();
             let is_root = |id| {
                 todos
@@ -897,6 +936,8 @@ fn run_whiteboard(
                 todo::DESCRIPTION,
                 todo::ASSIGNED,
                 todo::STATUS,
+                todo::PRIORITY,
+                todo::TAGS,
             ])?;
             if fields == TodoFields::default() {
                 return Err("Supply at least one field to update.".to_owned());
