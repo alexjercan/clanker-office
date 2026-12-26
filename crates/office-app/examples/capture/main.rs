@@ -9,6 +9,7 @@ mod coffee;
 mod common;
 mod compare;
 mod computer;
+mod depth;
 mod dialogs;
 mod directory;
 mod machines;
@@ -54,6 +55,7 @@ use crate::coffee::COFFEE_SCENES;
 use crate::common::{agent, agent_id};
 use crate::compare::{Comparison, Reference};
 use crate::computer::{COMPUTER_SCENES, LARGE};
+use crate::depth::DEPTH_SCENES;
 use crate::dialogs::DIALOG_SCENES;
 use crate::directory::{DIRECTORY_SCENES, FIRST_START};
 use crate::machines::MACHINE_SCENES;
@@ -716,6 +718,7 @@ fn all_scenes() -> impl Iterator<Item = &'static Scene> {
         .chain(MAIL_SCENES)
         .chain(BACK_SCENES)
         .chain(WORK_SCENES)
+        .chain(DEPTH_SCENES)
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -764,7 +767,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             .chain(MAIL_ROOMS)
             .chain(MAIL_SCENES)
             .chain(BACK_SCENES)
-            .chain(WORK_SCENES);
+            .chain(WORK_SCENES)
+            .chain(DEPTH_SCENES);
         if new_scenes.any(|new| new.name == scene.name) {
             if !is_fit {
                 let mut shot = Shot::new(&studio, scene, Layout::Second);

@@ -98,6 +98,19 @@ const LETTER_PILE: (i32, i32) = (17, 46);
 /// A letter or a folder in the hands of an employee, from its image.
 const HAND: (i32, i32) = (17, 7);
 
+/// The order of drawing for things that end at the same line, from the back.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Layer {
+    /// Props, the front of the machines, and chairs.
+    Fixed,
+    /// It walks past behind a machine, or it is not at a machine.
+    Employee,
+    /// All rows of a machine above its front.
+    MachineTop,
+    /// It stands at a machine, between its rows.
+    AtMachine,
+}
+
 /// The frames of the room sheet.
 #[derive(Clone, Copy)]
 enum Ground {
@@ -645,11 +658,23 @@ impl Room<'_> {
         self.employee(worker, pose, frame, WHITE);
     }
 
+    /// The place of an employee in the order of drawing.
+    fn depth(&self, worker: &Worker, feet: i32) -> (i32, Layer) {
+        let prop = self.sim.map().prop_at(worker.tile);
+        let at_machine = prop.is_some_and(|prop| matches!(prop.kind, PropKind::Machine(..)));
+        let layer = if at_machine && !worker.is_walking() {
+            Layer::AtMachine
+        } else {
+            Layer::Employee
+        };
+        (feet, layer)
+    }
+
     /// Draw row by row from the back, so that employees walk behind and in front of the props.
     fn people_and_props(&mut self, light: &Light) {
         enum Item<'a> {
             Prop(&'a Prop),
-            /// A row of a machine, from 0. An employee at the machine is between its rows.
+            /// A row of a machine, from 0. An employee that stands at the machine is between its rows.
             MachineRow(&'a Prop, i32),
             /// It is before the employee that drops it.
             Letter(&'a Prop),
@@ -662,28 +687,39 @@ impl Room<'_> {
         for prop in sim.map().props() {
             if let PropKind::Machine(_, bay) = &prop.kind {
                 if *bay == Bay::MAIL {
-                    items.push((prop.sprite.bottom() * TILE - 1, Item::Letter(prop)));
+                    let bottom = prop.sprite.bottom() * TILE - 1;
+                    items.push(((bottom, Layer::Fixed), Item::Letter(prop)));
                 }
                 items.extend((0..prop.sprite.height).map(|row| {
                     let bottom = (prop.sprite.y + row + 1) * TILE;
-                    (bottom, Item::MachineRow(prop, row))
+                    let layer = if row + 1 < prop.sprite.height {
+                        Layer::MachineTop
+                    } else {
+                        Layer::Fixed
+                    };
+                    ((bottom, layer), Item::MachineRow(prop, row))
                 }));
             } else {
-                items.push((prop.sprite.bottom() * TILE, Item::Prop(prop)));
+                let bottom = prop.sprite.bottom() * TILE;
+                items.push(((bottom, Layer::Fixed), Item::Prop(prop)));
             }
         }
         for (desk, seat) in sim.map().spots(Zone::Desks).iter().enumerate() {
             if !sim.at_desk(desk).is_some_and(Worker::is_seated) {
                 let bottom = (spot_tile(*seat).y + 1) * TILE;
-                items.push((bottom, Item::Chair(desk)));
+                items.push(((bottom, Layer::Fixed), Item::Chair(desk)));
             }
         }
         let workers = sim.workers().filter(|worker| !worker.is_away());
-        items.extend(workers.map(|worker| (worker.feet(), Item::Worker(worker))));
+        items.extend(workers.map(|it| (self.depth(it, it.feet()), Item::Worker(it))));
         let leavers = sim.leavers().iter();
-        items.extend(leavers.map(|leaver| (leaver.worker.area().bottom(), Item::Leaver(leaver))));
-        // Items of the same row keep this order: props, chairs, employees.
-        items.sort_by_key(|(bottom, _)| *bottom);
+        items.extend(leavers.map(|leaver| {
+            let worker = &leaver.worker;
+            let depth = self.depth(worker, worker.area().bottom());
+            (depth, Item::Leaver(leaver))
+        }));
+        // Items of the same row and layer keep their order: props before chairs, workers before leavers.
+        items.sort_by_key(|(depth, _)| *depth);
         for (_, item) in items {
             match item {
                 Item::Prop(prop) => self.prop(prop, light),

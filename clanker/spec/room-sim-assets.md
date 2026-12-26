@@ -88,7 +88,9 @@ A packing position is one tile right of the employee's seat.
    sprite uses its rendered y plus 32 as the sort key. A seated sprite uses
    the seat tile bottom, then draws its chair over the body. Each chair
    starts 2 pixels above its seat tile. A desk number starts at its base
-   origin plus `(10,9)`.
+   origin plus `(10,9)`. New in v2: a machine in a bay is drawn in two rows.
+   An employee that stands at the machine is between them. One that walks
+   past on the same tile is behind both.
 3. Multiply the room by the light layer. Draw nameplates and mouse highlights
    at full brightness, then badges, short popups, and UI panels. Draw the
    tooltip and room chooser last, in that order.
