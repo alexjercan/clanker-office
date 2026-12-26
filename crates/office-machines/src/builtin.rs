@@ -501,7 +501,10 @@ pub fn machines() -> [Builtin; id::ALL.len()] {
                 ]
             },
             tools: tools(&[WHITEBOARD_TOOLS, WORK_TOOLS].concat()),
-            activity: |tool| Some(Activity::Todo { tool }),
+            activity: |tool| match tool.as_str() {
+                WORK_SUBMIT | WORK_APPROVE => None,
+                _ => Some(Activity::Todo { tool }),
+            },
             run: run_whiteboard,
         },
         Builtin {

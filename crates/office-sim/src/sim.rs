@@ -867,6 +867,8 @@ impl Sim {
             }
             // The summary shows how long the question is open.
             Activity::AskUser
+            | Activity::SubmitWork { .. }
+            | Activity::ApproveWork { .. }
             | Activity::Away { .. }
             | Activity::LeadChanged { .. }
             | Activity::Returned { .. } => {}

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use office_core::api::WorkChange;
+use office_core::event::Activity;
 
 use office_core::host::{MailTarget, WorkAction, WorkStatus};
 use office_core::ids::{AgentId, TodoId};
@@ -168,7 +169,7 @@ impl State {
     ) -> Result<(), String> {
         self.open_work(todo)?;
         let summary = self.hide_for(id, summary);
-        let by_lead = self.acting_team_lead() == Some(id);
+        let recipient = self.acting_team_lead();
         self.edit_work(todo, Some(TodoStatus::InProgress), |work| {
             work.state = WorkState::ReadyForReview;
             work.head = Some(handed.head);
@@ -177,9 +178,10 @@ impl State {
             work.notice = Some(WorkNotice::Review);
             Ok(())
         })?;
-        if by_lead || self.work_reader(todo).is_none() {
+        if recipient == Some(id) || self.work_reader(todo).is_none() {
             self.mail_review(id, todo)?;
         }
+        self.emit(id, Activity::SubmitWork { todo, recipient });
         Ok(())
     }
 
@@ -366,6 +368,7 @@ impl State {
     }
 
     fn finish_landing(&mut self, todo: TodoId) -> Result<(), String> {
+        let agent = self.task(todo)?.record.assigned_to;
         let by_user = self.edit_work(todo, Some(TodoStatus::Completed), |work| {
             let Some(landing) = work.landing.take() else {
                 return Err(text::work_not_ready(todo));
@@ -376,6 +379,9 @@ impl State {
             work.notice = None;
             Ok(by_user)
         })?;
+        if let Some(agent) = agent.or_else(|| self.acting_team_lead()) {
+            self.emit(agent, Activity::ApproveWork { todo });
+        }
         if !by_user {
             return Ok(());
         }

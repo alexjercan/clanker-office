@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use crate::ids::{AgentId, MachineId, MailId, TicketId};
+use crate::ids::{AgentId, MachineId, MailId, TicketId, TodoId};
 use crate::ticket::TicketOrigin;
 
 pub const EVENT_LIMIT: usize = 256;
@@ -15,6 +15,13 @@ pub enum Activity {
     /// A call of a tool of the to-do machine. Refused calls make no event.
     Todo {
         tool: String,
+    },
+    SubmitWork {
+        todo: TodoId,
+        recipient: Option<AgentId>,
+    },
+    ApproveWork {
+        todo: TodoId,
     },
     PeerMessage {
         recipient: AgentId,

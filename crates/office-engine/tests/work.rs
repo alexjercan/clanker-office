@@ -11,6 +11,7 @@ use common::{
 };
 use office_core::agent::AgentState;
 use office_core::api::{Command, OfficeApi, OpenState, WorkChange};
+use office_core::event::{Activity, AgentEvent};
 
 use office_core::floor::FLOOR_FILE;
 use office_core::harness::Harness;
@@ -171,6 +172,18 @@ fn a_team_takes_work_from_the_start_to_the_approval() {
     world.commit(&copy.path, "Draw");
     let state = ada_mcp.ok("work_submit", submit.clone());
     assert_eq!(state["state"], "ready_for_review");
+    let events = floor.api.drain_events().events;
+    assert!(events.contains(&AgentEvent {
+        agent: ada,
+        activity: Activity::SubmitWork {
+            todo: id,
+            recipient: Some(lead),
+        },
+    }));
+    assert!(!events.iter().any(|event| matches!(
+        &event.activity,
+        Activity::Todo { tool } if tool == "work_submit"
+    )));
     assert_eq!(status(&floor, id), TodoStatus::InProgress);
     wait_prompt(
         &world,
@@ -241,6 +254,15 @@ fn a_team_takes_work_from_the_start_to_the_approval() {
     let approve = json!({"todo_id": id, "authority": "Approve it if the tests pass."});
     let state = lead_mcp.ok("work_approve", approve);
     assert_eq!(state["state"], "approved");
+    let events = floor.api.drain_events().events;
+    assert!(events.contains(&AgentEvent {
+        agent: ada,
+        activity: Activity::ApproveWork { todo: id },
+    }));
+    assert!(!events.iter().any(|event| matches!(
+        &event.activity,
+        Activity::Todo { tool } if tool == "work_approve"
+    )));
     assert_eq!(status(&floor, id), TodoStatus::Completed);
     // The lead knows it already.
     assert_eq!(work(&floor, id).notice, None);
@@ -371,6 +393,10 @@ fn the_user_reviews_the_work_of_an_agent_without_a_lead() {
     hand_in(&world, &mcp, id, &copy, "one\ntwo\n3 THREE\n");
     fs::write(world.project().join("other.txt"), "open\n").unwrap();
     change(&floor, id, WorkChange::Approve).unwrap();
+    assert!(floor.api.drain_events().events.contains(&AgentEvent {
+        agent: ada,
+        activity: Activity::ApproveWork { todo: id },
+    }));
     assert_eq!(work(&floor, id).approval.unwrap().by, MailAuthor::User);
     assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo\n3 THREE\n");
     let open = first_file(&floor, WorkSource::Project, FileMode::Changes);
