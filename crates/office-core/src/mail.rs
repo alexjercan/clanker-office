@@ -634,6 +634,28 @@ impl MailList {
         Ok(())
     }
 
+    /// Remove a mail with all its messages. The work of a report needs no other report.
+    pub fn delete(&mut self, id: MailId) -> Result<Arc<Mail>, MailError> {
+        let mail = self.mails.remove(self.index(id)?);
+        self.waiting.remove(&id);
+        Ok(mail)
+    }
+
+    /// This list with the mails of an `old` list that something still needs. `None`: they are all here.
+    pub fn with_old(&self, old: &Self, needed: impl Iterator<Item = MailId>) -> Option<Self> {
+        let gone = needed.filter(|id| self.get(*id).is_none());
+        let gone: BTreeSet<MailId> = gone.filter(|id| old.get(*id).is_some()).collect();
+        if gone.is_empty() {
+            return None;
+        }
+        let mut list = self.clone();
+        list.mails
+            .extend(gone.iter().filter_map(|id| old.get(*id)).cloned());
+        list.mails.sort_by_key(|mail| mail.id);
+        list.waiting.extend(gone.intersection(&old.waiting));
+        Some(list)
+    }
+
     /// An agent has all messages of the user now.
     pub fn delivered(&mut self, id: MailId) {
         self.waiting.remove(&id);
@@ -847,6 +869,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_deleted_mail_leaves_nothing() {
+        let mut list = list();
+        list.reply(id(2), form("Red"), vec![], MailAuthor::User, 7)
+            .unwrap();
+        let old = list.clone();
+        assert_eq!(list.delete(id(2)).unwrap().id, id(2));
+        assert_eq!(list.waiting().count(), 0, "the answer goes too");
+        assert_eq!(list.delete(id(2)), Err(MailError::NotFound));
+        assert!(list.get(id(1)).is_some() && list.uses(FileId::FIRST));
+        list.delete(id(1)).unwrap();
+        assert!(list.is_empty() && !list.uses(FileId::FIRST));
+        let mut loaded = parse(&list.to_json()).unwrap();
+        assert_eq!(loaded, list);
+        let next = loaded.send("New".into(), None, form("x"), vec![], ada(), 8);
+        assert_eq!(next, Ok(id(3)), "a number is never used again");
+
+        // Something still needs an old mail.
+        assert_eq!(loaded.with_old(&old, [id(3), id(9)].into_iter()), None);
+        let both = loaded.with_old(&old, [id(2)].into_iter()).unwrap();
+        let ids: Vec<MailId> = both.iter().map(|mail| mail.id).collect();
+        assert_eq!(ids, [id(2), id(3)]);
+        assert_eq!(parse(&both.to_json()).unwrap(), both);
+    }
+
+    #[test]
     fn wrong_texts_are_refused() {
         let mut list = MailList::default();
         let mut send =
@@ -967,6 +1014,8 @@ pub(crate) mod tests {
         list.end_report(&ended[0], Some(id(1)));
         assert!(list.is_reported(&ended[0]) && list.requests().is_empty());
         assert_eq!(list.report(TICKET).unwrap().id, id(1));
+        list.delete(id(1)).unwrap();
+        assert!(list.is_reported(&ended[0]) && list.report(TICKET).is_none());
 
         todos
             .apply(TodoChange::Delete {

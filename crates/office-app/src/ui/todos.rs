@@ -34,7 +34,7 @@ const SAVE: &str = "Save";
 const DISCARD: &str = "Discard";
 const ADD_SUBTASK: &str = "Add subtask";
 pub const DELETE: &str = "Delete...";
-pub const YES_DELETE: &str = "Yes, delete";
+const YES_DELETE: &str = "Yes, delete";
 pub const KEEP: &str = "Keep";
 const SHOW_TICKET: &str = "Show ticket";
 const TITLE: &str = "Title";
@@ -51,6 +51,20 @@ struct Fields {
     description: String,
     status: TodoStatus,
     assignee: Option<AgentId>,
+}
+
+/// The question before something goes away, in the row of the buttons. The result is the answer of a click, and
+/// false is `keep`.
+pub fn ask_delete(ui: &mut Ui, row: Rect, question: &str, keep: &str) -> Option<bool> {
+    let mut right = row.right();
+    let place = ui.from_right(&mut right, row.y, YES_DELETE);
+    let deletes = ui.button(YES_DELETE, "", place, true, ButtonKind::Danger);
+    let place = ui.from_right(&mut right, row.y, keep);
+    let keeps = ui.button(keep, "", place, true, ButtonKind::Plain);
+    let color = ui.theme.danger_text;
+    let width = right - row.x;
+    ui.label(question, Rect { width, ..row }, color);
+    (deletes || keeps).then_some(deletes)
 }
 
 impl Fields {
@@ -521,20 +535,16 @@ impl Board {
         let mut right = row.right();
         if let Some(todo) = todo.filter(|_| self.form.confirms_delete) {
             let id = todo.id();
-            let place = ui.from_right(&mut right, row.y, YES_DELETE);
-            let confirmed = ui.button(YES_DELETE, "", place, true, ButtonKind::Danger);
-            let place = ui.from_right(&mut right, row.y, KEEP);
-            if ui.button(KEEP, "", place, true, ButtonKind::Plain) {
-                self.form.confirms_delete = false;
-            }
             let question = match tasks_below(tree, todo) {
                 0 => format!("Delete #{id}?"),
                 1 => format!("Delete #{id} and 1 subtask?"),
                 below => format!("Delete #{id} and {below} subtasks?"),
             };
-            let color = ui.theme.danger_text;
-            let width = right - row.x;
-            ui.label(&question, Rect { width, ..row }, color);
+            let answer = ask_delete(ui, row, &question, KEEP);
+            if answer == Some(false) {
+                self.form.confirms_delete = false;
+            }
+            let confirmed = answer == Some(true);
             let change = TodoChange::Delete {
                 id,
                 recursive: true,

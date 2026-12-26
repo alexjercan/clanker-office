@@ -836,16 +836,12 @@ impl Tickets {
         message: &mut Message,
     ) {
         let id = view.ticket.id;
-        let mut right = row.right();
-        let area = ui.from_right(&mut right, row.y, todos::YES_DELETE);
-        let confirmed = ui.button(todos::YES_DELETE, "", area, true, ButtonKind::Danger);
-        let area = ui.from_right(&mut right, row.y, todos::KEEP);
-        if ui.button(todos::KEEP, "", area, true, ButtonKind::Plain) {
+        let answer = todos::ask_delete(ui, row, &format!("Delete #{id}?"), todos::KEEP);
+        if answer == Some(false) {
             self.confirms_delete = false;
         }
-        let color = ui.theme.danger_text;
-        let width = right - row.x;
-        ui.label(&format!("Delete #{id}?"), Rect { width, ..row }, color);
+        let confirmed = answer == Some(true);
+
         let change = TicketChange::Delete { ticket: id };
         if confirmed && message.execute(place, Command::Ticket(change)).is_some() {
             self.drafts.remove(&Some(id));

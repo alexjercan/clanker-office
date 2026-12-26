@@ -185,6 +185,8 @@ pub enum MailChange {
     Read { mail: MailId },
     /// A new message brings an archived mail back.
     Archive { mail: MailId, archived: bool },
+    /// The mail goes with all its messages. Its files stay in the printer for some time.
+    Delete { mail: MailId },
 }
 
 /// What the user does with the files of the printer. `FloorApi::add_files` makes them.

@@ -180,6 +180,31 @@ fn archived(stage: &mut Stage) {
     stage.choose(MAIL, FONT);
 }
 
+fn delete(stage: &mut Stage) {
+    window(stage);
+    stage.press("Delete...");
+}
+
+/// The next mail is open.
+fn deleted(stage: &mut Stage) {
+    delete(stage);
+    stage.press("Yes, delete");
+}
+
+fn small_delete(stage: &mut Stage) {
+    delete(stage);
+    stage.steps.push(Step::Resize(640, 360));
+}
+
+fn tab_deleted(stage: &mut Stage) {
+    mails(stage);
+    let mail = stage.floor.view().mails.newest().unwrap().mail.id;
+    let change = Command::Mail(MailChange::Delete { mail });
+    stage.floor.execute(change).unwrap();
+    stage.open_tickets();
+    stage.choose(TICKET, EXPORT);
+}
+
 fn empty(stage: &mut Stage) {
     tickets(stage);
     stage.open_mail();
@@ -395,6 +420,10 @@ pub const MAIL_SCENES: &[Scene] = themes! {
     "v2-mail-report", report, TEAM;
     "v2-mail-answered", answered, TEAM;
     "v2-mail-archived", archived, TEAM;
+    "v2-mail-delete", delete, TEAM;
+    "v2-mail-deleted", deleted, TEAM;
+    "v2-mail-small-delete", small_delete, TEAM;
+    "v2-mail-ticket-deleted", tab_deleted, TEAM;
     "v2-mail-empty", empty, TEAM;
     "v2-mail-reply", reply, TEAM;
     "v2-mail-reply-scrolled", reply_scrolled, TEAM;

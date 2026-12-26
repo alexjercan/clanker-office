@@ -405,6 +405,116 @@ fn an_archived_mail_comes_back_with_a_message() {
 }
 
 #[test]
+fn the_user_deletes_a_mail() {
+    let floor = office();
+    for (subject, at) in [("First", 0), ("Second", 60), ("Third", 120)] {
+        floor.mail(1, None, subject, with_file("Text", "report.md"), NOON + at);
+    }
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_mail();
+    desktop.press(ROW, "Second");
+    let [delete, archive] = ["Delete...", "Archive"].map(|name| desktop.control(name, "").unwrap());
+    assert!(delete.right() < archive.x);
+    floor.take_commands();
+    // Each other step answers the question with no.
+    desktop.press("Delete...", "");
+    desktop.sees(&["Delete this mail?"]);
+    assert!(desktop.control("Reply", "").is_none() && desktop.control("Archive", "").is_none());
+    desktop.press("Keep", "");
+    desktop.press("Delete...", "");
+    desktop.key(Key::KEY_ESCAPE);
+    assert!(desktop.is_mail() && !desktop.shows("Delete this mail?"));
+    desktop.press("Delete...", "");
+    desktop.press(ROW, "First");
+    assert!(!desktop.shows("Delete this mail?"));
+    desktop.press(ROW, "Second");
+    desktop.press("Reply", "");
+    assert!(desktop.control("Delete...", "").is_none());
+    desktop.press("Cancel", "");
+    let is_delete = |command: &Command| matches!(command, Command::Mail(MailChange::Delete { .. }));
+    assert!(!floor.take_commands().iter().any(is_delete));
+
+    // The next mail of the list is then open, and after the last one the mail before it.
+    desktop.press("Delete...", "");
+    desktop.press("Yes, delete", "");
+    let mail = MailId::new(2).unwrap();
+    let change = Command::Mail(MailChange::Delete { mail });
+    assert!(floor.take_commands().contains(&change));
+    assert_eq!(desktop.items(ROW), ["Third", "First"]);
+    desktop.sees(&["Today, 12:00"]);
+    let unused = |floor: &FakeFloor| {
+        let view = floor.view();
+        let files = view.printer.newest();
+        files.iter().filter(|file| !file.is_used()).count()
+    };
+    assert_eq!(unused(&floor), 1);
+    desktop.press("Delete...", "");
+    desktop.press("Yes, delete", "");
+    desktop.sees(&["Today, 12:02"]);
+    floor.fail_next("Could not save the mails.");
+    desktop.press("Delete...", "");
+    desktop.press("Yes, delete", "");
+    assert_eq!(desktop.message(), "Could not save the mails.");
+    desktop.press("Yes, delete", "");
+    desktop.sees(&["No mail."]);
+    assert!(desktop.control("Delete...", "").is_none());
+    assert_eq!(unused(&floor), 3);
+}
+
+#[test]
+fn a_draft_goes_with_its_mail() {
+    let floor = office();
+    let mail = floor.mail(1, None, "First", text("Text"), NOON);
+    floor.mail(1, None, "Second", text("Text"), NOON - 60);
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_mail();
+    desktop.press("Reply", "");
+    desktop.write("My words");
+    floor
+        .execute(Command::Mail(MailChange::Delete { mail }))
+        .unwrap();
+    desktop.frame();
+    assert_eq!(desktop.items(ROW), ["Second"]);
+    assert!(!desktop.shows("My words"));
+    assert!(desktop.control("Archive", "").is_some());
+}
+
+#[test]
+fn a_ticket_stays_usable_without_its_mail() {
+    let floor = office();
+    add(&floor, "Export");
+    give(&floor, 1);
+    floor.mail(1, Some(1), "Which format?", asks("CSV or JSON?"), NOON);
+    floor.mail(1, Some(1), "How many?", asks("One or two?"), NOON - 60);
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    let delete = |desktop: &mut Desktop, subject: &str| {
+        desktop.open_mail();
+        desktop.press(ROW, subject);
+        desktop.press("Delete...", "");
+        desktop.press("Yes, delete", "");
+        desktop.key(Key::KEY_ESCAPE);
+        desktop.open_ticket("Export");
+    };
+    delete(&mut desktop, "Which format?");
+    desktop.sees(&["Needs you", "One or two?"]);
+    assert!(desktop.control("Try again", "").is_none());
+    desktop.key(Key::KEY_ESCAPE);
+    delete(&mut desktop, "How many?");
+    desktop.sees(&["Needs you", "How many?"]);
+    assert!(!desktop.shows("One or two?") && desktop.control("Reply", "").is_none());
+    desktop.press("Try again", "");
+    desktop.sees(&["[*] #1 Export"]);
+    desktop.key(Key::KEY_ESCAPE);
+
+    give(&floor, 1);
+    floor.decline(1, 1, "The guide says no.", NOON);
+    delete(&mut desktop, "Export");
+    desktop.sees(&["Declined", "The guide says no."]);
+    assert!(desktop.control("Try again", "").is_some());
+    assert!(desktop.control("Reply", "").is_none());
+}
+
+#[test]
 fn the_ticket_shows_its_question() {
     let floor = office();
     add(&floor, "Export");
@@ -508,6 +618,9 @@ fn a_mail_stays_after_its_agent_and_its_ticket() {
         desktop.size = size;
         desktop.frame();
         desktop.sees(&["#1", "Ada", "to You"]);
+        let row = ["Delete...", "Archive", "Reply"].map(|name| desktop.control(name, "").unwrap());
+        assert!(row[0].right() < row[1].x && row[1].right() < row[2].x);
+
         assert!(
             desktop.control(TICKET, "#1").is_none(),
             "there is no ticket"

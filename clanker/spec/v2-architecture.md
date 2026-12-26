@@ -418,10 +418,10 @@ thread and outside the lock of the floor.
 - If the index is damaged or gone, the repair makes an entry from "You" for each copy.
 
 **Retention.** A file that a ticket uses stays as long as the ticket. A file in a mail
-stays, because the user cannot delete a mail. A dangling file
-goes away 24 hours after it came, or 24 hours after its last use ended. Keep makes it
-stay. The time also counts while Office is closed. The files of an agent stay when it is
-fired or its conversation is reset.
+stays as long as the mail. A dangling file goes away 24 hours after it came, or 24 hours
+after its last use ended. Keep makes it stay. The time also counts while Office is closed.
+The files of an agent stay when it is fired or its conversation is reset.
+
 
 **Old state.** The first start puts `presentedFiles` of the agents and the folders
 `tickets/<ID>/` into the printer. It can stop in the middle and start again without a
@@ -464,6 +464,16 @@ restart loses nothing.
 - The ticket shows the same mail and not a copy. If there is no mail, it shows the reason
   or the to-dos.
 
+**Delete.** Only the user can delete a mail. All its messages go, and also an answer that no
+agent has yet. Its files are then dangling (see 3.5). The number is never used again, and the
+mail tools give "Mail not found in this project."
+
+- A ticket that is `needs_you` because of this mail gets the oldest other open question about
+  it. If there is none, it keeps its reason, and the user can try it again.
+- A `declined` ticket keeps its reason, and a `done` ticket shows its to-dos.
+- An answered ticket still goes back to the agent, without the text of the answer.
+- A deleted report causes no new request.
+
 **Reports.** Office asks for a report when the work of a ticket ends, and when a to-do with
 subtasks ends that belongs to no ticket. It does not ask for a single to-do.
 
@@ -486,7 +496,9 @@ subtasks ends that belongs to no ticket. It does not ask for a single to-do.
 
 **State.** `mail.json` in the state folder of the floor. It has the rules of `floor.json`:
 atomic writes, strict reading, and a repair that keeps a copy. The files go into the
-printer first. The draft of a reply is only in memory, as in the ticket form.
+printer first. A new mail is on the disk before the ticket that names it, and a deleted mail
+goes after it, so a stop between the two files is no damage. The draft of a reply is only in
+memory, as in the ticket form.
 
 
 

@@ -313,15 +313,12 @@ impl Files {
         self.confirms_delete &= is_free;
         let mut right = row.right();
         if self.confirms_delete {
-            let area = ui.from_right(&mut right, row.y, todos::YES_DELETE);
-            let confirmed = ui.button(todos::YES_DELETE, "", area, true, ButtonKind::Danger);
-            let area = ui.from_right(&mut right, row.y, CANCEL);
-            if ui.button(CANCEL, "", area, true, ButtonKind::Plain) {
+            let answer = todos::ask_delete(ui, row, &format!("Delete {name}?"), CANCEL);
+            if answer == Some(false) {
                 self.confirms_delete = false;
             }
-            let color = ui.theme.danger_text;
-            let width = right - row.x;
-            ui.label(&format!("Delete {name}?"), Rect { width, ..row }, color);
+            let confirmed = answer == Some(true);
+
             let change = Command::File(FileChange::Delete { file: id });
             if confirmed && message.execute(place, change).is_some() {
                 let next = files.get(index + 1).or(files[..index].last());

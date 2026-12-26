@@ -543,6 +543,110 @@ fn each_state_survives_a_restart() {
 }
 
 #[test]
+fn a_deleted_mail_leaves_its_ticket_a_way_on() {
+    let mut world = World::new();
+    let floor = world.open();
+    let ada = floor.hire("Ada", Harness::Claude, None);
+    let hold = Hold::new(&world);
+    for title in ["Asked", "Answered", "Declined", "Done"] {
+        create(&floor, title);
+    }
+    fs::write(world.project().join("shot.png"), "image").unwrap();
+    let ask = |subject: &str, ticket: u32| json!({"subject": subject, "body": "Tell me.", "ticket_id": ticket, "needs_answer": true});
+    let tools = world.mcp(Harness::Claude);
+    wait_row(&floor, ada, "#1: Asked");
+    let mut first = ask("Which?", 1);
+    first["paths"] = json!(["shot.png"]);
+    tools.ok("mail_send", first);
+    tools.ok("mail_send", ask("How many?", 1));
+    hold.only("ticket #2");
+    wait_row(&floor, ada, "#2: Answered");
+    tools.ok("mail_send", ask("When?", 2));
+    hold.only("ticket #3");
+    wait_row(&floor, ada, "#3: Declined");
+    tools.ok("ticket_decline", json!({"id": 3, "reason": "No."}));
+    hold.only("ticket #4");
+    wait_row(&floor, ada, "#4: Done");
+    tools.ok("todo_create", json!({"title": "Work", "status": "blocked"}));
+    tools.ok("ticket_plan", json!({"id": 4, "todo_ids": [1]}));
+    set_todo(&floor, 1, TodoStatus::Completed);
+    let report = json!({"subject": "Done", "body": "It works.", "ticket_id": 4});
+    tools.ok("mail_send", report);
+    tools.ok(
+        "mail_send",
+        json!({"subject": "News", "body": "Remove it?", "needs_answer": true}),
+    );
+    // The lead still works on ticket #4, so these answers wait.
+    reply(&floor, 3, answer("The lost answer")).unwrap();
+    reply(&floor, 6, answer("The lost news")).unwrap();
+
+    let delete = |id: u32| Command::Mail(MailChange::Delete { mail: mail_id(id) });
+    let reason = |id: u32| {
+        let ticket = ticket(&floor, number(id));
+        ticket.reason
+    };
+    floor.run(delete(1));
+    let state = |id| (status(&floor, id), ticket_mail(&floor, id));
+    assert_eq!(state(1), (TicketStatus::NeedsYou, Some(2)));
+    assert_eq!(reason(1).as_deref(), Some("How many?"));
+    // Its file goes only after some time.
+    let printer = floor.view().printer.clone();
+    let file = printer.newest()[0];
+    assert!(!file.is_used() && file.file.expires_at().is_some());
+    assert_eq!(floor.copies().len(), 1);
+    for id in [2, 3, 4, 5, 6] {
+        floor.run(delete(id));
+    }
+    let expected = [
+        (TicketStatus::NeedsYou, None),
+        (TicketStatus::Planning, None),
+        (TicketStatus::Declined, None),
+        (TicketStatus::Done, None),
+    ];
+    assert_eq!([1, 2, 3, 4].map(state), expected);
+    assert_eq!(reason(1).as_deref(), Some("How many?"));
+    assert_eq!(reason(3).as_deref(), Some("No."));
+    assert!(floor.view().mails.mails.is_empty());
+    let gone = "Mail not found in this project.";
+    assert_eq!(tools.error("mail_get", json!({"id": 5})), gone);
+    let again = json!({"id": 5, "body": "Hello"});
+    assert_eq!(tools.error("mail_reply", again), gone);
+    assert_eq!(floor.error(delete(5)), gone);
+    assert_eq!(reply(&floor, 5, answer("Hello")).unwrap_err(), gone);
+    let new = tools.ok("mail_send", json!({"subject": "New", "body": "x"}));
+    assert_eq!(new["id"], 7, "a number is never used again");
+    floor.run(delete(7));
+
+    drop((hold, floor));
+    let hold_file = world.path("fake/hold");
+    fs::write(&hold_file, "").unwrap();
+    world.shutdown();
+    fs::write(&hold_file, "ticket #2").unwrap();
+    world.start();
+    let floor = world.open();
+    assert!(floor.view().mails.mails.is_empty());
+    assert_eq!(floor.copies().len(), 1);
+    let state = |id| (status(&floor, id), ticket_mail(&floor, id));
+    assert_eq!([1, 2, 3, 4].map(state), expected);
+    // The answered ticket goes back to the lead, without the answer.
+    until("the lead has ticket #2 again", || {
+        let rows = rows(&floor, ada);
+        (rows.iter().filter(|row| *row == "#2: Answered").count() == 2).then_some(())
+    });
+    let texts = inputs(&world, Harness::Claude);
+    assert!(!texts.iter().any(|text| text.contains("The lost")));
+    fs::remove_file(&hold_file).unwrap();
+    wait_status(&floor, number(2), TicketStatus::NeedsYou);
+    floor.run(Command::Ticket(TicketChange::Retry { ticket: number(1) }));
+    until("the lead has ticket #1 again", || {
+        let rows = rows(&floor, ada);
+        (rows.iter().filter(|row| *row == "#1: Asked").count() == 2).then_some(())
+    });
+    std::thread::sleep(QUIET);
+    assert!(mail_rows(&floor, ada).is_empty(), "no answer and no report");
+}
+
+#[test]
 fn a_floor_from_before_the_mails_has_no_reports_for_old_work() {
     let mut world = World::new();
     let floor = world.open();

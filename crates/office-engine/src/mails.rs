@@ -199,7 +199,17 @@ impl State {
         match change {
             MailChange::Read { mail } => mails.read(mail)?,
             MailChange::Archive { mail, archived } => mails.archive(mail, archived)?,
+            MailChange::Delete { mail } => {
+                mails.delete(mail)?;
+                let next = |ticket| {
+                    let next = mails.question(ticket)?;
+                    Some((next.id, next.subject.clone()))
+                };
+                Arc::make_mut(&mut self.tickets).forget_mail(mail, next, time::now());
+                self.settle_files();
+            }
         }
+
         self.touch();
         Ok(())
     }

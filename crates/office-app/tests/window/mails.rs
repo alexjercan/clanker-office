@@ -24,6 +24,8 @@ const BOX: ((usize, usize), (usize, usize)) = ((224, 395), (70, 75));
 /// The second row of the list of tickets.
 const SECOND_TICKET: (u32, u32) = (250, 100);
 const REPLY_FIELD: (u32, u32) = (650, 200);
+/// At the right of "Delete...".
+const ARCHIVE: (u32, u32) = (572, 421);
 
 fn mails(world: &World) -> MailList {
     let data = fs::read(world.state(&world.project()).join(MAIL_FILE));
@@ -143,6 +145,22 @@ fn a_question_by_mail_does_not_stop_the_lead() {
     until("the flag is down", || {
         (screen.area(BOX.0, BOX.1) == empty).then_some(())
     });
+
+    // Without the report, the ticket shows its to-dos.
+    open(&screen);
+    screen.click(LEFT_BUTTON);
+    sleep(MOMENT);
+    screen.save("mail-delete");
+    screen.click(RIGHT_BUTTON);
+    until("the report is deleted", || {
+        let mails = mails(&world);
+        let is_left = |id| mails.get(MailId::new(id).unwrap()).is_some();
+        (is_left(1) && !is_left(2)).then_some(())
+    });
+    close(&screen);
+    tickets::open(&screen);
+    changes(&screen, PANE, || screen.click(SECOND_TICKET));
+    screen.save("mail-ticket-deleted");
     end(&world, &mut app);
 }
 
@@ -183,7 +201,7 @@ fn a_refusal_comes_by_mail() {
     assert_eq!(mail.last().body, "I want red.");
     wait_mail(&world, 1, "the lead gets the answer", |mail| !mail.waits());
     sleep(MOMENT);
-    screen.click(LEFT_BUTTON);
+    screen.click(ARCHIVE);
     wait_mail(&world, 1, "the mail is archived", |mail| mail.archived);
     sleep(MOMENT);
     screen.save("mail-archived");

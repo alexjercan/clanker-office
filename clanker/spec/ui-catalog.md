@@ -1514,12 +1514,16 @@ Empty list: "No mail." If all are hidden: "All mail is archived."
 
 ### 13.3 Chain
 
-The right side has the title, the messages and the buttons Archive or Unarchive, and
-Reply (primary). A click on the number in the title opens the ticket.
+The right side has the title, the messages and the buttons "Delete..." (danger), Archive or
+Unarchive, and Reply (primary). A click on the number in the title opens the ticket.
 
 The latest message is at the top. A message has the face, the name, "to <name>", the time
 ("Today, 11:52"), the text as a document, and its files. The user has a box with "You". A
 click on a file opens the Printer at that file. All messages scroll together.
+
+"Delete..." has the question "Delete this mail?" in the row of the buttons, with Keep and
+"Yes, delete". Escape is Keep, and another selection also closes the question. The next mail
+of the list is then selected. While a reply is open, there is no "Delete...".
 
 ### 13.4 Reply
 

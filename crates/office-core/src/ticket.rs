@@ -364,7 +364,9 @@ pub enum TicketState {
     New,
     Planning {
         handler: AgentId,
-        /// The user answered in this mail, and the handler did not get the ticket again yet.
+        /// The user answered in this mail, and the handler did not get the ticket again yet. The user can delete
+        /// the mail, but the ticket still goes back.
+
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reply: Option<MailId>,
     },
@@ -400,6 +402,14 @@ impl TicketState {
             Self::Planned { .. } => (TicketStatus::Planned, None),
             Self::Declined { reason, .. } => (TicketStatus::Declined, Some(reason)),
             Self::NeedsYou { reason, .. } => (TicketStatus::NeedsYou, Some(reason)),
+        }
+    }
+
+    /// The mail with the question or the reason.
+    const fn mail(&self) -> Option<MailId> {
+        match self {
+            Self::Declined { mail, .. } | Self::NeedsYou { mail, .. } => *mail,
+            Self::New | Self::Planning { .. } | Self::Planned { .. } => None,
         }
     }
 }
@@ -694,16 +704,8 @@ impl TicketList {
                     return Err(attachment(&format!("the printer has no file #{id}")));
                 }
             }
-            let mail = match ticket.state {
-                TicketState::Planning { reply, .. } => reply.map(|mail| ("reply", mail)),
-                TicketState::Declined { mail, .. } | TicketState::NeedsYou { mail, .. } => {
-                    mail.map(|mail| ("mail", mail))
-                }
-                TicketState::New | TicketState::Planned { .. } => None,
-            };
-            if let Some((field, mail)) = mail.filter(|(_, mail)| !is_mail(*mail)) {
-                let field = format!("state.{field}");
-                return Err(error(&field, &format!("there is no mail #{mail}")));
+            if let Some(mail) = ticket.state.mail().filter(|mail| !is_mail(*mail)) {
+                return Err(error("state.mail", &format!("there is no mail #{mail}")));
             }
             if let Some(page) = ticket.source.page()
                 && !nonces.insert(&page.nonce)
@@ -757,6 +759,11 @@ impl TicketList {
 
     pub fn uses(&self, file: FileId) -> bool {
         self.files().any(|(_, used)| used == file)
+    }
+
+    /// The mails with an open question or with the reason of a refusal.
+    pub fn mails(&self) -> impl Iterator<Item = MailId> {
+        self.iter().filter_map(|ticket| ticket.state.mail())
     }
 
     /// Change the file of each attachment. Without a file, the attachment goes away.
@@ -1021,6 +1028,37 @@ impl TicketList {
             self.set(index, state, now);
         }
         Ok(())
+    }
+
+    /// The user deleted a mail. A ticket with its question has the `next` open question, with its subject, or only
+    /// the reason. Then the user can try it again.
+    pub fn forget_mail(
+        &mut self,
+        mail: MailId,
+        next: impl Fn(TicketId) -> Option<(MailId, String)>,
+        now: i64,
+    ) {
+        for index in 0..self.tickets.len() {
+            let ticket = &self.tickets[index];
+            if ticket.state.mail() != Some(mail) {
+                continue;
+            }
+            let next = next(ticket.id);
+            let mut state = ticket.state.clone();
+            match (&mut state, next) {
+                (TicketState::NeedsYou { mail, reason, .. }, Some((id, subject))) => {
+                    *mail = Some(id);
+                    *reason = subject;
+                    self.set(index, state, now);
+                }
+                (TicketState::NeedsYou { mail, .. } | TicketState::Declined { mail, .. }, _) => {
+                    *mail = None;
+                    // The status and the reason stay, so the history has nothing new.
+                    Arc::make_mut(&mut self.tickets[index]).state = state;
+                }
+                _ => {}
+            }
+        }
     }
 
     /// The handler left. Another agent answers for a ticket that has a result.
@@ -1623,6 +1661,46 @@ pub(crate) mod tests {
         assert!(list.reset_planning(12));
         assert_eq!(status(&list), TicketStatus::New);
         assert_eq!((lines, list.get(id(1)).unwrap().history.len()), (5, 6));
+    }
+
+    #[test]
+    fn a_deleted_mail_leaves_no_ticket_without_a_way_on() {
+        let todos = TodoTree::default();
+        let mut list = list();
+        list.give(id(1), ADA, 6).unwrap();
+        list.ask(id(1), ADA, mail(1), "Which?", 7).unwrap();
+        list.forget_mail(mail(9), |_| panic!("another mail"), 8);
+        assert_eq!(list.mails().collect::<Vec<_>>(), [mail(1)]);
+        // The next open question.
+        let next = |ticket| (ticket == id(1)).then(|| (mail(2), "How many?".to_owned()));
+        list.forget_mail(mail(1), next, 8);
+        assert_eq!(list.mails().collect::<Vec<_>>(), [mail(2)]);
+        let needs_you = (TicketStatus::NeedsYou, Some("How many?"));
+        assert_eq!(list.get(id(1)).unwrap().status(&todos), needs_you);
+        assert_eq!(list.retry(id(1), &todos, 9), Err(TicketError::NotRetryable));
+        // Then only the reason.
+        let lines = list.get(id(1)).unwrap().history.len();
+        list.forget_mail(mail(2), |_| None, 9);
+        let ticket = list.get(id(1)).unwrap();
+        assert_eq!(ticket.status(&todos), needs_you);
+        assert_eq!((ticket.history.len(), list.mails().count()), (lines, 0));
+        assert!(!list.needs_log(&todos));
+        list.retry(id(1), &todos, 10).unwrap();
+
+        list.give(id(1), ADA, 11).unwrap();
+        list.decline(id(1), ADA, "No".into(), Some(mail(3)), 12)
+            .unwrap();
+        list.forget_mail(mail(3), next, 13);
+        let declined = (TicketStatus::Declined, Some("No"));
+        assert_eq!(list.get(id(1)).unwrap().status(&todos), declined);
+        assert_eq!(list.mails().count(), 0);
+
+        // The answer of a deleted mail still brings the ticket back, also after a restart.
+        list.ask(id(1), ADA, mail(4), "Which?", 14).unwrap();
+        list.answer(id(1), mail(4), None, 15).unwrap();
+        list.forget_mail(mail(4), |_| None, 16);
+        let loaded = TicketList::parse(&list.to_json(), |_| true, |_| false).unwrap();
+        assert_eq!(loaded.answered_for(|_| true).unwrap().id, id(1));
     }
 
     #[test]

@@ -100,14 +100,15 @@ impl Saver {
             self.old_copies
                 .extend(gone.map(|file| (file.id, file.copy_name())));
         }
-        if snapshot.mails != self.disk.mails {
-            let data = snapshot.mails.to_json();
-            if let Err(error) = self.folder.replace(MAIL_FILE, &data) {
-                result.floor = Some(error.to_string());
-                return result;
-            }
-            self.disk.mails = Arc::clone(&snapshot.mails);
+        // A mail that a ticket on the disk still names goes away after the tickets.
+        let needed = self.disk.tickets.mails();
+        let first = snapshot.mails.with_old(&self.disk.mails, needed);
+        let first = first.map_or_else(|| Arc::clone(&snapshot.mails), Arc::new);
+        if let Err(error) = self.save_mails(&first) {
+            result.floor = Some(error);
+            return result;
         }
+
         if snapshot.tickets != self.disk.tickets {
             let data = snapshot.tickets.to_json();
             if let Err(error) = self.folder.replace(TICKETS_FILE, &data) {
@@ -115,6 +116,10 @@ impl Saver {
                 return result;
             }
             self.disk.tickets = Arc::clone(&snapshot.tickets);
+        }
+        if let Err(error) = self.save_mails(&snapshot.mails) {
+            result.floor = Some(error);
+            return result;
         }
 
         let mut errors = Vec::new();
@@ -170,5 +175,112 @@ impl Saver {
         });
         result.others = errors;
         result
+    }
+
+    fn save_mails(&mut self, mails: &Arc<MailList>) -> Result<(), String> {
+        if *mails != self.disk.mails {
+            let saved = self.folder.replace(MAIL_FILE, &mails.to_json());
+            saved.map_err(|error| error.to_string())?;
+            self.disk.mails = Arc::clone(mails);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use office_core::floor::FloorFile;
+    use office_core::ids::TicketId;
+    use office_core::mail::{MailAuthor, MailForm};
+    use office_core::ticket::{TicketForm, TicketSource, TicketState};
+    use office_core::todo::TodoTree;
+
+    use super::*;
+
+    /// A stop between two files must not look like damage.
+    #[test]
+    fn a_ticket_on_the_disk_always_has_its_mail() {
+        let ada = AgentId::FIRST;
+        let mut mails = MailList::default();
+        let author = MailAuthor::Agent {
+            id: ada,
+            name: "Ada".into(),
+        };
+        let form = MailForm {
+            body: "CSV?".into(),
+            needs_answer: true,
+            ..MailForm::default()
+        };
+        let mail = mails
+            .send("Which?".into(), None, form, vec![], author, 1)
+            .unwrap();
+        let ticket = TicketId::FIRST;
+        let form = TicketForm {
+            title: "Export".into(),
+            ..TicketForm::default()
+        };
+        let mut tickets = TicketList::default();
+        tickets
+            .create(ticket, form, vec![], TicketSource::User, 1)
+            .unwrap();
+        tickets.give(ticket, ada, 1).unwrap();
+        tickets.ask(ticket, ada, mail, "Which?", 1).unwrap();
+
+        let root = tempfile::tempdir().unwrap();
+        let folder = |name: &str| StateFolder::create(root.path().join(name)).unwrap();
+        let disk = OnDisk {
+            floor: Vec::new(),
+            files: Arc::default(),
+            mails: Arc::default(),
+            tickets: Arc::default(),
+            texts: BTreeMap::new(),
+        };
+        let mut saver = Saver::new(
+            folder("floor"),
+            folder("transcripts"),
+            folder("copies"),
+            disk,
+        );
+        let snapshot = |mails: &MailList, tickets: &TicketList| Snapshot {
+            change: 1,
+            floor: FloorFile::default(),
+            todos: Arc::new(TodoTree::default()),
+            files: Arc::default(),
+            mails: Arc::new(mails.clone()),
+            tickets: Arc::new(tickets.clone()),
+            leaving: Vec::new(),
+            transcripts: Vec::new(),
+            texts: BTreeMap::new(),
+            old_files: Vec::new(),
+            old_transcripts: Vec::new(),
+        };
+        assert_eq!(saver.save(snapshot(&mails, &tickets)).floor, None);
+        let disk = StateFolder::create(root.path().join("floor")).unwrap();
+        let read_mails = || {
+            let data = disk.read(MAIL_FILE).unwrap().unwrap();
+            MailList::parse(&data, |_| true).unwrap()
+        };
+        assert_eq!(read_mails(), mails);
+
+        // The user deletes the mail, but the tickets cannot be written.
+        let old = mails.clone();
+        mails.delete(mail).unwrap();
+        tickets.forget_mail(mail, |_| None, 2);
+        let file = disk.file(TICKETS_FILE);
+        let good = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("block")).unwrap();
+        assert!(saver.save(snapshot(&mails, &tickets)).floor.is_some());
+        assert_eq!(read_mails(), old, "the old ticket still has its mail");
+        std::fs::remove_dir_all(&file).unwrap();
+        std::fs::write(&file, good).unwrap();
+
+        assert_eq!(saver.save(snapshot(&mails, &tickets)).floor, None);
+        let left = read_mails();
+        assert!(left.is_empty());
+        let data = disk.read(TICKETS_FILE).unwrap().unwrap();
+        let tickets = TicketList::parse(&data, |_| true, |mail| left.get(mail).is_some());
+        let state = &tickets.unwrap().get(ticket).unwrap().state.clone();
+        assert!(matches!(state, TicketState::NeedsYou { mail: None, .. }));
     }
 }

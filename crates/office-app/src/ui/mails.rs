@@ -16,7 +16,7 @@ use super::computer::Place;
 use super::controls::{ButtonKind, ListState};
 use super::markdown;
 use super::prop::{Frame, Go, Message};
-use super::todos::take_row;
+use super::todos::{self, take_row};
 use super::{GAP, Ui, columns};
 
 const LIST_PERCENT: f32 = 47.0;
@@ -37,6 +37,7 @@ const ALL_HIDDEN: &str = "All mail is archived.";
 const ROW: &str = "Mail";
 /// The number in the title.
 const TICKET: &str = "Ticket";
+const DELETE_QUESTION: &str = "Delete this mail?";
 const NOT_SENT: &str = "The message is not sent, because the office stopped the work.";
 const STILL_SENDING: &str = "Wait until the message is sent.";
 
@@ -55,6 +56,8 @@ pub struct Mails {
     drafts: BTreeMap<MailId, Draft>,
     list: ListState,
     shows_archived: bool,
+    /// The question about the selected mail is open.
+    confirms_delete: bool,
     chain: Chain,
 }
 
@@ -72,11 +75,16 @@ pub fn mark_read(place: &Place, view: &MailView, message: &mut Message) {
 impl Mails {
     /// The window opens. It shows the open draft, or the newest mail.
     pub fn open(&mut self) {
-        self.selected = self.selected.filter(|mail| self.drafts.contains_key(mail));
+        self.select(self.selected.filter(|mail| self.drafts.contains_key(mail)));
     }
 
     pub fn show(&mut self, mail: MailId) {
-        self.selected = Some(mail);
+        self.select(Some(mail));
+    }
+
+    fn select(&mut self, mail: Option<MailId>) {
+        self.selected = mail;
+        self.confirms_delete = false;
     }
 
     /// Show a mail with the editor for a reply.
@@ -87,14 +95,20 @@ impl Mails {
     }
 
     fn draft(&mut self, place: &Place, mail: MailId) -> &mut Draft {
+        self.confirms_delete = false;
+
         self.drafts.entry(mail).or_insert_with(|| Draft {
             composer: Composer::reply(&place.view.path),
             sending: None,
         })
     }
 
-    /// Escape closes a list first. Returns false if there is none.
+    /// Escape answers an open question or closes a list first. Returns false if there is none.
     pub fn keep(&mut self) -> bool {
+        if std::mem::take(&mut self.confirms_delete) {
+            return true;
+        }
+
         let draft = self.selected.and_then(|mail| self.drafts.get_mut(&mail));
         draft.is_some_and(|draft| draft.composer.escape())
     }
@@ -181,11 +195,12 @@ impl Mails {
     }
 
     fn find_mail(&mut self, mails: &MailsView) {
-        self.selected = self.selected.filter(|mail| mails.get(*mail).is_some());
-        if self.selected.is_none() {
+        // A mail that went away takes its reply with it.
+        self.drafts.retain(|mail, _| mails.get(*mail).is_some());
+        if self.selected.is_none_or(|mail| mails.get(mail).is_none()) {
             let mut newest = mails.mails.iter();
             let newest = newest.find(|view| self.is_listed(view));
-            self.selected = newest.map(|view| view.mail.id);
+            self.select(newest.map(|view| view.mail.id));
         }
     }
 
@@ -233,7 +248,7 @@ impl Mails {
             }
         }
         if let Some(next) = next.filter(|_| next != selected) {
-            self.selected = Some(shown[next].mail.id);
+            self.select(Some(shown[next].mail.id));
             message.clear();
         }
     }
@@ -326,11 +341,32 @@ impl Mails {
         message: &mut Message,
     ) {
         let mail = &view.mail;
+        if self.confirms_delete {
+            let answer = todos::ask_delete(ui, row, DELETE_QUESTION, todos::KEEP);
+            if answer == Some(false) {
+                self.confirms_delete = false;
+            }
+            let next = self.neighbor(&place.view.mails, mail.id);
+            let change = Command::Mail(MailChange::Delete { mail: mail.id });
+            if answer == Some(true) && message.execute(place, change).is_some() {
+                self.select(next);
+            }
+            return;
+        }
+        let delete = Rect {
+            width: ui.button_width(todos::DELETE) as f32,
+            ..row
+        };
+        if ui.button(todos::DELETE, "", delete, true, ButtonKind::Danger) {
+            self.confirms_delete = true;
+        }
         let label = if mail.archived { UNARCHIVE } else { ARCHIVE };
         let archive = Rect {
+            x: delete.right() + GAP as f32,
             width: ui.button_width(label) as f32,
             ..row
         };
+
         if ui.button(label, "", archive, true, ButtonKind::Plain) {
             let archived = !mail.archived;
             let next = self.neighbor(&place.view.mails, mail.id);
@@ -340,7 +376,7 @@ impl Mails {
             };
             let done = message.execute(place, Command::Mail(change)).is_some();
             if done && archived && !self.shows_archived {
-                self.selected = next;
+                self.select(next);
             }
         }
         let reply = ui.from_right(&mut row.right(), row.y, REPLY);

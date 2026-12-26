@@ -649,10 +649,18 @@ impl FakeFloor {
             Command::Prompt { agent, text } => self.prompt(agent, &text)?,
             Command::Mail(change) => {
                 let mut result = Ok(());
-                self.change_office(|_, mails| {
+                let time = lock(&self.state).ticket_time.unwrap_or(NOON);
+                self.change_office(|tickets, mails| {
                     result = match change {
                         MailChange::Read { mail } => mails.read(mail),
                         MailChange::Archive { mail, archived } => mails.archive(mail, archived),
+                        MailChange::Delete { mail } => mails.delete(mail).map(|_| {
+                            let next = |ticket| {
+                                let next = mails.question(ticket)?;
+                                Some((next.id, next.subject.clone()))
+                            };
+                            tickets.forget_mail(mail, next, time);
+                        }),
                     };
                 });
                 result.map_err(|error| error.to_string())?;
