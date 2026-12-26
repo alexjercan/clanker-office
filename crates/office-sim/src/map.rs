@@ -334,7 +334,7 @@ impl RoomMap {
                 Inspector::Printer => map.printer = machine.spots.clone(),
                 Inspector::ServerRack => map.server_rack = machine.spots.clone(),
                 Inspector::CoffeeTable => map.coffee = machine.spots.clone(),
-                Inspector::Generic => map.add_machine(machine),
+                Inspector::Tickets | Inspector::Generic => map.add_machine(machine),
             }
         }
         map.props.sort_by_key(|prop| prop.sprite.bottom());
@@ -371,6 +371,12 @@ impl RoomMap {
     pub fn bay_of(&self, machine: &MachineId) -> Option<Bay> {
         let found = self.bays.iter().find(|(id, _, _)| id == machine);
         found.map(|(_, bay, _)| *bay)
+    }
+
+    /// The bay of the ticket machine, if the floor has it.
+    pub fn ticket_bay(&self) -> Option<Bay> {
+        let mut bays = self.bays.iter().map(|(_, bay, _)| *bay);
+        bays.find(|bay| *bay == Bay::TICKETS)
     }
 
     /// An empty bay has no spots.

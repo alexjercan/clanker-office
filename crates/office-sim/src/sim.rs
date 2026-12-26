@@ -19,6 +19,8 @@ const DESK_IDLE_SECONDS: f32 = 60.0;
 /// Type at least this long, so that work which ended during the walk is visible.
 const TYPE_SECONDS: f32 = 2.5;
 const ERRAND_SECONDS: f32 = 2.5;
+/// The time to read a ticket at its machine.
+const READ_SECONDS: f32 = 3.0;
 /// An errand ends after this time if its zone stays full or the other agent keeps walking.
 const ERRAND_TIMEOUT: f32 = 30.0;
 /// An agent that waits for a job looks at the server rack again and again. Each desk has its own
@@ -114,6 +116,8 @@ pub struct Errand {
     pub left: f32,
     /// Seconds since this errand became the current one.
     pub age: f32,
+    /// What the worker says when it arrives.
+    pub text: Option<String>,
 }
 
 impl Errand {
@@ -125,6 +129,7 @@ impl Errand {
             spot: None,
             left,
             age: 0.0,
+            text: None,
         }
     }
 }
@@ -401,6 +406,15 @@ impl Worker {
         let mut errand = Errand::new(place, Visit::Tool, ERRAND_SECONDS);
         errand.target = target;
         self.errands.push(errand);
+    }
+
+    /// Go to a machine and tell what it reads there.
+    fn read(&mut self, bay: Bay, text: String) {
+        self.visit(Place::Machine(bay), None);
+        if let Some(errand) = self.errands.last_mut() {
+            errand.left = READ_SECONDS;
+            errand.text = Some(text);
+        }
     }
 }
 
@@ -767,6 +781,7 @@ impl Sim {
         };
         let bay = match &event.activity {
             Activity::Machine { machine, .. } => self.bay(machine),
+            Activity::ReadTicket { .. } => self.map.ticket_bay(),
             _ => None,
         };
         let Some(worker) = self.worker_mut(event.agent) else {
@@ -798,6 +813,11 @@ impl Sim {
             Activity::Machine { .. } => {
                 if let Some(bay) = bay {
                     worker.visit(Place::Machine(bay), None);
+                }
+            }
+            Activity::ReadTicket { ticket } => {
+                if let Some(bay) = bay {
+                    worker.read(bay, format!("Reading ticket #{ticket}"));
                 }
             }
             Activity::WorkTool { .. } => worker.desk_left = DESK_IDLE_SECONDS,
@@ -878,6 +898,13 @@ impl Sim {
         let (busy, waiting) = (worker.busy(), worker.info.waiting);
         match worker.errands.first_mut() {
             Some(errand) if errand.place == worker.place => {
+                if let Some(text) = errand.text.take() {
+                    worker.toast = Toast {
+                        text,
+                        left: errand.left,
+                        held: false,
+                    };
+                }
                 if !(errand.visit == Visit::Meeting && busy) {
                     errand.left -= seconds;
                 }

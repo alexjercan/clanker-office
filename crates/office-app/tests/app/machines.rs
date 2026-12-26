@@ -9,7 +9,6 @@ use office_core::machine::{
     Bay, MachineApproval, MachineCall, MachineStatus, MachineTool, MachineView, MachinesView,
     SecretVariable, Skin, Sprite,
 };
-use office_machines::{OfficeMachine, builtin};
 use office_sim::map::PropKind;
 
 use crate::common::{FakeFloor, agent_id, machine};
@@ -174,24 +173,6 @@ fn the_user_tests_and_restarts_a_machine() {
     assert!(desktop.control("Run test", "").is_none());
     desktop.press("Start again", "");
     assert_eq!(changes(&floor), [MachineChange::Refresh]);
-}
-
-#[test]
-fn the_tickets_have_no_program_to_start_or_test() {
-    let machines = office_machines::builtin::machines();
-    let mut views = machines.iter().map(OfficeMachine::view);
-    let tickets = views.find(|view| view.id.as_str() == builtin::id::TICKETS);
-    let floor = alpha();
-    let mut desktop = open(&floor, tickets.unwrap());
-    desktop.sees(&["Tickets: Ready", "No calls yet."]);
-    assert!(desktop.control("Refresh", "").is_none());
-    assert!(desktop.control("Revoke approval", "").is_none());
-    desktop.press("Tab", "Tools");
-    let tools = ["ticket_list", "ticket_get", "ticket_plan", "ticket_decline"];
-    assert_eq!(desktop.items("Tool"), tools);
-    assert!(desktop.control("Run test", "").is_none());
-    desktop.press("Tab", "Secrets");
-    desktop.sees(&["This machine has no secret variables."]);
 }
 
 #[test]

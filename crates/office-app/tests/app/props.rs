@@ -461,7 +461,7 @@ impl Files {
 
 impl Desktop {
     /// Another thread reads the file.
-    fn until(&mut self, label: &str, check: impl Fn(&Self) -> bool) {
+    pub fn until(&mut self, label: &str, check: impl Fn(&Self) -> bool) {
         for _ in 0..1000 {
             self.wait(0.1);
             if check(self) {
@@ -472,7 +472,7 @@ impl Desktop {
         panic!("{label}:\n{}", self.text());
     }
 
-    fn settle(&mut self) {
+    pub fn settle(&mut self) {
         self.until("the file is there", |desktop| !desktop.app.is_loading());
     }
 

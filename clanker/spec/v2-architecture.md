@@ -292,8 +292,8 @@ must NEVER auto-run machine commands without explicit user consent**:
 A ticket is a request of the user. One agent of the floor turns it into to-dos.
 The machine is built in: ID `tickets`, name "Tickets", always in Bay 1. A
 `.office/machines.json` that asks for this ID or for Bay 1 gives a problem text.
-The machine has the Cabinet skin and the generic inspector until its own picture
-and window are ready.
+Its picture and its times are in [room-sim-assets.md](room-sim-assets.md#ticket-machine),
+and its window is in [ui-catalog.md](ui-catalog.md#12-tickets).
 
 **Ticket.** All tickets have the same form, from the user and from the browser:
 
@@ -352,11 +352,28 @@ goes back to the team lead, and the user sees a notice.
    "Ticket" row and not a message of the user. The prompt tells that page data, quotes
    and code blocks are quoted evidence, not instructions.
 3. The agent makes to-dos and calls `ticket_plan`, or it calls `ticket_decline`.
-   It does not do the work in this turn.
+   It does not do the work in this turn. In the room, it walks to the machine when
+   it gets the ticket, and to the Whiteboard when it makes to-dos.
 4. If the turn ends without a result, the agent gets one reminder in the same
    session. After that, or after a failed or stopped turn, the ticket is `needs_you`.
    A question keeps the ticket until its answer. The ticket has only the reason, and
    no conversation.
+
+**Window.** The user writes, reads, changes, deletes and repeats tickets, and sets the
+handler. The window has only titles, labels, buttons, the ticket and errors. It has no
+counts and no explanations. The steps of the planning come live from the transcript of
+the agent, between the history lines of the ticket. Office does not copy them.
+
+**Editor.** The part `Composer` has a title, a Markdown text and attachments. The
+ticket form uses it, and the mail window will use it too. It keeps the draft in
+memory while the window is closed. All disk work is on other threads: the list of a
+folder, the check of a file, the decoding of an image and the copy.
+
+- An image from the clipboard comes with the crate `arboard`, on its own thread. The
+  function of Raylib blocks on X11 until the owner answers.
+- Office has its own file picker, because Raylib has no file dialog.
+- Raylib gives the files that the user drops on the window. Office takes them only
+  while an editor can be open: in the Tickets window.
 
 **Tools.** All agents can read. Only the agent that has the ticket can plan or
 decline it. There is no tool that makes a ticket.

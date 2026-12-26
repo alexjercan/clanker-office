@@ -978,6 +978,8 @@ pub struct TicketsView {
     pub handler: TicketHandler,
     /// The agent that gets the next ticket now. `None`: the tickets wait.
     pub handler_agent: Option<AgentId>,
+    /// The agent that gets them if the user does not select another one.
+    pub team_lead: Option<AgentId>,
 }
 
 impl TicketsView {
@@ -986,6 +988,7 @@ impl TicketsView {
         todos: &TodoTree,
         folder: &Path,
         handler_agent: Option<AgentId>,
+        team_lead: Option<AgentId>,
     ) -> Self {
         let view = |ticket: &Arc<Ticket>| {
             let (status, reason) = ticket.status(todos);
@@ -1000,6 +1003,7 @@ impl TicketsView {
             tickets: list.iter().map(view).collect(),
             handler: list.handler,
             handler_agent,
+            team_lead,
         }
     }
 

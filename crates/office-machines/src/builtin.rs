@@ -8,7 +8,7 @@ use office_core::host::{FloorHost, PresentKind, TicketResult};
 use office_core::ids::{AgentId, JobId, MachineId, TicketId, TodoId};
 use office_core::job::{ARGUMENT_LIMIT, DEFAULT_TIMEOUT_SECONDS, JobView, MAX_TIMEOUT_SECONDS};
 use office_core::machine::{
-    Bay, Facing, Footprint, Inspector, MachineStatus, MachineTool, MachineView, Skin, Spot, Sprite,
+    Bay, Facing, Footprint, Inspector, MachineStatus, MachineTool, MachineView, Spot, Sprite,
 };
 use office_core::ticket::{TicketError, TicketStatus, key as ticket};
 use office_core::todo::{
@@ -311,15 +311,21 @@ pub fn machines() -> [Builtin; id::ALL.len()] {
         Builtin {
             id: builtin_id(id::TICKETS),
             name: "Tickets",
-            // The final sprite and window are not ready.
-            sprite: Sprite::Skin(Skin::Cabinet),
-            inspector: Inspector::Generic,
+            sprite: Sprite::Tickets,
+            inspector: Inspector::Tickets,
             footprint: Bay::TICKETS.footprint(),
             spots: const { &Bay::TICKETS.spots() },
             tools: tools(TICKET_TOOLS),
-            activity: |tool| Activity::Machine {
-                machine: builtin_id(id::TICKETS),
-                tool,
+            activity: |tool| {
+                if tool == TICKET_PLAN {
+                    // The plan is on the whiteboard.
+                    Activity::Todo { tool }
+                } else {
+                    Activity::Machine {
+                        machine: builtin_id(id::TICKETS),
+                        tool,
+                    }
+                }
             },
             run: run_tickets,
         },

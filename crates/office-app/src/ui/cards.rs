@@ -317,6 +317,11 @@ impl Ui {
             self.fill(Rect::at(x, y + line / 2, right - x, 1), ink.rule);
             return;
         }
+        if style.has(TextStyle::BAR) {
+            let bar = Rect::at(x, y, self.border + self.border / 2, line);
+            self.fill(bar, self.theme.border_active);
+            return;
+        }
         let theme = &self.theme;
         // The styles of the tool cards have the colors of the theme.
         let marks = [

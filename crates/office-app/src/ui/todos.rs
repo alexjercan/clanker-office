@@ -7,7 +7,8 @@ use office_core::todo::{Todo, TodoChange, TodoFields, TodoStatus, TodoTree};
 use super::canvas::{Color, Rect};
 use super::controls::{ButtonKind, FIELD_PAD, ListState};
 use super::editor::Editor;
-use super::prop::{Frame, Message, agent_name, agents_by_desk};
+use super::prop::{Frame, Go, Message, agent_name, agents_by_desk};
+use super::tickets::ticket_of;
 use super::{GAP, Ui, columns};
 use crate::input::Key;
 
@@ -22,7 +23,7 @@ const CHOICE_SPACE: f32 = 2.0;
 const NOBODY: &str = "Nobody";
 const EMPTY: &str = "The board is empty.";
 const ALL_HIDDEN: &str = "All to-dos are completed.";
-const UNSAVED: &str = "Save or discard your changes first.";
+pub const UNSAVED: &str = "Save or discard your changes first.";
 const DELETED: &str = "Someone deleted this to-do.";
 const NOT_SELECTED: &str = "Select a to-do, or add a new one.";
 const HIDE_COMPLETED: &str = "Hide completed";
@@ -32,9 +33,10 @@ const ADD: &str = "Add";
 const SAVE: &str = "Save";
 const DISCARD: &str = "Discard";
 const ADD_SUBTASK: &str = "Add subtask";
-const DELETE: &str = "Delete...";
-const YES_DELETE: &str = "Yes, delete";
-const KEEP: &str = "Keep";
+pub const DELETE: &str = "Delete...";
+pub const YES_DELETE: &str = "Yes, delete";
+pub const KEEP: &str = "Keep";
+const SHOW_TICKET: &str = "Show ticket";
 const TITLE: &str = "Title";
 const STATUS: &str = "Status";
 const ASSIGNEE: &str = "Assignee";
@@ -150,7 +152,7 @@ pub struct Board {
     hides_completed: bool,
 }
 
-const fn mark(status: TodoStatus) -> &'static str {
+pub const fn mark(status: TodoStatus) -> &'static str {
     match status {
         TodoStatus::Pending => "[ ]",
         TodoStatus::InProgress => "[~]",
@@ -160,11 +162,11 @@ const fn mark(status: TodoStatus) -> &'static str {
     }
 }
 
-const fn is_finished(status: TodoStatus) -> bool {
+pub const fn is_finished(status: TodoStatus) -> bool {
     matches!(status, TodoStatus::Completed | TodoStatus::Cancelled)
 }
 
-fn status_color(ui: &Ui, status: TodoStatus) -> Color {
+pub fn status_color(ui: &Ui, status: TodoStatus) -> Color {
     let theme = &ui.theme;
     match status {
         TodoStatus::Pending => theme.text,
@@ -183,23 +185,51 @@ fn tasks_below(tree: &TodoTree, root: &Todo) -> usize {
 }
 
 /// Take a row from the top of a space.
-fn take_row(space: &mut Rect, height: f32, gap: f32) -> Rect {
+pub fn take_row(space: &mut Rect, height: f32, gap: f32) -> Rect {
     let row = Rect { height, ..*space };
     space.y += height + gap;
     space.height -= height + gap;
     row
 }
 
-fn draw_label(ui: &mut Ui, text: &str, space: &mut Rect) {
+pub fn draw_label(ui: &mut Ui, text: &str, space: &mut Rect) {
     let row = take_row(space, ui.line as f32, 0.0);
     let color = ui.theme.muted;
     ui.label(text, row, color);
+}
+
+/// A text at the right end of a row that works like a button. Returns true for a click.
+fn draw_link(ui: &mut Ui, text: &str, row: Rect) -> bool {
+    let width = (columns(text) * ui.cell) as f32;
+    let area = Rect {
+        x: row.right() - width,
+        width,
+        ..row
+    };
+    let color = if ui.hovers(area) {
+        ui.theme.text
+    } else {
+        ui.theme.heading
+    };
+    ui.label(text, area, color);
+    ui.is_clicked(text, "", area)
 }
 
 impl Board {
     /// Answer an open question about a deletion with No. Returns false if there is none.
     pub fn keep(&mut self) -> bool {
         std::mem::take(&mut self.form.confirms_delete)
+    }
+
+    /// Show a to-do. Returns false if the form has changes that are not saved.
+    pub fn open(&mut self, todo: TodoId) -> bool {
+        let is_free = self.form.selected() == Some(todo) || !self.form.has_changes();
+        if is_free {
+            self.show(Subject::Todo(todo));
+            // A completed to-do can be hidden.
+            self.hides_completed = false;
+        }
+        is_free
     }
 
     fn show(&mut self, subject: Subject) {
@@ -213,6 +243,7 @@ impl Board {
             header,
             body,
             message,
+            go,
         } = frame;
         let tree = place.view.todos.clone();
         let gap = GAP as f32;
@@ -259,6 +290,7 @@ impl Board {
             header,
             body: list,
             message,
+            go,
         };
         self.draw_list(ui, &tree, &mut frame);
         // A click in the list can change the to-dos.
@@ -418,7 +450,18 @@ impl Board {
             height: area.height - button - gap,
             ..area
         };
+        let row = Rect {
+            height: ui.line as f32,
+            ..space
+        };
         draw_label(ui, &label, &mut space);
+        if let Some(todo) = todo
+            && let Some(ticket) = ticket_of(&place.view.tickets, tree, todo)
+            && draw_link(ui, SHOW_TICKET, row)
+        {
+            // The form keeps its changes.
+            *frame.go = Some(Go::Ticket(ticket));
+        }
         let row = take_row(&mut space, field, gap);
         // Before the field takes the input, so that no typed character is lost. The click that opened the
         // form can still be in this frame, and it removes the focus.

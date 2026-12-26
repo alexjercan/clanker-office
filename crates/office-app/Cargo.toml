@@ -16,6 +16,7 @@ office-harnesses.workspace = true
 office-machines.workspace = true
 office-sim.workspace = true
 office-mcp.workspace = true
+arboard.workspace = true
 image.workspace = true
 jiff.workspace = true
 pulldown-cmark.workspace = true
@@ -32,6 +33,9 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb.workspace = true
 
 [[bin]]
 name = "office"

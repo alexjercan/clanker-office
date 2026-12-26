@@ -10,6 +10,7 @@ mod machines;
 mod props;
 mod scroll;
 mod settings;
+mod tickets;
 
 use std::sync::Arc;
 

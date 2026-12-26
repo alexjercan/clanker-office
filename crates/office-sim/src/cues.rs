@@ -55,6 +55,7 @@ cues! {
     WhiteboardWrite "whiteboard_write" 150,
     PrinterPrint "printer_print" 150,
     ServerBeep "server_beep" 150,
+    TicketPrint "ticket_print" 150,
     WaterGlug "water_glug" 150,
     CoffeeGather "coffee_gather" 150,
     ClockTick "clock_tick" 150,

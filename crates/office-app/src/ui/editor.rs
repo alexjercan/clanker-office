@@ -37,6 +37,8 @@ pub struct Layout {
     /// The part of the height for the first row.
     first_height: i32,
     is_line: bool,
+    /// Parts of the text with the color of a heading.
+    pub marks: Vec<Range<usize>>,
 }
 
 impl Layout {
@@ -521,13 +523,33 @@ impl Editor {
             .min(hidden);
     }
 
+    /// The left end and the top of the first visible row of text.
+    fn origin(ui: &Ui, layout: &Layout) -> (i32, i32) {
+        let x = layout.rect.x as i32 + FIELD_PADDING;
+        let y = layout.rect.y as i32 + (layout.first_height - ui.size) / 2;
+        (x, y)
+    }
+
+    /// The row and the column of a position of the text on the screen. `None` if the row is not visible.
+    pub fn place_of(&self, ui: &Ui, layout: &Layout, text: &str, at: usize) -> Option<Rect> {
+        let after = layout.rows.partition_point(|row| row.start <= at);
+        let row = after.saturating_sub(1);
+        let visible = row.checked_sub(self.top)?;
+        if visible >= layout.visible {
+            return None;
+        }
+        let column = text[layout.rows[row].start..at].chars().count();
+        let (x, y) = Self::origin(ui, layout);
+        let (x, y) = (x + column as i32 * ui.cell, y + visible as i32 * ui.line);
+        Some(Rect::at(x, y, ui.cell, ui.line))
+    }
+
     /// Draw the text, the selection and the caret, without the box.
     pub fn draw(&self, ui: &mut Ui, layout: &Layout, text: &str, placeholder: &str, enabled: bool) {
         let rect = layout.rect;
         let colors = ui.field;
         let (cell, line) = (ui.cell, ui.line);
-        let x = rect.x as i32 + FIELD_PADDING;
-        let y = rect.y as i32 + (layout.first_height - ui.size) / 2;
+        let (x, y) = Self::origin(ui, layout);
         let padding = FIELD_PADDING as f32;
         ui.canvas.begin_clip(Rect::new(
             x as f32,
@@ -550,6 +572,7 @@ impl Editor {
             .selection
             .mix(colors.selection_strong, self.highlight);
         let color = if enabled { colors.text } else { colors.muted };
+        let mark_color = ui.theme.heading;
         let caret_row = self.row(layout);
         let blink = ui.clock.elapsed + ui.clock.phases.caret - self.blink_start;
         let blink = blink.rem_euclid(CARET_PERIOD);
@@ -566,6 +589,12 @@ impl Editor {
                     ui.fill(mark(column), selected);
                 }
                 let c = if self.is_secret { SECRET_MARK } else { c };
+                let is_marked = |mark: &Range<usize>| mark.contains(&(row.start + at));
+                let color = if layout.marks.iter().any(is_marked) {
+                    mark_color
+                } else {
+                    color
+                };
                 ui.glyph(c, left + column * cell, y, color);
                 column += 1;
             }

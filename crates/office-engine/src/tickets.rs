@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use office_core::api::TicketChange;
+use office_core::event::Activity;
 use office_core::host::TicketResult;
 use office_core::ids::{AgentId, TicketId};
 use office_core::text::first_line;
@@ -33,7 +34,7 @@ impl State {
     }
 
     /// The agent at the lowest desk that reports to the user. An agent with employees comes first.
-    fn team_lead(&self) -> Option<&Agent> {
+    pub fn team_lead(&self) -> Option<&Agent> {
         let leads = |id: AgentId| self.agents().any(|agent| agent.parent == Some(id));
         self.agents()
             .filter(|agent| agent.parent.is_none())
@@ -294,6 +295,9 @@ impl State {
         if let Err(error) = self.submit(id, prompt, Origin::Event, None) {
             self.fail_ticket(id, &text::ticket_not_sent(first_line(&error)));
             return;
+        }
+        if !reading.reminded {
+            self.emit(id, Activity::ReadTicket { ticket: ticket.id });
         }
         let title = format!("#{}: {}", ticket.id, ticket.title);
         let mut call = ToolCall::new(TICKET_RECEIVED, ToolState::Done);

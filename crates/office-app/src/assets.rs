@@ -40,6 +40,11 @@ pub enum Sheet {
     Terminal,
     Radar,
     Cabinet,
+    Tickets,
+    /// The ticket that comes out of the machine.
+    Ticket,
+    /// The tickets in the tray. The frame is their number.
+    TicketPile,
     Employee(Avatar),
 }
 
@@ -64,7 +69,7 @@ const EMPLOYEES: [&str; AVATAR_COUNT as usize] = [
 ];
 
 impl Sheet {
-    const PROPS: [Self; 28] = [
+    const PROPS: [Self; 31] = [
         Self::Room,
         Self::RugWork,
         Self::RugLounge,
@@ -93,6 +98,9 @@ impl Sheet {
         Self::Terminal,
         Self::Radar,
         Self::Cabinet,
+        Self::Tickets,
+        Self::Ticket,
+        Self::TicketPile,
     ];
 
     pub fn all() -> impl Iterator<Item = Self> {
@@ -115,7 +123,7 @@ impl Sheet {
             Self::Badges => ("badges.png", 32, 32, 13),
             Self::Box => ("box.png", 32, 32, 1),
             Self::ToolIcons => ("tool_icons.png", ICON_SIZE, ICON_SIZE, 12),
-            Self::FileIcons => ("file_icons.png", ICON_SIZE, ICON_SIZE, 10),
+            Self::FileIcons => ("file_icons.png", ICON_SIZE, ICON_SIZE, 11),
             Self::Desk => ("desk.png", 96, 64, 3),
             Self::Whiteboard => ("whiteboard.png", 128, 64, 1),
             Self::ServerRack => ("server_rack.png", 64, 64, 4),
@@ -131,6 +139,9 @@ impl Sheet {
             Self::Terminal => ("machine_terminal.png", 64, 64, 4),
             Self::Radar => ("machine_radar.png", 64, 64, 4),
             Self::Cabinet => ("machine_cabinet.png", 64, 64, 4),
+            Self::Tickets => ("tickets.png", 64, 64, 3),
+            Self::Ticket => ("ticket.png", 22, 13, 1),
+            Self::TicketPile => ("ticket_pile.png", 28, 12, 7),
             Self::Employee(avatar) => (
                 EMPLOYEES[avatar.get() as usize - 1],
                 TILE,

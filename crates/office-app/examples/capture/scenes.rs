@@ -112,6 +112,10 @@ pub enum Step {
     Hover(&'static str, &'static str),
     /// Scroll up from the newest message until a row is visible.
     Reveal(&'static str),
+    /// Drop files of the scene on the window.
+    Drop(&'static [&'static str]),
+    /// Type the folder of these files.
+    Folder,
     Type(char),
     /// Shift and Enter.
     NewLine,

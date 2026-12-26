@@ -33,6 +33,10 @@ pub enum Activity {
         machine: MachineId,
         tool: String,
     },
+    /// The agent got a ticket of the user.
+    ReadTicket {
+        ticket: TicketId,
+    },
     /// A tool of the harness starts.
     WorkTool {
         name: String,

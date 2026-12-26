@@ -77,10 +77,16 @@ impl Bay {
 
     pub const fn spots(self) -> [Spot; 2] {
         let x = BAY_COLUMNS[self.0 as usize - 1];
-        [
+        let spots = [
             Spot::new(x, BAY_ROW - 1, Facing::Down),
             Spot::new(x + 1, BAY_ROW - 1, Facing::Down),
-        ]
+        ];
+        // An employee at the left place covers the number of the ticket machine.
+        if self.0 == Self::TICKETS.0 {
+            [spots[1], spots[0]]
+        } else {
+            spots
+        }
     }
 }
 
@@ -126,6 +132,7 @@ pub enum Sprite {
     Printer,
     ServerRack,
     CoffeeTable,
+    Tickets,
     Skin(Skin),
     /// A PNG file of the project.
     Picture(PathBuf),
@@ -138,6 +145,7 @@ pub enum Inspector {
     Printer,
     ServerRack,
     CoffeeTable,
+    Tickets,
     Generic,
 }
 

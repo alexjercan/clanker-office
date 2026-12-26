@@ -12,6 +12,7 @@ use office_sim::map::{
 use office_sim::sim::{Badge, Leaver, LeaverStage, Place, Sim, Worker};
 
 use crate::assets::Sheet;
+use crate::ticket_printer::{Look, Paper};
 use crate::ui::canvas::{Color, Draw, Lamp, LightLayer, Picture, Point, Rect, Shade, WHITE, rgb};
 use crate::ui::tooltip::return_text;
 use crate::ui::{Ui, columns};
@@ -76,6 +77,17 @@ const DIGITS: [[u8; 5]; 10] = [
     [7, 5, 7, 1, 7],
 ];
 const FLOOR_LETTER: [u8; 5] = [7, 4, 6, 4, 4];
+/// The display of the ticket machine, in pixels of its sheet. Its pixels are larger.
+const COUNTER: Area = Area::new(18, 18, 14, 10);
+const COUNTER_PIXEL: i32 = 2;
+const COUNTER_DIGITS: usize = 2;
+const COUNTER_LIMIT: usize = 99;
+const COUNTER_WAITING: Color = rgb(248, 208, 88);
+const COUNTER_EMPTY: Color = rgb(124, 198, 96);
+/// The ticket in the slot, the tray and the way between them, in pixels of the sheet.
+const TICKET_SLOT: (i32, i32) = (20, 32);
+const TICKET_FALL: f32 = 12.0;
+const TICKET_TRAY: (i32, i32) = (18, 44);
 
 /// The frames of the room sheet.
 #[derive(Clone, Copy)]
@@ -84,6 +96,15 @@ enum Ground {
     FloorAlternate,
     WallTop,
     WallBottom,
+}
+
+/// The frames of the ticket machine.
+#[derive(Clone, Copy)]
+enum TicketFrame {
+    Empty,
+    Waiting,
+    /// Its lamp is on.
+    Lit,
 }
 
 /// The rows of an employee sheet. A pose with a direction has one row for each direction.
@@ -122,6 +143,8 @@ pub struct Room<'a> {
     pub view: View,
     pub floor: &'a FloorView,
     pub sim: &'a Sim,
+    /// The ticket machine.
+    pub tickets: Look,
 }
 
 fn employee(avatar: Avatar, row: i32, frame: i32) -> (Sheet, Rect) {
@@ -329,6 +352,7 @@ impl Room<'_> {
                         });
                         return;
                     }
+                    Some(Sprite::Tickets) => return self.ticket_machine(x, y),
                     Some(Sprite::Skin(skin)) => Sheet::from(*skin),
                     // The fixed machines are no bay machines, and the room can be older than the list.
                     _ => return,
@@ -366,6 +390,66 @@ impl Room<'_> {
             PropKind::Plant => (Sheet::Plant, 0),
         };
         self.sprite(sheet, frame, x, y);
+    }
+
+    fn ticket_machine(&mut self, x: i32, y: i32) {
+        let look = self.tickets;
+        let frame = match (look.is_lit, look.waiting) {
+            (true, _) => TicketFrame::Lit,
+            (false, 0) => TicketFrame::Empty,
+            (false, _) => TicketFrame::Waiting,
+        };
+        self.sprite(Sheet::Tickets, frame as i32, x, y);
+        let color = if look.waiting > 0 {
+            COUNTER_WAITING
+        } else {
+            COUNTER_EMPTY
+        };
+        let number = look.waiting.min(COUNTER_LIMIT);
+        let number = format!("{number:COUNTER_DIGITS$}");
+        for (i, digit) in (0..).zip(number.bytes()) {
+            if digit.is_ascii_digit() {
+                let left = x + COUNTER.x + i * COUNTER.width / COUNTER_DIGITS as i32;
+                let glyph = DIGITS[usize::from(digit - b'0')];
+                self.digit(&glyph, (left, y + COUNTER.y), COUNTER_PIXEL, color);
+            }
+        }
+        let full = Sheet::TicketPile.info().frames - 1;
+        let tray = (x + TICKET_TRAY.0, y + TICKET_TRAY.1);
+        self.sprite(
+            Sheet::TicketPile,
+            full.min(look.tray as i32),
+            tray.0,
+            tray.1,
+        );
+        let (x, y) = (x + TICKET_SLOT.0, y + TICKET_SLOT.1);
+        let info = Sheet::Ticket.info();
+        match look.paper {
+            Some(Paper::Printed(part)) => {
+                // The lower end comes out first.
+                let height = ((part * info.height as f32).round() as i32).max(1);
+                let source = Rect::at(0, info.height - height, info.width, height);
+                self.part(Sheet::Ticket, source, x, y, WHITE);
+            }
+            Some(Paper::Falling(part)) => {
+                let way = (part * part * TICKET_FALL).round() as i32;
+                self.sprite(Sheet::Ticket, 0, x, y + way);
+            }
+            None => {}
+        }
+    }
+
+    /// Draw a character of the displays. Each of its pixels has a size in room pixels.
+    fn digit(&mut self, glyph: &[u8; 5], (x, y): (i32, i32), size: i32, color: Color) {
+        for (row, bits) in (0..).zip(glyph) {
+            for column in 0..DIGIT_WIDTH {
+                if bits >> (DIGIT_WIDTH - 1 - column) & 1 == 1 {
+                    let area = Area::new(x + column * size, y + row * size, size, size);
+                    let area = self.view.screen(area);
+                    self.ui.fill(area.into(), color);
+                }
+            }
+        }
     }
 
     fn chair(&mut self, desk: usize) {
@@ -587,14 +671,8 @@ impl Room<'_> {
         let color = self.ui.theme.led;
         let left = at.x + DISPLAY.x + (DISPLAY.width - width) / 2;
         for (i, glyph) in (0..).zip(&glyphs) {
-            for (row, bits) in (0..).zip(glyph) {
-                for column in 0..DIGIT_WIDTH {
-                    if bits >> (DIGIT_WIDTH - 1 - column) & 1 == 1 {
-                        let x = left + i * (DIGIT_WIDTH + 1) + column;
-                        self.pixel(x, at.y + DISPLAY.y + row, color);
-                    }
-                }
-            }
+            let x = left + i * (DIGIT_WIDTH + 1);
+            self.digit(glyph, (x, at.y + DISPLAY.y), 1, color);
         }
     }
 

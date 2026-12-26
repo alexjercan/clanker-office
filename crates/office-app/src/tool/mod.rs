@@ -23,6 +23,7 @@ const MCP_SEPARATOR: &str = "__";
 /// The names that start with these are from an MCP server.
 const MCP_STARTS: [&str; 2] = ["mcp_", "MCP "];
 const JOB_PREFIX: &str = "background_";
+const TICKET_PREFIX: &str = "ticket_";
 /// The name of the record of a finished job.
 pub const FINISHED_JOB: &str = "Background job";
 
@@ -34,6 +35,7 @@ mod key {
     pub const PATHS: &str = "paths";
     pub const PATH: &str = "path";
     pub const JOB: &str = "job_id";
+    pub const TICKET: &str = "id";
     pub const AGENTS: &str = "agents";
     pub const NAME: &str = "name";
 }
@@ -302,6 +304,23 @@ impl Tool {
         self
     }
 
+    /// The call in one line of words, without a report.
+    pub fn sentence(&self) -> String {
+        let (target, note) = (self.target.as_str(), self.note.as_str());
+        let words = match self.reader {
+            Reader::Read => ["Read", target, ""],
+            Reader::Edit => ["Change", target, ""],
+            Reader::Write => ["Write", target, ""],
+            Reader::Search => ["Search for", target, ""],
+            Reader::Shell => ["Run", target, ""],
+            // The engine made a title from the arguments.
+            Reader::Todo => [target, "", ""],
+            Reader::Mcp | Reader::Generic => [target, note, ""],
+        };
+        let words = words.into_iter().filter(|word| !word.is_empty());
+        words.collect::<Vec<_>>().join(" ")
+    }
+
     fn describe_mcp(&mut self, full_name: &str, report: Option<&ToolReport>) {
         let input = report.and_then(|report| report.input.as_ref());
         let is_ours = tool_names::is_clanker(full_name);
@@ -330,6 +349,16 @@ impl Tool {
                     let names: Vec<&str> = agents.iter().map(name).collect();
                     self.note = first_line(&names.join(", ")).to_owned();
                 }
+            }
+            name if is_ours && name.starts_with(TICKET_PREFIX) => {
+                let id = field(input, key::TICKET).map_or(0, body::integer);
+                self.target = match name {
+                    builtin::TICKET_GET => format!("Read ticket #{id}"),
+                    builtin::TICKET_PLAN => format!("Plan ticket #{id}"),
+                    builtin::TICKET_DECLINE => format!("Decline ticket #{id}"),
+                    _ => "List the tickets".into(),
+                };
+                place(self, Icon::Memo, "TICKETS");
             }
             _ => {
                 self.target.clone_from(&self.name);
@@ -455,6 +484,27 @@ mod tests {
         );
         let expected = ("SERVER RACK", "Start a job".into(), "sh -c exit 3".into());
         assert_eq!(row(&start), expected);
+        let plan = call(
+            "mcp__clanker__ticket_plan",
+            "",
+            json!({"id": 4, "todos": [7]}),
+        );
+        assert_eq!(row(&plan), ("TICKETS", "Plan ticket #4".into(), "".into()));
+        for (call, words) in [
+            (&start, "Start a job sh -c exit 3"),
+            (&plan, "Plan ticket #4"),
+            (&call("Grep", "fn main", Value::Null), "Search for fn main"),
+            (
+                &call(
+                    "mcp__clanker__todo_create",
+                    "Create to-do: Fix",
+                    Value::Null,
+                ),
+                "Create to-do: Fix",
+            ),
+        ] {
+            assert_eq!(Tool::of_call(call).sentence(), words);
+        }
         let stop = call("clanker_background_stop", "", json!({"job_id": 4}));
         assert_eq!(row(&stop).1, "Stop job #4");
         let print = call("attach_files", "", json!({"paths": ["/a/b.png", "c.txt"]}));

@@ -9,7 +9,7 @@ use office_core::api::{
     AgentView, CloseResult, FloorApi, FloorView, OfficeApi, OpenState, SettingsApi,
 };
 use office_core::ids::{AgentId, FloorId, MachineId};
-use office_core::machine::{MachineApproval, MachineStatus, MachineView};
+use office_core::machine::{self, MachineApproval, MachineStatus, MachineView};
 use office_core::settings::FloorSettings;
 use office_core::theme::{ThemeColors, Themes};
 use office_sim::cues::{Cue, OpenWindows, Pointer, RoomCues};
@@ -19,6 +19,7 @@ use office_sim::sim::{Gathering, Sim};
 use crate::input::Key;
 use crate::room::{Nameplates, Room, Target};
 use crate::start::{Decision, Opening};
+use crate::ticket_printer::{Look, TicketPrinter};
 use crate::ui::approval::{Approval, needs_answer};
 use crate::ui::banner::Banner;
 use crate::ui::bubble::{Bubble, Place};
@@ -30,7 +31,7 @@ use crate::ui::files::Files;
 use crate::ui::inspector::Inspector;
 use crate::ui::jobs::Jobs;
 use crate::ui::notice::Notices;
-use crate::ui::prop::{Memory, Page, Prop};
+use crate::ui::prop::{Memory, Next, Page, Prop};
 use crate::ui::settings::{self, Settings};
 use crate::ui::toast::Toasts;
 use crate::ui::tooltip::{Facts, Tooltip};
@@ -56,6 +57,7 @@ struct Floor {
     sim: Sim,
     cues: RoomCues,
     toasts: Toasts,
+    tickets: TicketPrinter,
     plates: Nameplates,
     bubble: Option<Bubble>,
     computer: Option<Computer>,
@@ -89,6 +91,7 @@ impl Floor {
             api,
             cues: RoomCues::default(),
             toasts: Toasts::default(),
+            tickets: TicketPrinter::default(),
             plates: Nameplates::default(),
             bubble: None,
             computer: None,
@@ -113,8 +116,15 @@ impl Floor {
     }
 
     /// Take the news of the engine, and move the employees. A meeting goes on without its window. Returns
-    /// true if the user called the employees to the coffee table.
-    fn update(&mut self, seconds: f32, elapsed: f64, settings: &dyn SettingsApi) -> bool {
+    /// the sounds, for the active floor.
+    fn update(
+        &mut self,
+        seconds: f32,
+        elapsed: f64,
+        settings: &dyn SettingsApi,
+        is_active: bool,
+    ) -> Vec<Cue> {
+        let mut cues = Vec::new();
         let view = self.api.view();
         if !Arc::ptr_eq(&view.machines, &self.view.machines) {
             self.sim.set_map(RoomMap::office(&view.machines.machines));
@@ -141,7 +151,20 @@ impl Floor {
             self.close_prop(settings);
         }
         self.sim.update(seconds);
-        call.is_some()
+        if call.is_some() {
+            cues.push(Cue::CoffeeGather);
+        }
+        if is_active {
+            for event in &batch.tickets {
+                self.tickets.add(event.ticket);
+            }
+            if self.tickets.update(&self.view, elapsed) {
+                cues.push(Cue::TicketPrint);
+            }
+        } else {
+            self.tickets.clear();
+        }
+        cues
     }
 
     fn close_prop(&mut self, settings: &dyn SettingsApi) {
@@ -206,6 +229,10 @@ impl Floor {
         let mut machines = self.view.machines.machines.iter();
         match machines.find(|other| other.id == machine) {
             Some(other) if needs_answer(other) => self.approval = Some(Approval::open(machine)),
+            Some(other) if other.inspector == machine::Inspector::Tickets => {
+                self.memory.tickets.open();
+                self.prop = Some(Prop::open(Page::Tickets));
+            }
             Some(_) => {
                 self.prop = Some(Prop::open(Page::Machine(Box::new(Inspector::open(
                     machine,
@@ -327,7 +354,11 @@ impl App {
 
     /// Another thread still reads a file for an open window.
     pub fn is_loading(&self) -> bool {
-        self.prop().is_some_and(Prop::is_loading)
+        let floor = self.active.and_then(|active| self.floors.get(&active));
+        floor.is_some_and(|floor| {
+            let prop = floor.prop.as_ref();
+            prop.is_some_and(|prop| prop.is_loading(&floor.memory))
+        })
     }
 
     pub fn directory(&self) -> Option<&Directory> {
@@ -358,7 +389,10 @@ impl App {
     pub fn is_moving(&self) -> bool {
         let floor = self.active.and_then(|active| self.floors.get(&active));
         floor.is_some_and(|floor| {
-            floor.sim.is_moving() || floor.bubble.is_some() || floor.has_window()
+            floor.sim.is_moving()
+                || floor.tickets.is_moving()
+                || floor.bubble.is_some()
+                || floor.has_window()
         }) || self.has_start_window()
     }
 
@@ -398,9 +432,10 @@ impl App {
         }
         let mut notices = self.office.drain_notices();
         for (id, floor) in &mut self.floors {
-            let gathers = floor.update(seconds, elapsed, &*self.settings);
-            if gathers && self.active == Some(*id) {
-                self.cues.push(Cue::CoffeeGather);
+            let is_active = self.active == Some(*id);
+            let cues = floor.update(seconds, elapsed, &*self.settings, is_active);
+            if is_active {
+                self.cues.extend(cues);
             }
             let place = |text| match self.active {
                 Some(active) if active == *id => text,
@@ -518,11 +553,13 @@ impl App {
 
     fn draw_floor(&mut self, floor: &mut Floor, seconds: f32) -> Tooltip {
         let view = View::fit(self.ui.width, self.ui.height);
+        let tickets = floor.tickets.look(&floor.view, self.ui.clock.elapsed);
         floor.plates = Room {
             ui: &mut self.ui,
             view,
             floor: &floor.view,
             sim: &floor.sim,
+            tickets,
         }
         .draw();
         self.handle_keys(floor);
@@ -541,8 +578,11 @@ impl App {
             view,
             floor: &floor.view,
             sim: &floor.sim,
+            tickets,
         }
         .badges();
+        let map = floor.sim.map();
+        floor.tickets.draw(&mut self.ui, view, map);
         floor.toasts.draw(&mut self.ui, view, &floor.sim);
         if let Some(mut bubble) = floor.bubble.take() {
             // A window above the bubble gets the input.
@@ -582,10 +622,17 @@ impl App {
                 settings: &*self.settings,
                 view: &floor.view,
             };
-            if prop.update(&mut self.ui, &place, &floor.sim, &mut floor.memory) {
+            let next = prop.update(&mut self.ui, &place, &floor.sim, &mut floor.memory);
+            if next == Next::Stay {
                 floor.prop = Some(prop);
             } else {
                 prop.close(&place, &mut floor.memory);
+            }
+            if let Next::Chat(agent) = next
+                && let Some(agent) = floor.view.agent(agent)
+            {
+                let desk = agent.summary.desk;
+                floor.open_computer(desk, &*self.settings, self.ui.clock.elapsed);
             }
             self.ui.accept = true;
         }
@@ -664,6 +711,7 @@ impl App {
             view,
             floor: &floor.view,
             sim: &floor.sim,
+            tickets: Look::default(),
         };
         let target = room.target(&floor.plates, mouse);
         let facts_clock = room.ui.clock.clone();

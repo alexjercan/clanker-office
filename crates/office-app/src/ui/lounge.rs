@@ -112,6 +112,7 @@ impl Lounge {
             header,
             body,
             message,
+            ..
         } = frame;
         let color = ui.theme.heading;
         ui.label(TITLE, header, color);

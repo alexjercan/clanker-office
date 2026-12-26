@@ -1,7 +1,9 @@
 //! Markdown as rows of characters with the same width.
 
+use std::collections::VecDeque;
 use std::ops::Range;
 
+use office_core::ticket::ATTACHMENT_LINK;
 use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd, TextMergeStream};
 
 const LIST_INDENT: usize = 3;
@@ -10,6 +12,13 @@ const TABLE_CELL_MIN: usize = 6;
 const TABLE_GUTTER: usize = 3;
 const TAB_COLUMNS: usize = 4;
 const REPLACEMENT: char = '\u{fffd}';
+/// A space that does not end a row.
+const HARD_SPACE: char = '\u{a0}';
+/// The columns for the icon of a file button.
+const ICON_COLUMNS: usize = 2;
+/// Between the text of a code block and its box.
+const CODE_INSET: usize = 1;
+const MISSING_ATTACHMENT: &str = "Missing attachment:";
 const LINK_STARTS: [&str; 4] = ["http://", "https://", "ftp://", "www."];
 
 /// How a character looks. One character can have several styles.
@@ -38,6 +47,10 @@ impl Style {
     pub const OK: Self = Self(1 << 13);
     pub const RUN: Self = Self(1 << 14);
     pub const ERROR: Self = Self(1 << 15);
+    /// A character of a file button.
+    pub const FILE: Self = Self(1 << 16);
+    /// Not a character: the bar at the left of a quote in a document.
+    pub const BAR: Self = Self(1 << 17);
 
     pub const fn has(self, other: Self) -> bool {
         self.0 & other.0 != 0
@@ -56,12 +69,49 @@ pub struct Glyph {
     pub style: Style,
 }
 
+/// How a document shows one of its attachments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Embed {
+    /// An image with a number of rows.
+    Image {
+        rows: usize,
+    },
+    /// A button with the name.
+    File,
+    Missing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockKind {
+    Image,
+    /// A part of a file button. A long name can have more than one part, and only the first one has the icon.
+    File {
+        is_start: bool,
+    },
+    /// The box of a code block.
+    Code,
+}
+
+/// A part of a document that is not only text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    pub kind: BlockKind,
+    /// The name of the attachment.
+    pub name: String,
+    pub row: usize,
+    pub column: usize,
+    pub rows: usize,
+    pub columns: usize,
+}
+
 /// The rows of a text in a width.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rows {
     /// Sorted by row.
     pub glyphs: Vec<Glyph>,
     pub count: usize,
+    /// Only of a document.
+    pub blocks: Vec<Block>,
 }
 
 type Cell = (char, Style);
@@ -71,7 +121,16 @@ struct TableCell {
     align: Alignment,
 }
 
-struct Layout {
+struct Layout<'a> {
+    /// Finds the attachments of a document. `None` for the text of a chat.
+    embed: Option<&'a dyn Fn(&str) -> Embed>,
+    blocks: Vec<Block>,
+    /// The files of the buttons in `text`.
+    files: VecDeque<String>,
+    /// The depth of the tags whose text is not visible.
+    hidden: usize,
+    /// The first row of the open code block.
+    code_row: Option<usize>,
     out: Vec<Glyph>,
     text: Vec<Cell>,
     /// The number of the next item of an ordered list.
@@ -94,7 +153,21 @@ struct Layout {
 
 /// Break a text into rows. The columns must be at least 1.
 pub fn layout(text: &str, columns: usize) -> Rows {
+    rows(text, columns, None)
+}
+
+/// The same for a text with attachments. It has boxes for its code, and bars for its quotes.
+pub fn document(text: &str, columns: usize, embed: &dyn Fn(&str) -> Embed) -> Rows {
+    rows(text, columns, Some(embed))
+}
+
+fn rows(text: &str, columns: usize, embed: Option<&dyn Fn(&str) -> Embed>) -> Rows {
     let mut layout = Layout {
+        embed,
+        blocks: Vec::new(),
+        files: VecDeque::new(),
+        hidden: 0,
+        code_row: None,
         out: Vec::new(),
         text: Vec::new(),
         lists: Vec::new(),
@@ -122,6 +195,7 @@ pub fn layout(text: &str, columns: usize) -> Rows {
     Rows {
         glyphs: layout.out,
         count: if empty { 0 } else { layout.row.max(1) },
+        blocks: layout.blocks,
     }
 }
 
@@ -148,7 +222,16 @@ fn wrap(cells: &[Cell], start: usize, end: usize, width: usize, code: bool) -> (
     (stop, next)
 }
 
-impl Layout {
+/// The name in a link to an attachment.
+fn attachment(link: &str) -> Option<&str> {
+    link.strip_prefix(ATTACHMENT_LINK)
+}
+
+impl Layout<'_> {
+    fn is_document(&self) -> bool {
+        self.embed.is_some()
+    }
+
     fn glyph(&mut self, column: usize, row: usize, c: char, style: Style) {
         self.out.push(Glyph {
             c,
@@ -160,8 +243,12 @@ impl Layout {
 
     fn cell(&mut self, c: char) {
         let mut style = self.style;
-        if self.code {
+        // The box shows the code of a document.
+        if self.code && !self.is_document() {
             style = style.with(Style::CODE);
+        }
+        if self.quote > 0 && self.is_document() {
+            style = style.with(Style::DIM);
         }
         if self.heading {
             style = style.with(Style::HEADING).with(Style::STRONG);
@@ -186,17 +273,50 @@ impl Layout {
     fn decoration(&mut self, row: usize, code: bool, left: usize) {
         for column in (0..self.quote).map(|quote| quote * QUOTE_INDENT) {
             if column < left {
-                self.glyph(column, row, '|', Style::DIM);
+                if self.is_document() {
+                    self.glyph(column, row, '\0', Style::BAR);
+                } else {
+                    self.glyph(column, row, '|', Style::DIM);
+                }
             }
         }
-        if code {
+        if code && !self.is_document() {
             self.glyph(left, row, '\0', Style::CODE_ROW);
         }
     }
 
     fn draw_cells(&mut self, cells: &[Cell], column: usize, row: usize) {
-        for (i, (c, style)) in cells.iter().enumerate() {
-            self.glyph(column + i, row, *c, *style);
+        let mut is_button = false;
+        for (column, (c, style)) in (column..).zip(cells) {
+            if !style.has(Style::FILE) {
+                is_button = false;
+                self.glyph(column, row, *c, *style);
+                continue;
+            }
+            let is_start = *c == '\0';
+            if is_start || !is_button {
+                let name = if is_start {
+                    self.files.pop_front()
+                } else {
+                    // The name continues from the row above.
+                    self.blocks.last().map(|block| block.name.clone())
+                };
+                self.blocks.push(Block {
+                    kind: BlockKind::File { is_start },
+                    name: name.unwrap_or_default(),
+                    row,
+                    column,
+                    rows: 1,
+                    columns: 0,
+                });
+            }
+            is_button = true;
+            if let Some(block) = self.blocks.last_mut() {
+                block.columns += 1;
+            }
+            if !matches!(*c, '\0' | HARD_SPACE) {
+                self.glyph(column, row, *c, *style);
+            }
         }
     }
 
@@ -207,12 +327,18 @@ impl Layout {
         }
         self.before_row();
         let cells = std::mem::take(&mut self.text);
-        let left = self.indent(self.lists.len());
+        let inset = if self.code && self.is_document() {
+            self.code_row.get_or_insert(self.row);
+            CODE_INSET
+        } else {
+            0
+        };
+        let left = self.indent(self.lists.len()) + inset;
         let mut column = self.prefix.take().unwrap_or(left);
         let mut at = 0;
         loop {
             self.decoration(self.row, self.code, left);
-            let width = self.columns - column;
+            let width = self.columns.saturating_sub(column + inset).max(1);
             let (end, next) = wrap(&cells, at, cells.len(), width, self.code);
             self.draw_cells(&cells[at..end], column, self.row);
             self.row += 1;
@@ -286,7 +412,74 @@ impl Layout {
         self.style = style;
     }
 
+    /// An attachment in the text. `is_image` is true for `![...](...)`.
+    fn attach(&mut self, name: &str, is_image: bool) {
+        let embed = self.embed.map_or(Embed::Missing, |embed| embed(name));
+        match embed {
+            Embed::Image { rows } if is_image && !self.in_cell => {
+                self.flush(false);
+                self.gap = true;
+                self.before_row();
+                let column = self.indent(self.lists.len());
+                self.blocks.push(Block {
+                    kind: BlockKind::Image,
+                    name: name.to_owned(),
+                    row: self.row,
+                    column,
+                    rows,
+                    columns: self.columns - column,
+                });
+                self.row += rows;
+                self.gap = true;
+                self.hidden = 1;
+            }
+            Embed::Missing => {
+                let style = self.style;
+                self.style = style.with(Style::ERROR);
+                self.characters(&format!("{MISSING_ATTACHMENT} {name}"));
+                self.style = style;
+                self.hidden = 1;
+            }
+            Embed::Image { .. } | Embed::File => {
+                self.span(Style::FILE);
+                self.files.push_back(name.to_owned());
+                self.cell('\0');
+                (0..=ICON_COLUMNS).for_each(|_| self.cell(HARD_SPACE));
+                // The text of an image is its name, but the user can write a text for a link.
+                if is_image {
+                    self.end_button(name);
+                    self.hidden = 1;
+                }
+            }
+        }
+    }
+
+    /// Close a file button. It needs a text.
+    fn end_button(&mut self, name: &str) {
+        if self.text.last().is_some_and(|(c, _)| *c == HARD_SPACE) {
+            self.characters(name);
+        }
+        self.cell(HARD_SPACE);
+        self.style = self.spans.pop().unwrap_or_default();
+    }
+
+    /// Follow the tags of a hidden text. Returns true if the event is a part of it.
+    fn hides(&mut self, event: &Event) -> bool {
+        if self.hidden == 0 {
+            return false;
+        }
+        match event {
+            Event::Start(_) => self.hidden += 1,
+            Event::End(_) => self.hidden -= 1,
+            _ => {}
+        }
+        true
+    }
+
     fn event(&mut self, event: Event) {
+        if self.hides(&event) {
+            return;
+        }
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
@@ -300,6 +493,10 @@ impl Layout {
             }
             // The Office shows HTML as text.
             Event::Html(text) | Event::InlineHtml(text) => self.lines(&text),
+            // An image ended the row already.
+            Event::SoftBreak if self.text.is_empty() && self.is_document() => {}
+            // The user sees the rows as in the text, not as one paragraph.
+            Event::SoftBreak if self.is_document() && !self.in_cell => self.flush(true),
             Event::SoftBreak => self.cell(' '),
             Event::HardBreak if self.in_cell => self.cell(' '),
             Event::HardBreak => self.flush(true),
@@ -372,8 +569,14 @@ impl Layout {
             Tag::Emphasis => self.span(Style::EM),
             Tag::Strong => self.span(Style::STRONG),
             Tag::Strikethrough => self.span(Style::STRIKE),
-            Tag::Link { .. } => self.span(Style::LINK),
-            Tag::Image { .. } => self.span(Style::DIM),
+            Tag::Link { dest_url, .. } => match attachment(&dest_url) {
+                Some(name) if self.is_document() => self.attach(name, false),
+                _ => self.span(Style::LINK),
+            },
+            Tag::Image { dest_url, .. } => match attachment(&dest_url) {
+                Some(name) if self.is_document() => self.attach(name, true),
+                _ => self.span(Style::DIM),
+            },
             _ => {}
         }
     }
@@ -394,6 +597,17 @@ impl Layout {
                 self.flush(false);
                 if matches!(tag, TagEnd::BlockQuote(_)) {
                     self.quote -= 1;
+                }
+                if let Some(row) = self.code_row.take() {
+                    let column = self.indent(self.lists.len());
+                    self.blocks.push(Block {
+                        kind: BlockKind::Code,
+                        name: String::new(),
+                        row,
+                        column,
+                        rows: self.row - row,
+                        columns: self.columns - column,
+                    });
                 }
                 self.heading = false;
                 self.code = false;
@@ -416,6 +630,10 @@ impl Layout {
             }
             TagEnd::TableRow => self.table_row(),
             TagEnd::Table => self.gap = true,
+            TagEnd::Link if self.style.has(Style::FILE) => {
+                let name = self.files.back().cloned().unwrap_or_default();
+                self.end_button(&name);
+            }
             TagEnd::Emphasis
             | TagEnd::Strong
             | TagEnd::Strikethrough
@@ -430,6 +648,7 @@ impl Layout {
         for c in text.chars() {
             match c {
                 '\n' | '\r' | '\t' => self.cell(' '),
+                ' ' if self.style.has(Style::FILE) => self.cell(HARD_SPACE),
                 c if c.is_control() => self.cell(REPLACEMENT),
                 c => self.cell(c),
             }
@@ -640,5 +859,47 @@ mod tests {
         );
         assert!(found("http://localhost a.b e.g. @x http://").is_empty());
         assert!(style_of("go to https://z.example now", 'z').has(Style::LINK));
+    }
+
+    #[test]
+    fn a_document_has_places_for_its_files() {
+        let embed = |name: &str| match name {
+            "a.png" => Embed::Image { rows: 3 },
+            "b.md" => Embed::File,
+            _ => Embed::Missing,
+        };
+        let text = "One\ntwo ![x](attachment:a.png) [the notes](attachment:b.md)\n\n\
+                    > quote\n\n```\ncode\n```\n\n[c](attachment:c.txt)";
+        let shown = document(text, 40, &embed);
+        let kinds: Vec<(&BlockKind, &str)> = shown
+            .blocks
+            .iter()
+            .map(|block| (&block.kind, block.name.as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (&BlockKind::Image, "a.png"),
+                (&BlockKind::File { is_start: true }, "b.md"),
+                (&BlockKind::Code, ""),
+            ]
+        );
+        let row_of = |c: char| {
+            let glyph = shown.glyphs.iter().find(|glyph| glyph.c == c);
+            glyph.unwrap().row
+        };
+        // A line of the text is a row, and an image has its own rows.
+        assert_eq!((row_of('O'), row_of('w')), (0, 1));
+        let image = &shown.blocks[0];
+        assert_eq!((image.row, image.rows), (3, 3));
+        assert!(row_of('h') >= image.row + image.rows);
+        assert_eq!(shown.blocks[2].row, row_of('d'));
+        let text: String = shown.glyphs.iter().map(|glyph| glyph.c).collect();
+        assert!(
+            text.replace(HARD_SPACE, " ")
+                .contains("Missing attachment: c.txt")
+        );
+        // The chat shows the same text without blocks.
+        assert!(layout("[the notes](attachment:b.md)", 40).blocks.is_empty());
     }
 }

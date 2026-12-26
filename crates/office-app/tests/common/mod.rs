@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use office_core::account::AccountView;
@@ -12,17 +12,19 @@ use office_core::agent::{AgentSummary, Avatar, Desk, ProcessState, TurnState};
 use office_core::api::{
     AgentView, CloseResult, Command, DictationEvent, DictationState, FloorApi, FloorEntry,
     FloorView, FloorWork, FolderContents, OfficeApi, OpenAnswer, OpenId, OpenState, Outcome,
-    SettingsApi, VoiceCheck, VoiceView,
+    SettingsApi, TicketChange, VoiceCheck, VoiceView,
 };
 use office_core::content::{Prompt, Skill};
-use office_core::event::{Activity, AgentEvent, EventBatch};
+use office_core::event::{Activity, AgentEvent, EventBatch, TicketEvent};
 use office_core::harness::{AgentConfig, ContextUsage, Harness, Thinking};
 use office_core::ids::{AgentId, FloorId, JobId, TicketId, TodoId};
 use office_core::job::{JobOutput, JobState};
 use office_core::machine::{Bay, Inspector, MachineStatus, MachineView, MachinesView, Sprite};
 use office_core::models::{Model, ModelCatalog};
 use office_core::settings::{FloorSettings, VoiceSettings};
-use office_core::ticket::{TicketForm, TicketsView};
+use office_core::ticket::{
+    AttachmentData, TicketError, TicketForm, TicketHandler, TicketList, TicketSource, TicketsView,
+};
 use office_core::todo::{TodoChange, TodoFile, TodoRecord, TodoStatus, TodoTree};
 use office_core::transcript::{Record, RecordBody, TranscriptView};
 use serde_json::{Value, json};
@@ -155,7 +157,18 @@ struct FloorState {
     settings_problem: Option<String>,
     files_in: Option<PathBuf>,
     answers: Option<Answers>,
+    tickets: TicketList,
+    ticket_events: Vec<TicketEvent>,
+    /// The folder of all tickets. The files are copied only with it.
+    ticket_folder: Option<PathBuf>,
+    /// The time of the next change of a ticket. Without it, it is noon.
+    ticket_time: Option<i64>,
+    /// A test ends the saves of tickets by itself.
+    holds_saves: bool,
+    held_save: Option<(Option<TicketId>, TicketForm, Sender<Saved>)>,
 }
+
+type Saved = Result<TicketId, String>;
 
 /// The answer of an agent to a prompt: its name, the number of the turn and the prompt. The turn runs on
 /// without an answer.
@@ -165,6 +178,9 @@ pub struct FakeFloor {
     view: Mutex<Arc<FloorView>>,
     state: Mutex<FloorState>,
 }
+
+/// Noon in the app tests.
+const NOON: i64 = 43_200;
 
 impl FakeFloor {
     pub fn new(id: u32, path: &str) -> Arc<Self> {
@@ -311,7 +327,98 @@ impl FakeFloor {
             let todos = Arc::make_mut(&mut view.todos);
             result = todos.apply(change).map_err(|error| error.to_string());
         });
+        self.change_tickets(|_| {});
         result
+    }
+
+    /// Change the tickets, and show the result.
+    pub fn change_tickets(&self, change: impl FnOnce(&mut TicketList)) {
+        let todos = self.view().todos.clone();
+        let mut state = lock(&self.state);
+        change(&mut state.tickets);
+        let time = state.ticket_time.unwrap_or(NOON);
+        state.tickets.log(&todos, time);
+        let (list, folder) = (state.tickets.clone(), state.ticket_folder.clone());
+        drop(state);
+        self.change(|view| {
+            // The lead is the agent at the lowest desk.
+            let lead = view.agents.iter().min_by_key(|agent| agent.summary.desk);
+            let lead = lead.map(|agent| agent.summary.id);
+            let handler = match list.handler {
+                TicketHandler::Nobody => None,
+                TicketHandler::TeamLead => lead,
+                TicketHandler::Agent(agent) => Some(agent),
+            };
+            let folder = folder.unwrap_or_default();
+            let tickets = TicketsView::new(&list, &view.todos, &folder, handler, lead);
+            view.tickets = Arc::new(tickets);
+        });
+    }
+
+    /// Copy the attachments to this folder, as the engine does.
+    pub fn set_ticket_folder(&self, folder: &Path) {
+        lock(&self.state).ticket_folder = Some(folder.to_owned());
+    }
+
+    /// The next tickets have this time.
+    pub fn set_ticket_time(&self, at: i64) {
+        lock(&self.state).ticket_time = Some(at);
+    }
+
+    /// Add a ticket, or change a new one.
+    pub fn save(&self, ticket: Option<TicketId>, form: TicketForm, source: TicketSource) -> Saved {
+        let state = lock(&self.state);
+        let text = |error: TicketError| error.to_string();
+        state.tickets.check(ticket, &form).map_err(text)?;
+        let id = ticket.map_or_else(|| state.tickets.next_id(None), Ok);
+        let id = id.map_err(text)?;
+        if let Some(folder) = &state.ticket_folder {
+            let folder = folder.join(id.to_string());
+            std::fs::create_dir_all(&folder).unwrap();
+            for file in &form.attach {
+                let target = folder.join(&file.name);
+                match &file.data {
+                    AttachmentData::File(path) => {
+                        std::fs::copy(path, target)
+                            .map_err(|error| format!("{}: {error}", path.display()))?;
+                    }
+                    AttachmentData::Bytes(data) => std::fs::write(target, data).unwrap(),
+                }
+            }
+        }
+        let time = state.ticket_time.unwrap_or(NOON);
+        drop(state);
+        let names = form.attach.iter().map(|file| file.name.clone()).collect();
+        let origin = source.origin();
+        self.change_tickets(|list| {
+            match ticket {
+                None => list.create(id, form, names, source, time),
+                Some(id) => list.edit(id, form, names),
+            }
+            .unwrap();
+        });
+        if ticket.is_none() {
+            let event = TicketEvent { ticket: id, origin };
+            lock(&self.state).ticket_events.push(event);
+        }
+        Ok(id)
+    }
+
+    /// Keep the next save until `finish_save`.
+    pub fn hold_saves(&self) {
+        lock(&self.state).holds_saves = true;
+    }
+
+    pub fn finish_save(&self, error: Option<&str>) {
+        let mut state = lock(&self.state);
+        state.holds_saves = false;
+        let (ticket, form, sender) = state.held_save.take().expect("a save runs");
+        drop(state);
+        let result = match error {
+            Some(error) => Err(error.to_owned()),
+            None => self.save(ticket, form, TicketSource::User),
+        };
+        sender.send(result).unwrap();
     }
 
     /// Do what a command changes in the view.
@@ -331,6 +438,22 @@ impl FakeFloor {
                 }
             }),
             Command::Prompt { agent, text } => self.prompt(agent, &text)?,
+            Command::Ticket(change) => {
+                let todos = self.view().todos.clone();
+                let time = lock(&self.state).ticket_time.unwrap_or(NOON);
+                let mut result = Ok(());
+                self.change_tickets(|list| {
+                    result = match change {
+                        TicketChange::Delete { ticket } => list.delete(ticket).map(|_| ()),
+                        TicketChange::Retry { ticket } => list.retry(ticket, &todos, time),
+                        TicketChange::SetHandler(handler) => {
+                            list.handler = handler;
+                            Ok(())
+                        }
+                    };
+                });
+                result.map_err(|error| error.to_string())?;
+            }
             _ => {}
         }
         Ok(Outcome::Done)
@@ -383,16 +506,27 @@ impl FloorApi for FakeFloor {
 
     fn save_ticket(
         &self,
-        _: Option<TicketId>,
-        _: TicketForm,
+        ticket: Option<TicketId>,
+        form: TicketForm,
     ) -> Receiver<Result<TicketId, String>> {
-        unimplemented!("no window makes a ticket yet")
+        let (sender, receiver) = channel();
+        let mut state = lock(&self.state);
+        if state.holds_saves {
+            state.held_save = Some((ticket, form, sender));
+        } else {
+            let error = state.error.take();
+            drop(state);
+            let result = error.map_or_else(|| self.save(ticket, form, TicketSource::User), Err);
+            sender.send(result).unwrap();
+        }
+        receiver
     }
 
     fn drain_events(&self) -> EventBatch {
+        let mut state = lock(&self.state);
         EventBatch {
-            events: std::mem::take(&mut lock(&self.state).events),
-            tickets: Vec::new(),
+            events: std::mem::take(&mut state.events),
+            tickets: std::mem::take(&mut state.ticket_events),
             lost: 0,
         }
     }

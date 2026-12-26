@@ -130,11 +130,14 @@ no gap or margin. Dimensions are width x height.
 | `badges.png` | 288 x 32 | 32 x 32 | 9 | Question, error, speech with 1/2/3 dots, hourglass sand stages 1/2/3 and lying on its side |
 | `box.png` | 32 x 32 | 32 x 32 | 1 | Moving box |
 | `tool_icons.png` | 192 x 16 | 16 x 16 | 12 | Read, write, terminal, search, whiteboard, server rack, printer, network, gear, memo, aside, directory |
-| `file_icons.png` | 160 x 16 | 16 x 16 | 10 | Other, web, image, video, audio, text, PDF, data, code, archive |
+| `file_icons.png` | 176 x 16 | 16 x 16 | 11 | Other, web, image, video, audio, text, PDF, data, code, archive, folder (new in v2) |
 | `desk.png` | 288 x 64 | 96 x 64 | 3 | Dark monitor, scrolling code A, scrolling code B |
 | `whiteboard.png` | 128 x 64 | 128 x 64 | 1 | Wall whiteboard |
 | `server_rack.png` | 256 x 64 | 64 x 64 | 4 | LED patterns 0-3. Lamp pattern uses `(row*3 + frame + bay)%4`, bays x=7 and 34 |
 | `printer.png` | 192 x 64 | 64 x 64 | 3 | Idle, page partway out, page extended. Paper lengths 3/7/12 px |
+| `tickets.png` | 192 x 64 | 64 x 64 | 3 | New in v2. Ticket machine: no waiting ticket, waiting tickets with the lamp off, with the lamp on |
+| `ticket.png` | 22 x 13 | 22 x 13 | 1 | New in v2. The ticket that comes out of the slot and falls |
+| `ticket_pile.png` | 196 x 12 | 28 x 12 | 7 | New in v2. The tray with 0 to 6 tickets |
 | `water_dispenser.png` | 64 x 64 | 32 x 64 | 2 | Two bubble patterns |
 | `door.png` | 64 x 64 | 64 x 64 | 1 | Door |
 | `sofa.png` | 96 x 64 | 96 x 64 | 1 | Sofa |
@@ -415,6 +418,7 @@ heads to its desk. An idle one goes to the lounge.
 | To-do tool | Visit the Whiteboard and play the writing pose after arrival |
 | Background job tool | Visit the Server Rack |
 | File attached for preview | Visit the Printer |
+| Ticket given to an agent (v2) | Visit the ticket machine, and show "Reading ticket #N" for 3 s after arrival |
 | Peer message | Visit the recipient and show a popup prefixed with `-> <name>: ` when the recipient is in the room |
 | Work tool | Refresh desk duty to 60 s |
 | Reply | Show the reply popup for a direct turn, or for an agent with no effective parent |
@@ -472,6 +476,29 @@ button, Escape, an outside click, or removal of the worker. Use
 space around the anchor, with the whole panel normally limited to 60% of
 the usable height. Reserve up to three lines of history where the window
 permits it, so a long question can exceed the normal height budget.
+
+### Ticket machine
+
+New in v2. The machine is a prop of Bay 1. The room draws the parts that change:
+
+- The display has the number of `new` tickets: green 0, else yellow, 99 at most.
+- The lamp is on while a ticket waits. The machine has no glow at night.
+- The tray has one ticket for each waiting one, 6 at most.
+
+Times of a new ticket, in seconds from its start:
+
+| Time | What the user sees |
+| --- | --- |
+| 0 to 0.8 | The ticket comes out of the slot. The sound plays at 0 |
+| 0.95 to 1.25 | It falls into the tray |
+| 0 to 1.5 | The lamp blinks |
+| 0 to 4 | A bubble shows `+ #13 <title>` |
+| 1.8 | The next ticket of the queue starts, and its bubble replaces this one |
+
+Tickets that come at the same time wait in a queue. A ticket that the user deleted
+before its start does not come out. A floor that the user does not see shows nothing
+and keeps no queue. The logic never waits for the picture. While the room is quiet,
+the machine needs no new frame.
 
 ## Day, night, and CRT themes
 
@@ -623,7 +650,7 @@ Sources: `modules/office/gen_sfx.py`, `office_sfx.{h,c}`,
 `office_cues.c`, `office_ui_clock.c`, `office.c`,
 `assets/office/sfx/`.
 
-Use the 22 shipped WAVs. The generator emits RIFF PCM, mono, signed
+Use the 23 shipped WAVs. The first 22 come from C. The generator emits RIFF PCM, mono, signed
 16-bit little-endian at 44100 Hz. All cues are finite one-shots. The
 generator adds layers at sample-rounded offsets. It uses sine, triangle,
 square, saw, and seeded xorshift32 noise, exponential pitch and filter
@@ -661,6 +688,7 @@ of rounding difference across math libraries.
 | `agent_hire.wav` | 29989 | 0.17 | 150 | Desk changes to a new nonzero agent ID | Rising filtered saw tones |
 | `agent_unpack.wav` | 5734 | 0.12 | 150 | Unpack timer changes from zero to active | Downward thump with low noise |
 | `agent_fire.wav` | 52921 | 0.16 | 150 | Desk loses its previous nonzero ID | Falling filtered saw tones with vibrato |
+| `ticket_print.wav` | 54244 | 0.11 | 150 | A new ticket starts to come out of the machine | Small bell, four steps of the paper and its fall |
 
 Window sounds choose at most one cue per frame in this priority order:
 new error text, send, folder opened, clock opened, other panel opened

@@ -183,6 +183,7 @@ struct CachedTickets {
     tickets: Arc<TicketList>,
     todos: Arc<TodoTree>,
     handler: Option<AgentId>,
+    team_lead: Option<AgentId>,
     view: Arc<TicketsView>,
 }
 
@@ -654,10 +655,12 @@ impl State {
     /// The tickets with their status. The result is new only after a change.
     fn view_tickets(&mut self) -> Arc<TicketsView> {
         let handler = self.ticket_handler();
+        let team_lead = self.team_lead().map(|agent| agent.id);
         if let Some(cached) = &self.tickets_view
             && Arc::ptr_eq(&cached.tickets, &self.tickets)
             && Arc::ptr_eq(&cached.todos, &self.todos)
             && cached.handler == handler
+            && cached.team_lead == team_lead
         {
             return Arc::clone(&cached.view);
         }
@@ -666,11 +669,13 @@ impl State {
             &self.todos,
             &self.ticket_folder,
             handler,
+            team_lead,
         ));
         self.tickets_view = Some(CachedTickets {
             tickets: Arc::clone(&self.tickets),
             todos: Arc::clone(&self.todos),
             handler,
+            team_lead,
             view: Arc::clone(&view),
         });
         view

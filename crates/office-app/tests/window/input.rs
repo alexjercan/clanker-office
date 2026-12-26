@@ -5,7 +5,6 @@ use crate::world::*;
 use office_core::harness::Harness;
 use office_core::settings::SOUNDS_FILE;
 use std::fs;
-use std::io::Write;
 use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -173,17 +172,6 @@ fn the_picture_follows_the_pointer_in_a_quiet_room() {
     end(&world, &mut app);
 }
 
-fn clipboard(screen: &Screen, arguments: &[&str]) -> Running {
-    let mut command = Command::new("xclip");
-    // It stays in the foreground, so that the test can stop it.
-    command.args(["-quiet", "-selection", "clipboard", "-in"]);
-    command.args(arguments).env("DISPLAY", &screen.display);
-    let command = command.stdin(Stdio::piped()).stderr(Stdio::null());
-    let mut owner = Running(command.spawn().unwrap());
-    owner.0.stdin.take().unwrap().write_all(b"text").unwrap();
-    owner
-}
-
 fn signal(process: &Running, signal: &str) {
     let done = Command::new("kill")
         .args([signal, &process.0.id().to_string()])
@@ -200,12 +188,12 @@ fn a_clipboard_without_text_does_not_stop_the_app() {
     screen.write("a");
     sleep(MOMENT);
     screen.save("clipboard-empty");
-    let picture = clipboard(&screen, &["-target", "image/png"]);
+    let picture = clipboard(&screen, &["-target", "image/png"], b"text");
     sleep(MOMENT);
     screen.key("ctrl+v");
     screen.write("b");
     drop(picture);
-    let hangs = clipboard(&screen, &[]);
+    let hangs = clipboard(&screen, &[], b"text");
     sleep(MOMENT);
     signal(&hangs, "-STOP");
     screen.key("ctrl+v");

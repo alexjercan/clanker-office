@@ -7,6 +7,7 @@
 mod world;
 
 mod agents;
+mod drop;
 mod floors;
 mod input;
 mod life;
@@ -15,3 +16,4 @@ mod props;
 mod screen;
 mod settings;
 mod storage;
+mod tickets;

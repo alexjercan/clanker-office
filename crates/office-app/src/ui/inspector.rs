@@ -3,7 +3,6 @@
 use office_core::api::{Command, MachineChange};
 use office_core::ids::MachineId;
 use office_core::machine::{MachineCall, MachineStatus, MachineTool, MachineView, SecretValue};
-use office_machines::builtin;
 
 use super::approval::needs_answer;
 use super::canvas::{Color, Rect};
@@ -112,11 +111,6 @@ impl Window<'_, '_> {
         let command = Command::Machine { machine, change };
         self.message.execute(self.place, command).is_some()
     }
-}
-
-/// A machine of Office itself has no program that can start again, and the user cannot test it.
-fn has_program(machine: &MachineView) -> bool {
-    !builtin::id::ALL.contains(&machine.id.as_str())
 }
 
 /// The name of a tool without the name of the machine.
@@ -242,7 +236,7 @@ impl Inspector {
             left,
             right: Rect::new(x, body.y, body.right() - x, body.height),
         };
-        let is_idle = machine.status != MachineStatus::Starting && has_program(machine);
+        let is_idle = machine.status != MachineStatus::Starting;
         if ui.button(start, "", refresh, is_idle, ButtonKind::Plain)
             && window.change(MachineChange::Refresh)
         {
@@ -463,7 +457,7 @@ impl Inspector {
         );
         let mut right = bottom.right();
         let test = ui.from_right(&mut right, bottom.y, TEST);
-        let is_ready = window.machine.status == MachineStatus::Ready && has_program(window.machine);
+        let is_ready = window.machine.status == MachineStatus::Ready;
         if ui.button(TEST, "", test, is_ready, ButtonKind::Primary)
             && window.change(MachineChange::Test {
                 tool: tool.name.clone(),

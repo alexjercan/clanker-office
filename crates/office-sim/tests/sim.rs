@@ -7,6 +7,7 @@ use common::{agent, id, machine};
 use office_core::agent::{AgentSummary, Away, AwayReason, ProcessState, TurnState};
 use office_core::event::{Activity, AgentEvent};
 use office_core::machine::{Bay, Facing};
+use office_machines::OfficeMachine;
 use office_sim::map::{Area, DESKS, RoomMap, TILE, Tile, WALL_ROWS, Zone, desk_index, spot_tile};
 use office_sim::sim::{
     Badge, ERRAND_LIMIT, Gathering, Leaver, LeaverStage, Place, Sim, Visit, Worker,
@@ -907,7 +908,7 @@ fn a_ticket_tool_leads_to_the_first_bay() {
     let mut room = Room::full();
     let machines: Vec<_> = office_machines::builtin::machines()
         .iter()
-        .map(office_machines::OfficeMachine::view)
+        .map(OfficeMachine::view)
         .collect();
     room.sim.set_map(RoomMap::office(&machines));
     let tickets = Activity::Machine {
@@ -917,6 +918,37 @@ fn a_ticket_tool_leads_to_the_first_bay() {
     room.event(21, tickets);
     room.expect(21, Place::Machine(Bay::TICKETS), 20.0);
     assert_eq!(room.worker(21).tile.y, 13);
+    // The plan of the ticket is on the whiteboard.
+    let tickets = office_machines::builtin::machines()
+        .into_iter()
+        .find(|machine| machine.id().as_str() == office_machines::builtin::id::TICKETS)
+        .unwrap();
+    let plan = tickets.activity(office_machines::builtin::TICKET_PLAN);
+    assert!(matches!(plan, Activity::Todo { .. }), "{plan:?}");
+}
+
+#[test]
+fn an_agent_reads_its_ticket_at_the_machine() {
+    let mut room = Room::full();
+    let ticket = Activity::ReadTicket {
+        ticket: office_core::ids::TicketId::new(13).unwrap(),
+    };
+    room.event(21, ticket.clone());
+    assert!(room.worker(21).errands.is_empty(), "there is no machine");
+    let machines: Vec<_> = office_machines::builtin::machines()
+        .iter()
+        .map(OfficeMachine::view)
+        .collect();
+    room.sim.set_map(RoomMap::office(&machines));
+    room.event(21, ticket);
+    room.event(21, todo());
+    room.frame();
+    assert_eq!(room.worker(21).toast.left, 0.0, "it says it at the machine");
+    room.expect(21, Place::Machine(Bay::TICKETS), 20.0);
+    assert_eq!(room.worker(21).toast.text, "Reading ticket #13");
+    assert_eq!(room.worker(21).facing, Facing::Down);
+    room.expect(21, Place::Whiteboard, 20.0);
+    assert_eq!(room.worker(21).toast.left, 0.0);
 }
 
 #[test]

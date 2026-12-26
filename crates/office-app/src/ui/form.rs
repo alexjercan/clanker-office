@@ -12,8 +12,8 @@ use office_core::models::Model;
 use super::canvas::{Color, Rect, Shade};
 use super::controls::{FIELD_PAD, LIST_BAR_SPACE};
 use super::editor::{Editor, FIELD_HEIGHT};
-use super::scroll::{Bar, Drag};
-use super::{GAP, Ui, columns};
+use super::scroll::Drag;
+use super::{GAP, Ui, columns, menu};
 use crate::input::Key;
 
 const PROMPT_ROWS: i32 = 4;
@@ -22,8 +22,6 @@ const PORTRAIT: f32 = 32.0;
 const THRESHOLD_PART: f32 = 0.36;
 /// The labeled rows of the left column above the last one, without the picture.
 const LEFT_ROWS: i32 = 5;
-const MENU_ROWS: usize = 8;
-const MENU_LEADING: i32 = 2;
 const WHEEL_LINES: i32 = 2;
 /// A padlock has 7 parts of the 9 parts of a line.
 const LOCK_LINE_PARTS: i32 = 9;
@@ -43,7 +41,6 @@ const INSTRUCTIONS: &str = "Instructions";
 const PRESET: &str = "Preset";
 const AVATAR: &str = "Avatar";
 const SKILL: &str = "Skill";
-const CHOICE: &str = "Choice";
 const BOSS: &str = "You (Boss)";
 const PARENT_LEFT: &str = "Someone who left. Select again.";
 const NO_HARNESS: &str = "No harness CLI found";
@@ -128,8 +125,7 @@ pub struct Form {
     threshold_edit: Editor,
     prompt_edit: Editor,
     menu: Option<Menu>,
-    menu_first: i32,
-    menu_drag: Drag,
+    menu_list: menu::Menu,
     scroll: i32,
     drag: Drag,
     skill_first: i32,
@@ -181,43 +177,6 @@ impl Ui {
         self.fill(Rect::at(x + 3 * p, y + p, p, 2 * p), color);
         self.fill(Rect::at(x, y + 3 * p, 5 * p, 4 * p), color);
         self.fill(Rect::at(x + 2 * p, y + 4 * p, p, 2 * p), hole);
-    }
-
-    /// A thin bar at the right end of an area, in rows or pixels. The pointer takes it in a wider space.
-    /// Returns true if the pointer is there.
-    fn thin_scroll(
-        &mut self,
-        area: Rect,
-        space: i32,
-        (visible, content): (i32, i32),
-        drag: &mut Drag,
-        first: &mut i32,
-    ) -> bool {
-        if content <= visible {
-            return false;
-        }
-        let space = space as f32;
-        let bar = Bar {
-            track: Rect::new(area.right() - space, area.y, space, area.height),
-            visible,
-            content,
-            minimum: self.line,
-        };
-        let hover = self.hovers(bar.track);
-        let thumb = self.scroll_bar(&bar, hover, drag, first);
-        self.thin_bar(thumb);
-        hover
-    }
-
-    /// Scroll rows with the wheel. Returns the number of visible rows.
-    fn wheel_rows(&self, area: Rect, height: i32, count: usize, first: &mut i32) -> i32 {
-        let count = count as i32;
-        let visible = (area.height as i32 / height).clamp(1, count.max(1));
-        if self.hovers(area) {
-            *first -= self.input.wheel_steps();
-        }
-        *first = (*first).clamp(0, (count - visible).max(0));
-        visible
     }
 }
 
@@ -302,8 +261,7 @@ impl Form {
             threshold_edit: Editor::default(),
             prompt_edit: Editor::default(),
             menu: None,
-            menu_first: 0,
-            menu_drag: Drag::default(),
+            menu_list: menu::Menu::default(),
             scroll: 0,
             drag: Drag::default(),
             skill_first: 0,
@@ -544,27 +502,9 @@ impl Form {
         enabled: bool,
     ) {
         let is_open = self.menu == Some(menu);
-        let active = is_open || (enabled && ui.hovers(area));
-        ui.sunken(area, active);
-        let (text, muted, cell) = (ui.theme.text, ui.theme.muted, ui.cell as f32);
-        let shows = enabled || is_open;
-        let label = Rect {
-            x: area.x + (ui.border + FIELD_PAD) as f32,
-            width: area.width - 3.0 * cell,
-            ..area
-        };
-        ui.label(value, label, if shows { text } else { muted });
-        if shows {
-            let arrow = Rect {
-                x: area.right() - 2.0 * cell,
-                width: cell,
-                ..area
-            };
-            ui.label(if is_open { "^" } else { "v" }, arrow, muted);
-        }
-        if enabled && ui.is_clicked(name, "", area) {
+        if ui.select_box(name, value, area, is_open, enabled) {
             self.menu = Some(menu);
-            self.menu_first = 0;
+            self.menu_list = menu::Menu::default();
         }
     }
 
@@ -696,59 +636,8 @@ impl Form {
             Menu::Model => models.iter().map(Model::name).collect(),
             Menu::Preset => presets.iter().map(|preset| preset.name.as_str()).collect(),
         };
-        let b = ui.border as f32;
-        let row_height = ui.line + MENU_LEADING;
-        let shown = names.len().clamp(1, MENU_ROWS) as i32;
-        let height = (shown * row_height) as f32;
-        let mut popup = Rect {
-            y: place.bottom(),
-            height: height + 2.0 * b,
-            ..place
-        };
-        if popup.bottom() > screen.bottom() {
-            popup.y = place.y - popup.height;
-        }
-        let wheel = Rect { height, ..popup };
-        ui.wheel_rows(wheel, row_height, names.len(), &mut self.menu_first);
-        let border = ui.theme.border_active;
-        ui.panel(popup, border);
-        let mut rows = popup.shrink(b);
-        let size = (shown, names.len() as i32);
-        let over_bar = ui.thin_scroll(
-            rows,
-            LIST_BAR_SPACE,
-            size,
-            &mut self.menu_drag,
-            &mut self.menu_first,
-        );
-        if size.1 > shown {
-            rows.width -= LIST_BAR_SPACE as f32;
-        }
-        let mut picked = None;
-        let first = self.menu_first;
-        for (i, name) in (0..shown).zip(names.iter().skip(first as usize)) {
-            let row = Rect {
-                y: rows.y + (i * row_height) as f32,
-                height: row_height as f32,
-                ..rows
-            };
-            let mut color = ui.theme.text;
-            if ui.hovers(row) {
-                let accent = ui.theme.accent;
-                ui.fill(row, accent);
-                color = ui.theme.heading;
-            }
-            let text = Rect {
-                x: row.x + FIELD_PAD as f32,
-                width: row.width - (2 * FIELD_PAD) as f32,
-                ..row
-            };
-            ui.label(name, text, color);
-            if ui.is_clicked(CHOICE, name, row) {
-                picked = Some((first + i) as usize);
-            }
-        }
-        if let Some(picked) = picked {
+        let answer = self.menu_list.update(ui, &names, place, screen);
+        if let Some(picked) = answer.picked {
             match menu {
                 Menu::Parent => self.parent = parents[picked],
                 Menu::Harness => self.choose_harness(source, harnesses[picked]),
@@ -759,8 +648,7 @@ impl Form {
                 }
             }
         }
-        let closes = (ui.input.clicked() && !over_bar) || ui.input.pressed(Key::KEY_ESCAPE);
-        if ui.accept && closes {
+        if answer.closes {
             self.menu = None;
         }
     }

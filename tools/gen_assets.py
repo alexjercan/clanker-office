@@ -32,9 +32,13 @@ GREEN = (74, 156, 84)
 GREEN_LIGHT = (124, 198, 96)
 GREEN_DARK = (42, 108, 74)
 RED = (208, 72, 72)
+RED_LIGHT = (232, 104, 98)
+RED_DARK = (158, 46, 56)
 BLUE = (76, 126, 206)
 BLUE_LIGHT = (140, 200, 240)
 YELLOW = (248, 208, 88)
+YELLOW_LIGHT = (255, 226, 130)
+YELLOW_DARK = (214, 166, 58)
 CYAN = (104, 224, 208)
 
 
@@ -671,6 +675,66 @@ def machine_cabinet(frame):
     return c
 
 
+def tickets(waiting, lit):
+    """The machine of the tickets. The room draws the number, the tray pile and the ticket that comes out."""
+    c = Canvas(64, 64)
+    lamp = YELLOW if waiting else GREEN_LIGHT
+    c.rect(30, 2, 4, 3, YELLOW if lit else STEEL_DARK)
+    if lit:
+        c.dot(31, 2, WHITE)
+    c.rounded(11, 5, 42, 31, RED)
+    c.rect(12, 6, 40, 2, RED_LIGHT)
+    c.rect(50, 8, 2, 27, RED_DARK)
+    # The plate shows three tickets.
+    c.rect(14, 9, 36, 6, PAPER)
+    c.rect(14, 14, 36, 1, STEEL)
+    for x in (18, 28, 38):
+        c.rect(x, 10, 8, 3, YELLOW_DARK)
+        c.rect(x + 1, 11, 4, 1, WHITE)
+    # The display, the speaker and the button.
+    c.rect(15, 17, 19, 11, DARK)
+    c.rect(16, 18, 17, 9, DARKER)
+    for y in range(18, 24, 2):
+        c.rect(38, y, 10, 1, RED_DARK)
+    c.rect(41, 25, 5, 3, lamp)
+    # The slot.
+    c.rect(16, 30, 30, 4, DARK)
+    c.rect(17, 31, 28, 2, SHADOW[:3])
+    # The console and its tray.
+    c.rounded(6, 36, 52, 24, RED)
+    c.rect(7, 36, 50, 2, RED_LIGHT)
+    c.rect(6, 40, 52, 1, RED_DARK)
+    c.rect(55, 41, 2, 17, RED_DARK)
+    c.rect(14, 42, 36, 15, DARK)
+    c.rect(15, 43, 34, 14, SHADOW[:3])
+    c.rect(12, 57, 40, 2, RED_DARK)
+    c.outline()
+    c.under(5, 54, 54, 10)
+    return c
+
+
+def ticket():
+    c = Canvas(22, 13)
+    brown = (140, 100, 40)
+    c.rect(0, 0, 22, 13, YELLOW)
+    c.rect(0, 0, 22, 1, YELLOW_LIGHT)
+    c.rect(0, 12, 22, 1, YELLOW_DARK)
+    for y, width in ((3, 14), (6, 16), (9, 12)):
+        c.rect(3, y, width, 1, brown)
+    c.rect(17, 9, 2, 1, RED)
+    return c
+
+
+def ticket_pile(count):
+    """The tickets in the tray, from the side."""
+    c = Canvas(28, 12)
+    for index, side in enumerate((0, 2, -1, 1, -2, 0)[:count]):
+        y = 10 - 2 * index
+        c.rect(2 + side, y, 24, 1, YELLOW_LIGHT if index % 2 else YELLOW)
+        c.rect(2 + side, y + 1, 24, 1, YELLOW_DARK)
+    return c
+
+
 def server_rack(frame):
     c = Canvas(64, 64)
     c.rounded(4, 5, 56, 55, DARK)
@@ -933,8 +997,8 @@ def sleep(letters):
 def file_icons():
     """The icons of the files at the printer, in the order of Office_File_Kind in office_ui_window.h."""
     size = 16
-    icons = [Canvas(size, size) for _ in range(10)]
-    other, web, image, video, audio, text, pdf, data, code, archive = icons
+    icons = [Canvas(size, size) for _ in range(11)]
+    other, web, image, video, audio, text, pdf, data, code, archive, folder = icons
     for page in (other, text, pdf):
         page.rect(3, 1, 10, 14, WHITE)
         page.rect(10, 1, 3, 3, (0, 0, 0, 0))
@@ -992,6 +1056,9 @@ def file_icons():
     for step in range(4):
         archive.rect(8 + step % 2, 5 + step, 1, 1, DARK)
     archive.rect(8, 9, 2, 3, STEEL_LIGHT)
+    folder.rect(1, 3, 6, 3, WOOD)
+    folder.rect(1, 5, 14, 9, YELLOW)
+    folder.rect(1, 5, 14, 1, WHITE)
     for icon in icons:
         icon.outline()
     return sheet(icons)
@@ -1092,6 +1159,9 @@ def assets():
         "machine_terminal.png": sheet([machine_terminal(frame) for frame in range(4)]),
         "machine_radar.png": sheet([machine_radar(frame) for frame in range(4)]),
         "machine_cabinet.png": sheet([machine_cabinet(frame) for frame in range(4)]),
+        "tickets.png": sheet([tickets(False, False), tickets(True, False), tickets(True, True)]),
+        "ticket.png": ticket(),
+        "ticket_pile.png": sheet([ticket_pile(count) for count in range(7)]),
         "server_rack.png": sheet([server_rack(frame) for frame in range(4)]),
         "printer.png": sheet([printer(frame) for frame in range(3)]),
         "water_dispenser.png": sheet([water_dispenser(frame) for frame in range(2)]),

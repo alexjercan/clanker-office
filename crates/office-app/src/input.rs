@@ -3,6 +3,7 @@
 //! Ctrl+A, x or a click on Send after some text have the same result as in fast frames.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 
 pub use raylib::consts::KeyboardKey as Key;
 
@@ -64,6 +65,8 @@ pub struct Poll {
     pub button_down: bool,
     pub mouse: Point,
     pub wheel: f32,
+    /// Files that the user dropped on the window.
+    pub files: Vec<PathBuf>,
     /// The modifiers that are down after the poll.
     pub modifiers: Modifiers,
 }
@@ -94,6 +97,7 @@ struct Wheel {
 pub struct Input {
     queue: VecDeque<Event>,
     repeats: Vec<Key>,
+    files: Vec<PathBuf>,
     wheel: f32,
     /// A touchpad can give parts of a step. This part waits until the step is complete.
     wheel_rest: f32,
@@ -121,6 +125,7 @@ struct Frame {
     /// `None` without a press or text.
     modifiers: Option<Modifiers>,
     wheel: Wheel,
+    files: Vec<PathBuf>,
 }
 
 impl Input {
@@ -180,6 +185,7 @@ impl Input {
         self.mouse = poll.mouse;
         self.button_down = poll.button_down;
         self.wheel += poll.wheel;
+        self.files.extend(poll.files);
         for key in poll.repeats {
             if !self.repeats.contains(&key) {
                 self.repeats.push(key);
@@ -204,6 +210,7 @@ impl Input {
                 steps: steps as i32,
             },
             button_down: self.frame.button_down && self.frame.release.is_none(),
+            files: std::mem::take(&mut self.files),
             ..Frame::default()
         };
         while let Some(event) = self.queue.front().copied() {
@@ -275,7 +282,7 @@ impl Input {
 
     /// Something for the next frame arrived, and the user expects an answer at once.
     pub fn has_news(&self) -> bool {
-        self.is_waiting() || self.wheel != 0.0 || !self.repeats.is_empty()
+        self.is_waiting() || self.wheel != 0.0 || !self.repeats.is_empty() || !self.files.is_empty()
     }
 
     /// The pointer moved after the last frame.
@@ -290,6 +297,19 @@ impl Input {
     /// Pressed, or repeated while the user holds it.
     pub fn step(&self, key: Key) -> bool {
         self.pressed(key) || self.frame.repeats.contains(&key)
+    }
+
+    /// Like `step`, but the controls that come later do not see the key any more.
+    pub fn take_key(&mut self, key: Key) -> bool {
+        let is_pressed = self.step(key);
+        self.frame.keys.retain(|other| *other != key);
+        self.frame.repeats.retain(|other| *other != key);
+        is_pressed
+    }
+
+    /// The files of a drop. Only one window gets them.
+    pub fn take_files(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.frame.files)
     }
 
     /// Return and Keypad Enter do the same thing everywhere.

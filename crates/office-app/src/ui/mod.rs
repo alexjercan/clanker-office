@@ -8,10 +8,12 @@ pub mod canvas;
 pub mod cards;
 pub mod chat;
 pub mod clock;
+pub mod composer;
 pub mod computer;
 pub mod controls;
 pub mod dialog;
 pub mod directory;
+pub mod document;
 pub mod editor;
 pub mod files;
 pub mod form;
@@ -20,11 +22,14 @@ pub mod inspector;
 pub mod jobs;
 pub mod lounge;
 pub mod markdown;
+pub mod menu;
 pub mod notice;
 pub mod paper;
+pub mod picker;
 pub mod prop;
 pub mod scroll;
 pub mod settings;
+pub mod tickets;
 pub mod toast;
 pub mod todos;
 pub mod tooltip;
@@ -37,6 +42,7 @@ use office_sim::map::Area;
 
 use crate::assets::{ICON_SIZE, Sheet};
 use crate::input::Input;
+use crate::preview::Pasted;
 use canvas::{BLACK, Canvas, Color, Draw, Picture, Point, Rect, Shade};
 use clock::Clock;
 use controls::Control;
@@ -141,6 +147,10 @@ pub struct Ui {
     pub copied: Option<String>,
     /// The file that the desktop must open in its default application.
     pub opened: Option<PathBuf>,
+    /// A visible editor can use an image of the clipboard. The window reads it for the next frame.
+    pub takes_images: bool,
+    /// An image that another thread took from the clipboard.
+    pub pasted: Option<Pasted>,
 }
 
 impl Ui {
@@ -150,6 +160,7 @@ impl Ui {
         self.controls.clear();
         self.copied = None;
         self.opened = None;
+        self.takes_images = false;
         self.accept = true;
         self.clip = None;
         self.width = screen.width;
@@ -400,6 +411,13 @@ impl Ui {
 
     pub fn button_height(&self) -> i32 {
         self.line + 2 * self.border
+    }
+
+    /// The place of an icon in the middle of the height of a row.
+    pub fn icon_area(&self, x: f32, row: Rect) -> Rect {
+        let size = self.icon_size();
+        let top = row.y + ((row.height as i32 - size) / 2) as f32;
+        Rect::new(x.trunc(), top, size as f32, size as f32)
     }
 
     /// The size of a 16-pixel icon next to text. Pixel art keeps whole pixels.

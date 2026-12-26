@@ -13,6 +13,7 @@ use office_core::api::{Command, FloorApi};
 use office_core::event::Activity;
 use office_core::resources::Resources;
 use office_core::theme::Themes;
+use office_sim::cues::Cue;
 use office_sim::map::{PropKind, TILE};
 use office_sim::sim::Worker;
 
@@ -44,6 +45,8 @@ pub struct Desktop {
     /// The last file for another program.
     pub opened: Option<PathBuf>,
     pub size: (i32, i32),
+    /// All sounds until now.
+    pub cues: Vec<Cue>,
 }
 
 impl Desktop {
@@ -61,6 +64,7 @@ impl Desktop {
             copied: None,
             opened: None,
             size: (960, 512),
+            cues: Vec::new(),
         }
     }
 
@@ -89,7 +93,7 @@ impl Desktop {
             ..Clock::default()
         };
         self.app.ui.input.begin_frame();
-        self.app.frame(&screen, clock);
+        self.cues.extend(self.app.frame(&screen, clock));
         if let Some(text) = &self.app.ui.copied {
             self.copied = Some(text.clone());
         }

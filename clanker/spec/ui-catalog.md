@@ -42,6 +42,7 @@ Related documents:
 9. [Shared UI primitives](#9-shared-ui-primitives)
 10. [Keyboard and mouse summary](#10-keyboard-and-mouse-summary)
 11. [Known gaps](#11-known-gaps)
+12. [Tickets](#12-tickets)
 
 ## 1. Main room
 
@@ -1386,6 +1387,9 @@ Loader status bar.
 | Lists | Up, Down, wheel | Move the selection, scroll |
 | Forms | Tab | Next field |
 | Whiteboard | Enter in the title | Save or add |
+| Ticket form | `@` after a space or at the start of a line | List of files |
+| List of files | Up, Down, Enter, Tab, Escape | Move, insert, close the list only |
+| Ticket form | Ctrl+V with an image, or a drop of files | Attach the files and insert them |
 | Directory | Tab, Right, Backspace, Enter | Change side, enter a folder, go up, open |
 | Text | Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V | Select all, copy, cut, paste |
 | Text | Left, Right, with Ctrl | Move by character, by word |
@@ -1407,3 +1411,87 @@ These states have a description from the source, but no screenshot:
 Not captured at all: a real GPU, a real monitor with a fractional scale, and
 Windows. Animation, sound, and fades cannot show in a still image. Their numbers
 are in [room-sim-assets.md](room-sim-assets.md).
+
+## 12. Tickets
+
+New in v2, so it has no reference picture. Source: `ui/tickets.rs`, `ui/composer.rs`,
+`ui/document.rs`, `ui/picker.rs`, `ui/menu.rs`. Case label: "TICKETS". Screen, theme
+colors and closing are the same as for the Whiteboard. This command draws all states
+in the 3 themes as `target/captures/v2/v2-tickets-*.png`:
+
+```fish
+nix develop .#ci --command tools/capture.sh
+```
+
+The window has only titles, field labels, buttons, the ticket, and texts for an error
+or a missing thing. Do not add counts, summaries, hints or explanations.
+
+### 12.1 Room
+
+The tooltip has "Tickets" and who gets them. A new ticket comes out of the machine. See [room-sim-assets.md](room-sim-assets.md#ticket-machine).
+
+### 12.2 List
+
+The toolbar has "New ticket" (primary), "Hide done" or "Show done", and the selector
+"Goes to": "Team lead (name)", each agent, "Nobody". The list at the left has 47% of
+the width and ends on the line of the buttons at the right. The newest ticket is at
+the top. A row has the mark, `#id title`, the source and the time.
+
+| Mark | Status | Color key |
+| --- | --- | --- |
+| `[*]` | New | `heading` |
+| `[~]` | Planning | `heading` |
+| `[>]` | Planned | `heading` |
+| `[x]` | Done | `heading` |
+| `[-]` | Declined | `heading` |
+| `[?]` | Needs you | `memo_in_border` |
+
+The titles of ended tickets are `muted`.
+
+Empty list: "No tickets." If all are hidden: "All tickets are done."
+
+### 12.3 Ticket
+
+The right side has the title, the tabs, the content and the buttons. "Delete..." is
+always there, with the question "Delete #N?", Keep and "Yes, delete".
+
+The tabs are New > Planning > Planned > Done. A tab that the ticket reached opens its
+view. The others are disabled. A finished tab has the mark `x`. If the agent refused
+the ticket or gave no result, the last tab is Declined or "Needs you".
+
+| Tab | Content | Button |
+| --- | --- | --- |
+| New | From, and for the browser also Page and Element. The text with its images. The attachments | Edit, only while the ticket is new |
+| Planning | Taken, "Working" or "Worked" for a time, and the steps with their times | "Open chat with <name>" |
+| Planned | When, a progress bar, and the to-dos as a tree with marks and agents | "Show on whiteboard" |
+| Done | When, and the same to-dos | "Show on whiteboard" |
+| Declined, "Needs you" | Who, when, and the reason | "Try again" |
+
+- An image of the text shows in its place. Another file is a small button that opens
+  it. A link to a file that is not there shows "Missing attachment: <name>".
+- A line of the text is also a line of the view.
+- Steps that the transcript lost: "The transcript does not have these steps any more."
+- In a low window, the metadata scrolls with the text.
+- A to-do of a ticket has "Show ticket" on the Whiteboard. The form there keeps its
+  changes.
+
+### 12.4 Editor
+
+"New ticket" and Edit show the same form: Title, Description with "Write" and
+"Preview", the attachments with `x`, "Attach...", Cancel, and "Create ticket" or Save.
+The button needs a title. While the engine copies the files, the form is disabled. An
+error shows at the bottom of the window, and the form stays. The draft stays in memory
+if the window closes.
+
+| Action | Result |
+| --- | --- |
+| Type `@`, but not inside of a word | A list of the attachments and "+ Attach another file...". More letters filter it |
+| Click an attachment | Insert it at the cursor |
+| Drop files on the window | Attach and insert them. Without an open form, it opens a new one |
+| Paste an image | Attach it as `image.png` and insert it |
+| "Attach..." | Attach a file. The text stays the same |
+| `x` of an attachment | Remove it. If the text has it: "The text still uses <name>." |
+
+An image gets `![name](attachment:name)`, and another file gets
+`[name](attachment:name)`. The file picker has a path field, "Up" and the entries of
+the folder.

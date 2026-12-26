@@ -17,6 +17,7 @@ mod printer;
 mod rack;
 mod scenes;
 mod settings;
+mod tickets;
 mod whiteboard;
 
 use std::error::Error;
@@ -57,6 +58,7 @@ use crate::printer::{PRINTER_SCENES, RETENTION};
 use crate::rack::RACK_SCENES;
 use crate::scenes::{NEW_SCENES, Pose, SCENES, Scene, Stage, Stand, Step};
 use crate::settings::{SETTINGS_ERRORS, SETTINGS_SCENES};
+use crate::tickets::{TICKET_ROOMS, TICKET_SCENES};
 use crate::whiteboard::WHITEBOARD_SCENES;
 
 const FIT: &str = "--fit";
@@ -476,6 +478,20 @@ impl<'a> Shot<'a> {
                     ..Poll::default()
                 }),
                 Step::Key(key) => self.app.ui.input.push(Event::Key { key, modifiers }),
+                Step::Folder => {
+                    let files = self.stage.files.as_ref().expect("the scene has files");
+                    for c in files.path().to_string_lossy().chars() {
+                        self.app.ui.input.push(Event::Text(c));
+                    }
+                }
+                Step::Drop(names) => {
+                    let files = self.stage.files.as_ref().expect("the scene has files");
+                    self.app.ui.input.add(Poll {
+                        mouse: self.app.ui.input.pointer(),
+                        files: names.iter().map(|name| files.path().join(name)).collect(),
+                        ..Poll::default()
+                    });
+                }
                 Step::Hear(text) => self.stage.settings.say(text),
             }
             self.frame(studio, self.time, SETTLE);
@@ -660,6 +676,8 @@ fn all_scenes() -> impl Iterator<Item = &'static Scene> {
         .chain(NEW_SCENES)
         .chain(DIALOG_SCENES)
         .chain(MACHINE_SCENES)
+        .chain(TICKET_ROOMS)
+        .chain(TICKET_SCENES)
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -698,7 +716,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             continue;
         }
         let file = format!("{}.png", scene.name);
-        let mut new_scenes = NEW_SCENES.iter().chain(DIALOG_SCENES).chain(MACHINE_SCENES);
+        let mut new_scenes = NEW_SCENES
+            .iter()
+            .chain(DIALOG_SCENES)
+            .chain(MACHINE_SCENES)
+            .chain(TICKET_ROOMS)
+            .chain(TICKET_SCENES);
         if new_scenes.any(|new| new.name == scene.name) {
             if !is_fit {
                 let mut shot = Shot::new(&studio, scene, Layout::Second);

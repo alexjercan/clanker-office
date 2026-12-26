@@ -1,5 +1,7 @@
 //! Buttons, lists, scroll areas and fields for the windows.
 
+use std::ops::Range;
+
 use office_core::theme::ThemeColors;
 
 use super::canvas::{Color, Point, Rect, Shade};
@@ -103,12 +105,16 @@ impl List {
     }
 }
 
+/// Finds the parts of a text with the color of a heading.
+type Marks = fn(&str) -> Vec<Range<usize>>;
+
 struct Field<'a> {
     name: &'a str,
     area: Rect,
     shape: Shape,
     enter_adds_line: bool,
     placeholder: &'a str,
+    marks: Option<Marks>,
 }
 
 impl Ui {
@@ -287,13 +293,25 @@ impl Ui {
         keys: bool,
         state: &mut ListState,
     ) -> List {
-        let b = self.border;
-        let mut rows = area.shrink(b as f32);
-        let row_height = if buttons {
-            self.button_height() + 2 * b
+        let height = if buttons {
+            self.button_height() + 2 * self.border
         } else {
             self.line
         };
+        self.high_list(area, count, height, keys, state)
+    }
+
+    /// The same with any height of the rows.
+    pub fn high_list(
+        &mut self,
+        area: Rect,
+        count: usize,
+        row_height: i32,
+        keys: bool,
+        state: &mut ListState,
+    ) -> List {
+        let b = self.border;
+        let mut rows = area.shrink(b as f32);
         let count = count as i32;
         let visible = (rows.height as i32 / row_height).clamp(1, count.max(1));
         self.sunken(area, false);
@@ -424,7 +442,7 @@ impl Ui {
         mut text: Text,
         field: &Field,
         follow: Option<&mut bool>,
-    ) {
+    ) -> Layout {
         let (area, border) = (field.area, self.border);
         let mut layout = Layout::default();
         let place = (area.x + border as f32, area.y as i32);
@@ -447,7 +465,9 @@ impl Ui {
             *follow = editor.top >= layout.last_top();
         }
         self.sunken(area, editor.focused);
+        layout.marks = field.marks.map_or_else(Vec::new, |marks| marks(text.get()));
         editor.draw(self, &layout, text.get(), field.placeholder, true);
+        layout
     }
 
     /// A field with one line.
@@ -466,6 +486,7 @@ impl Ui {
             shape: Shape::Line { height },
             enter_adds_line: false,
             placeholder,
+            marks: None,
         };
         self.framed_field(editor, Text::Edit(text), &field, None);
     }
@@ -486,8 +507,33 @@ impl Ui {
             shape: Shape::Area { height },
             enter_adds_line: true,
             placeholder,
+            marks: None,
         };
         self.framed_field(editor, Text::Edit(text), &field, None);
+    }
+
+    /// The same with marked parts. Returns the place of a position of the text.
+    pub fn marked_field(
+        &mut self,
+        name: &str,
+        editor: &mut Editor,
+        text: &mut String,
+        area: Rect,
+        marks: Marks,
+        at: impl FnOnce(&Editor, &str) -> Option<usize>,
+    ) -> Option<Rect> {
+        let height = area.height as i32;
+        let field = Field {
+            name,
+            area,
+            shape: Shape::Area { height },
+            enter_adds_line: true,
+            placeholder: "",
+            marks: Some(marks),
+        };
+        let layout = self.framed_field(editor, Text::Edit(text), &field, None);
+        let at = at(editor, text)?;
+        editor.place_of(self, &layout, text, at)
     }
 
     /// A field for a message. Shift+Enter starts a new line. Returns true for Enter.
@@ -506,6 +552,7 @@ impl Ui {
             shape: Shape::Area { height },
             enter_adds_line: false,
             placeholder,
+            marks: None,
         };
         self.framed_field(editor, Text::Edit(text), &field, None);
         self.accept && editor.focused && !self.input.shift() && self.input.enter()
@@ -527,6 +574,7 @@ impl Ui {
             shape: Shape::Area { height },
             enter_adds_line: true,
             placeholder: "",
+            marks: None,
         };
         self.framed_field(editor, Text::Read(text), &field, follow);
     }

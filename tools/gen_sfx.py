@@ -115,6 +115,12 @@ SOUNDS = {
                 noise(0.17, attack=0.05, decay=1.2, band=(900, 2100), resonance=2),
                 tone("triangle", (190, 260), 0.17, attack=0.04, decay=1.2, gain=0.35)),
         noise(0.014, at=0.185, low=1400, gain=0.7), noise(0.018, at=0.4, low=1100, gain=0.9)]),
+    # A small bell, a ticket that comes out in steps, and its fall into the tray.
+    "ticket_print": (0.11, [
+        tone("sine", 2093, 0.3, decay=6, fm=(3, 0.5), gain=0.5),
+        *repeat([(0.12, 1, 0.8), (0.2, 1.05, 0.8), (0.28, 1.1, 0.8), (0.36, 1.15, 0.8)],
+                noise(0.05, attack=0.01, decay=2, band=(1500, 2300), resonance=2)),
+        noise(0.03, at=1.2, low=900, gain=0.7)]),
     "server_beep": (0.075, [
         tone("sine", 1865, 0.05, decay=0.5), tone("sine", 1865, 0.05, at=0.09, decay=0.5),
         tone("sine", 2489, 0.09, at=0.18, decay=2)]),

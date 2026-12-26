@@ -4,8 +4,9 @@ use office_core::agent::{AgentSummary, Away, AwayReason, ProcessState, TurnState
 use office_core::api::{AgentView, FloorView};
 use office_core::ids::MachineId;
 use office_core::job::{JobState, JobView, duration_text};
-use office_core::machine::MachineStatus;
+use office_core::machine::{Bay, MachineStatus};
 use office_core::theme::ThemeColors;
+use office_core::ticket::TicketHandler;
 use office_core::todo::TodoStatus;
 use office_sim::map::PropKind;
 use office_sim::sim::{Sim, Worker};
@@ -217,6 +218,10 @@ impl Tooltip {
             PropKind::Desk(desk) => tooltip.desk(facts, desk.get()),
             PropKind::Whiteboard => tooltip.whiteboard(facts),
             PropKind::ServerRack => tooltip.server_rack(facts),
+            PropKind::Machine(_, bay) if *bay == Bay::TICKETS => {
+                tooltip.tickets(facts);
+                return tooltip;
+            }
             PropKind::Machine(id, _) => tooltip.machine(facts, id),
             _ => {
                 let mut name = prop_name(kind).to_owned();
@@ -369,6 +374,21 @@ impl Tooltip {
         if count == 0 {
             self.line(theme.muted, "No jobs");
         }
+    }
+
+    fn tickets(&mut self, facts: &Facts) {
+        let (theme, tickets) = (facts.theme, &facts.floor.tickets);
+        self.line(theme.heading, "Tickets");
+        let agent = tickets.handler_agent.and_then(|id| facts.floor.agent(id));
+        let name = agent.map(|agent| agent.summary.name.as_str());
+        self.line(
+            theme.text,
+            match (name, tickets.handler) {
+                (None, _) => "Goes to nobody".to_owned(),
+                (Some(name), TicketHandler::TeamLead) => format!("Goes to {name} (team lead)"),
+                (Some(name), _) => format!("Goes to {name}"),
+            },
+        );
     }
 
     fn machine(&mut self, facts: &Facts, id: &MachineId) {

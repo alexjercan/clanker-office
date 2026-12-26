@@ -1,5 +1,8 @@
 //! The window and its frames.
 
+use std::fmt::Display;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use jiff::tz::TimeZone;
@@ -14,6 +17,7 @@ use raylib::prelude::{
 use crate::app::App;
 use crate::desktop::Desktop;
 use crate::input::{Input, Key, Modifiers, Poll};
+use crate::preview::Pasted;
 use crate::render::{RenderError, Renderer};
 use crate::sound::Sounds;
 use crate::ui::canvas::{Canvas, Point};
@@ -31,6 +35,8 @@ const POLL: Duration = Duration::from_millis(5);
 /// Draw the same picture again, because Raylib does not tell when the window lost it.
 const REFRESH: Duration = Duration::from_secs(1);
 const NO_TEXT: &str = "The clipboard has no text.";
+const NO_CONTENT: &str = "The clipboard has no text and no image.";
+const PASTE_STOPPED: &str = "the thread stopped";
 const ERROR_TEXT_SIZE: i32 = 20;
 const ERROR_COLOR: RaylibColor = RaylibColor::new(0xff, 0xdd, 0x33, 0xff);
 const BACKGROUND: RaylibColor = RaylibColor::new(0x18, 0x18, 0x18, 0xff);
@@ -73,6 +79,10 @@ pub fn poll(window: &mut RaylibHandle) -> Poll {
         modifiers,
         ..Poll::default()
     };
+    if window.is_file_dropped() {
+        let files = window.load_dropped_files();
+        poll.files = files.paths().iter().map(PathBuf::from).collect();
+    }
     while let Some(key) = window.get_key_pressed() {
         poll.keys.push(key);
     }
@@ -163,20 +173,60 @@ fn wait(window: &mut RaylibHandle, input: &mut Input, since: Instant, is_idle: b
 struct Outside {
     sounds: Sounds,
     desktop: Desktop,
+    /// Another thread reads an image from the clipboard.
+    pasting: Option<Receiver<Result<Pasted, String>>>,
+}
+
+fn paste_error(error: impl Display) -> String {
+    format!("Could not paste: {error}")
+}
+
+/// Raylib waits for the owner of the clipboard in the thread of the window. An image can be large, and the
+/// owner can be slow, so this is the work of another thread.
+fn read_image() -> Receiver<Result<Pasted, String>> {
+    let (sender, receiver) = channel();
+    std::thread::spawn(move || {
+        let image = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_image());
+        let image = match image {
+            Ok(image) => {
+                let (width, height) = (image.width as u32, image.height as u32);
+                Pasted::new(width, height, image.bytes.into_owned()).map_err(paste_error)
+            }
+            Err(arboard::Error::ContentNotAvailable) => Err(NO_CONTENT.to_owned()),
+            Err(error) => Err(paste_error(error)),
+        };
+        // The window can be closed already.
+        let _ = sender.send(image);
+    });
+    receiver
 }
 
 impl Outside {
+    fn take_image(&mut self, app: &mut App) -> Option<Pasted> {
+        let image = match self.pasting.as_ref()?.try_recv() {
+            Ok(image) => image,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err(paste_error(PASTE_STOPPED)),
+        };
+        self.pasting = None;
+        image.map_err(|error| app.notice(error)).ok()
+    }
+
     /// Give the next events to the app, and do what it wants.
     fn frame(&mut self, window: &mut RaylibHandle, app: &mut App, screen: &Screen, clock: Clock) {
         app.ui.input.begin_frame();
         app.ui.clipboard = None;
         if app.ui.input.wants_paste() && !app.ui.input.keys_are_commands {
             match window.get_clipboard_text() {
-                Ok(text) if text.is_empty() => app.notice(NO_TEXT.to_owned()),
-                Ok(text) => app.ui.clipboard = Some(text),
-                Err(error) => app.notice(format!("Could not paste: {error}")),
+                Ok(text) if !text.is_empty() => app.ui.clipboard = Some(text),
+                Ok(_) | Err(_) if app.ui.takes_images => {
+                    self.pasting.get_or_insert_with(read_image);
+                }
+                Ok(_) => app.notice(NO_TEXT.to_owned()),
+                Err(error) => app.notice(paste_error(error)),
             }
         }
+        app.ui.pasted = self.take_image(app);
         let cues = app.frame(screen, clock);
         if let Some(problem) = self.sounds.play(window, &cues) {
             app.notice(problem);
@@ -207,6 +257,7 @@ pub fn run(
     let mut outside = Outside {
         sounds: Sounds::new(resources),
         desktop: Desktop::default(),
+        pasting: None,
     };
     let start = Instant::now();
     let mut last = start;

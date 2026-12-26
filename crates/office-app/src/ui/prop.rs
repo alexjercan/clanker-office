@@ -2,7 +2,7 @@
 
 use office_core::agent::AgentSummary;
 use office_core::api::{Command, Outcome};
-use office_core::ids::AgentId;
+use office_core::ids::{AgentId, TicketId, TodoId};
 use office_sim::sim::Sim;
 
 use super::canvas::Rect;
@@ -12,7 +12,8 @@ use super::files::Files;
 use super::inspector::Inspector;
 use super::jobs::Jobs;
 use super::lounge::Lounge;
-use super::todos::Board;
+use super::tickets::Tickets;
+use super::todos::{Board, UNSAVED};
 use super::{GAP, Ui};
 use crate::input::Key;
 
@@ -25,6 +26,7 @@ const PRINTER: &str = "PRINTER";
 const SERVER_RACK: &str = "SERVER RACK";
 const LOUNGE: &str = "OFFICE LOUNGE TERMINAL";
 const MACHINE: &str = "MACHINE";
+const TICKETS: &str = "TICKETS";
 
 /// The line at the bottom of a window.
 #[derive(Clone, Debug, Default)]
@@ -100,6 +102,7 @@ pub fn agent_name<'a>(place: &Place<'a>, id: AgentId) -> Option<&'a str> {
 pub struct Memory {
     pub board: Board,
     pub lounge: Lounge,
+    pub tickets: Tickets,
 }
 
 #[derive(Debug)]
@@ -108,6 +111,7 @@ pub enum Page {
     Printer(Files),
     ServerRack(Jobs),
     CoffeeTable,
+    Tickets,
     Machine(Box<Inspector>),
 }
 
@@ -118,9 +122,27 @@ impl Page {
             Self::Printer(_) => PRINTER,
             Self::ServerRack(_) => SERVER_RACK,
             Self::CoffeeTable => LOUNGE,
+            Self::Tickets => TICKETS,
             Self::Machine(_) => MACHINE,
         }
     }
+}
+
+/// Another window that a page opens in its place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Go {
+    Chat(AgentId),
+    Whiteboard(TodoId),
+    Ticket(TicketId),
+}
+
+/// What happens after a frame of a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    Stay,
+    Close,
+    /// Close it, and open the computer of the agent.
+    Chat(AgentId),
 }
 
 /// The parts of a window for its page.
@@ -130,6 +152,8 @@ pub struct Frame<'a, 'b> {
     pub header: Rect,
     pub body: Rect,
     pub message: &'a mut Message,
+    /// The page writes the next window here.
+    pub go: &'a mut Option<Go>,
 }
 
 /// An open window.
@@ -159,8 +183,12 @@ impl Prop {
     }
 
     /// Another thread still reads a file for the window.
-    pub fn is_loading(&self) -> bool {
-        matches!(&self.page, Page::Printer(files) if files.is_loading())
+    pub fn is_loading(&self, memory: &Memory) -> bool {
+        match &self.page {
+            Page::Printer(files) => files.is_loading(),
+            Page::Tickets => memory.tickets.is_loading(),
+            _ => false,
+        }
     }
 
     /// Call it when the window goes away.
@@ -170,16 +198,20 @@ impl Prop {
         }
     }
 
-    /// Draw the window. Returns false if it must close.
-    pub fn update(&mut self, ui: &mut Ui, place: &Place, sim: &Sim, memory: &mut Memory) -> bool {
+    /// Draw the window.
+    pub fn update(&mut self, ui: &mut Ui, place: &Place, sim: &Sim, memory: &mut Memory) -> Next {
         let accept = ui.accept && !self.opening;
         self.opening = false;
         ui.accept = accept;
         let gap = GAP as f32;
         let mut closes = accept && ui.input.pressed(Key::KEY_ESCAPE);
-        if closes && matches!(self.page, Page::Whiteboard) {
+        if closes {
             // Escape answers an open question first.
-            closes = !memory.board.keep();
+            closes = match self.page {
+                Page::Whiteboard => !memory.board.keep(),
+                Page::Tickets => !memory.tickets.keep(),
+                _ => true,
+            };
         }
         let label = self.page.label();
         let case = ui.case(label, SCREEN_COLUMNS * ui.cell, SCREEN_ROWS * ui.line);
@@ -195,12 +227,14 @@ impl Prop {
             height: ui.line as f32,
             ..content
         };
+        let mut go = None;
         let frame = Frame {
             place,
             sim,
             header,
             body: Rect::new(content.x, top, content.width, line.y - gap - top),
             message: &mut self.message,
+            go: &mut go,
         };
         let mut stays = true;
         match &mut self.page {
@@ -208,12 +242,37 @@ impl Prop {
             Page::Printer(files) => files.update(ui, frame),
             Page::ServerRack(jobs) => jobs.update(ui, frame),
             Page::CoffeeTable => memory.lounge.update(ui, frame),
+            Page::Tickets => memory.tickets.update(ui, frame),
             Page::Machine(inspector) => stays = inspector.update(ui, frame),
         }
         self.message.draw(ui, line);
         ui.scanlines(case.screen);
         let outside = ui.input.clicked() && !case.outer.contains(ui.input.mouse());
         ui.accept = true;
-        stays && !closes && !(accept && outside)
+        if !stays || closes || (accept && outside) {
+            return Next::Close;
+        }
+        match go {
+            None => Next::Stay,
+            Some(Go::Chat(agent)) => Next::Chat(agent),
+            Some(Go::Whiteboard(todo)) => {
+                self.turn_to(Page::Whiteboard);
+                if !memory.board.open(todo) {
+                    self.message.error(UNSAVED);
+                }
+                Next::Stay
+            }
+            Some(Go::Ticket(ticket)) => {
+                self.turn_to(Page::Tickets);
+                memory.tickets.show(ticket);
+                Next::Stay
+            }
+        }
+    }
+
+    /// The same case shows another page. The click of this frame must not use its controls.
+    fn turn_to(&mut self, page: Page) {
+        self.page = page;
+        self.message.clear();
     }
 }

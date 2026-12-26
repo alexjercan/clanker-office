@@ -1,9 +1,10 @@
 //! The content of a file that an agent presented. Another thread reads it, so that no frame waits.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,7 +12,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
 use std::time::SystemTime;
 
-use image::ImageReader;
+use image::{ImageError, ImageFormat, ImageReader, RgbaImage};
 
 /// The viewer shows the start of a longer text, and tells the user.
 const TEXT_LIMIT: u64 = 64 * 1024;
@@ -29,6 +30,8 @@ const BINARY: &str = "No preview available for binary or non-UTF-8 data.";
 const LARGE_FILE: &str = "Image exceeds the preview size limit.";
 const LARGE_IMAGE: &str = "Image exceeds preview dimensions.";
 const BAD_IMAGE: &str = "Could not decode image.";
+const BAD_PIXELS: &str = "The image of the clipboard is not complete.";
+const KILO: u64 = 1024;
 const VIDEO: &str = "Click Open to play this video.";
 
 /// The type of a file for the user. The order is the one of the icons.
@@ -278,7 +281,11 @@ fn read_image(file: File, size: u64) -> Preview {
     if file.take(IMAGE_LIMIT + 1).read_to_end(&mut bytes).is_err() {
         return Preview::note(Some(size), NOT_READ);
     }
-    let reader = || ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format();
+    decode(&bytes, size)
+}
+
+fn decode(bytes: &[u8], size: u64) -> Preview {
+    let reader = || ImageReader::new(Cursor::new(bytes)).with_guessed_format();
     let dimensions = reader().ok().and_then(|image| image.into_dimensions().ok());
     let Some((width, height)) = dimensions else {
         return Preview::note(Some(size), BAD_IMAGE);
@@ -341,6 +348,11 @@ impl Previewer {
         self.loads.is_some() && self.preview.is_none()
     }
 
+    /// The last state, without a new load.
+    pub fn preview(&self) -> Option<&Preview> {
+        self.preview.as_ref()
+    }
+
     /// Call it in each frame. `None` while the file loads for the first time.
     pub fn show(&mut self, path: &Path, elapsed: f64) -> Option<&Preview> {
         if self.path != path {
@@ -380,9 +392,78 @@ impl Previewer {
     }
 }
 
+/// The previews of all files of a text.
+#[derive(Debug, Default)]
+pub struct Gallery(BTreeMap<PathBuf, Previewer>);
+
+impl Gallery {
+    /// Call it in each frame with all files. Another file goes away.
+    pub fn show<'a>(&mut self, paths: impl IntoIterator<Item = &'a Path>, elapsed: f64) {
+        let mut old = std::mem::take(&mut self.0);
+        for path in paths {
+            let mut previewer = old.remove(path).unwrap_or_default();
+            previewer.show(path, elapsed);
+            self.0.insert(path.to_owned(), previewer);
+        }
+    }
+
+    /// `None` while the file loads for the first time.
+    pub fn get(&self, path: &Path) -> Option<&Preview> {
+        self.0.get(path)?.preview()
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.0.values().any(Previewer::is_loading)
+    }
+}
+
+/// An image from the clipboard. It has no file yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pasted {
+    pub png: Vec<u8>,
+    pub preview: Preview,
+}
+
+impl Pasted {
+    /// The pixels have 4 bytes. It is slow, so do not call it in the thread of the window.
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Result<Self, String> {
+        let image = RgbaImage::from_raw(width, height, rgba).ok_or(BAD_PIXELS)?;
+        let mut png = Cursor::new(Vec::new());
+        let error = |error: ImageError| error.to_string();
+        image.write_to(&mut png, ImageFormat::Png).map_err(error)?;
+        let png = png.into_inner();
+        let preview = decode(&png, png.len() as u64);
+        Ok(Self { png, preview })
+    }
+}
+
+/// A short size for the user, such as "48 KB".
+pub fn size_text(bytes: u64) -> String {
+    match bytes {
+        ..KILO => format!("{bytes} B"),
+        _ if bytes < KILO * KILO => format!("{} KB", (bytes + KILO / 2) / KILO),
+        _ => format!("{:.1} MB", bytes as f64 / (KILO * KILO) as f64),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pasted_image_becomes_a_png_with_a_preview() {
+        let pasted = Pasted::new(3, 2, vec![0x80; 24]).unwrap();
+        assert_eq!(pasted.preview.dimensions, Some((3, 2)));
+        assert_eq!(pasted.preview.size, Some(pasted.png.len() as u64));
+        assert!(matches!(pasted.preview.content, Content::Image(_)));
+        assert!(Pasted::new(3, 2, vec![0; 5]).is_err());
+    }
+
+    #[test]
+    fn a_size_is_short() {
+        let texts = [0, 1023, 1024, 48 * 1024 + 600, 5 * 1024 * 1024 / 2].map(size_text);
+        assert_eq!(texts, ["0 B", "1023 B", "1 KB", "49 KB", "2.5 MB"]);
+    }
 
     fn read(path: &Path) -> Preview {
         load(path, None).unwrap().1

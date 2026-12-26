@@ -286,6 +286,18 @@ impl Screen {
     }
 }
 
+/// Another program that has this data in the clipboard.
+pub fn clipboard(screen: &Screen, arguments: &[&str], data: &[u8]) -> Running {
+    let mut command = Command::new("xclip");
+    // It stays in the foreground, so that the test can stop it.
+    command.args(["-quiet", "-selection", "clipboard", "-in"]);
+    command.args(arguments).env("DISPLAY", &screen.display);
+    let command = command.stdin(Stdio::piped()).stderr(Stdio::null());
+    let mut owner = Running(command.spawn().unwrap());
+    owner.0.stdin.take().unwrap().write_all(data).unwrap();
+    owner
+}
+
 /// The processor time of a process in seconds.
 pub fn processor_time(process: u32) -> f64 {
     let text = fs::read_to_string(format!("/proc/{process}/stat")).unwrap();
