@@ -636,6 +636,7 @@ impl State {
         let failed = !completed && !cancelled && agent.turn == TurnState::Active;
         if stopped {
             self.fail_ticket(id, text::TICKET_STOPPED);
+            self.stop_report(id);
         } else if failed {
             let reason = error.as_deref().unwrap_or(text::TICKET_UNUSUAL);
             self.fail_ticket(id, reason);

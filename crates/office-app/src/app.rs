@@ -17,6 +17,7 @@ use office_sim::map::{PropKind, RoomMap, View};
 use office_sim::sim::{Gathering, Sim};
 
 use crate::input::Key;
+use crate::mailbox::{MailLook, Mailbox};
 use crate::room::{Nameplates, Room, Target};
 use crate::start::{Decision, Opening};
 use crate::ticket_printer::{Look, TicketPrinter};
@@ -58,6 +59,7 @@ struct Floor {
     cues: RoomCues,
     toasts: Toasts,
     tickets: TicketPrinter,
+    mailbox: Mailbox,
     plates: Nameplates,
     bubble: Option<Bubble>,
     computer: Option<Computer>,
@@ -92,6 +94,7 @@ impl Floor {
             cues: RoomCues::default(),
             toasts: Toasts::default(),
             tickets: TicketPrinter::default(),
+            mailbox: Mailbox::default(),
             plates: Nameplates::default(),
             bubble: None,
             computer: None,
@@ -161,8 +164,17 @@ impl Floor {
             if self.tickets.update(&self.view, elapsed) {
                 cues.push(Cue::TicketPrint);
             }
+            for mail in self.sim.take_letters() {
+                self.mailbox.add(mail);
+            }
+            let carried = self.sim.carried_letters();
+            if self.mailbox.update(&self.view, carried, elapsed) {
+                cues.push(Cue::MailDrop);
+            }
         } else {
             self.tickets.clear();
+            self.mailbox.clear();
+            self.sim.take_letters();
         }
         cues
     }
@@ -232,6 +244,10 @@ impl Floor {
             Some(other) if other.inspector == machine::Inspector::Tickets => {
                 self.memory.tickets.open();
                 self.prop = Some(Prop::open(Page::Tickets));
+            }
+            Some(other) if other.inspector == machine::Inspector::Mail => {
+                self.memory.mails.open();
+                self.prop = Some(Prop::open(Page::Mail));
             }
             Some(_) => {
                 self.prop = Some(Prop::open(Page::Machine(Box::new(Inspector::open(
@@ -391,6 +407,7 @@ impl App {
         floor.is_some_and(|floor| {
             floor.sim.is_moving()
                 || floor.tickets.is_moving()
+                || floor.mailbox.is_moving()
                 || floor.bubble.is_some()
                 || floor.has_window()
         }) || self.has_start_window()
@@ -554,12 +571,14 @@ impl App {
     fn draw_floor(&mut self, floor: &mut Floor, seconds: f32) -> Tooltip {
         let view = View::fit(self.ui.width, self.ui.height);
         let tickets = floor.tickets.look(&floor.view, self.ui.clock.elapsed);
+        let mails = floor.mailbox.look(self.ui.clock.elapsed);
         floor.plates = Room {
             ui: &mut self.ui,
             view,
             floor: &floor.view,
             sim: &floor.sim,
             tickets,
+            mails,
         }
         .draw();
         self.handle_keys(floor);
@@ -579,10 +598,12 @@ impl App {
             floor: &floor.view,
             sim: &floor.sim,
             tickets,
+            mails,
         }
         .badges();
         let map = floor.sim.map();
         floor.tickets.draw(&mut self.ui, view, map);
+        floor.mailbox.draw(&mut self.ui, view, map);
         floor.toasts.draw(&mut self.ui, view, &floor.sim);
         if let Some(mut bubble) = floor.bubble.take() {
             // A window above the bubble gets the input.
@@ -712,6 +733,7 @@ impl App {
             floor: &floor.view,
             sim: &floor.sim,
             tickets: Look::default(),
+            mails: MailLook::default(),
         };
         let target = room.target(&floor.plates, mouse);
         let facts_clock = room.ui.clock.clone();

@@ -6,6 +6,7 @@ pub mod banner;
 pub mod bubble;
 pub mod canvas;
 pub mod cards;
+pub mod chain;
 pub mod chat;
 pub mod clock;
 pub mod composer;
@@ -21,6 +22,7 @@ pub mod history;
 pub mod inspector;
 pub mod jobs;
 pub mod lounge;
+pub mod mails;
 pub mod markdown;
 pub mod menu;
 pub mod notice;
@@ -137,8 +139,8 @@ pub struct Ui {
     pub fade_step: f32,
     /// The controls take the input of this frame.
     pub accept: bool,
-    /// The visible part of the controls that follow.
-    clip: Option<Rect>,
+    /// The visible part of the controls that follow. The last one is the smallest.
+    clips: Vec<Rect>,
     /// The visible controls that accept a click, for tests.
     pub controls: Vec<Control>,
     /// The text of the clipboard, if `Input::wants_paste` is true.
@@ -162,7 +164,7 @@ impl Ui {
         self.opened = None;
         self.takes_images = false;
         self.accept = true;
-        self.clip = None;
+        self.clips.clear();
         self.width = screen.width;
         self.height = screen.height;
         self.size = text_size(screen.scale);

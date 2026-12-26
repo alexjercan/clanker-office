@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use office_core::api::{Command, FileChange};
-use office_core::ids::{FileId, TicketId};
+use office_core::ids::{FileId, MailId, TicketId};
+use office_core::mail::MailView;
 use office_core::printer::{FileData, FileView, NewFile};
 
 use super::canvas::{self, Draw, Picture, Rect};
@@ -32,7 +33,7 @@ const FILES_PERCENT: f32 = 48.0;
 const TICKET_COLUMNS: i32 = 5;
 const LEADING: i32 = 7;
 const NAME_ROWS: usize = 2;
-/// More tickets scroll.
+/// More tickets and mails scroll.
 const USE_ROWS: usize = 3;
 const OPEN: &str = "Open";
 const COPY_PATH: &str = "Copy path";
@@ -50,6 +51,7 @@ const SIZE: &str = "Size";
 const UNTIL: &str = "Until";
 const USED_IN: &str = "Used in";
 const NEXT_USE: &str = ", ";
+const MAIL: &str = "Mail";
 /// A row of the list.
 pub const FILE: &str = "File";
 
@@ -70,17 +72,17 @@ pub struct Files {
     adding: Vec<Adding>,
 }
 
-/// The scroll position of the tickets of a file, in rows.
+/// The scroll position of the tickets and the mails of a file, in rows.
 #[derive(Debug, Default)]
 struct Uses {
     first: i32,
     drag: Drag,
 }
 
-/// A ticket of the selected file.
+/// A ticket or a mail with the selected file.
 struct Use {
-    ticket: TicketId,
-    number: String,
+    go: Go,
+    link: String,
     title: String,
     row: usize,
     x: f32,
@@ -255,13 +257,13 @@ impl Files {
             ),
             (SIZE, size_fact(file.size, preview), String::new()),
         ];
-        if !view.tickets.is_empty() {
+        if view.is_used() {
             facts.push((USED_IN, String::new(), String::new()));
         } else if let Some(end) = file.expires_at() {
             facts.push((UNTIL, ui.clock.text(end, TimeFormat::Day), String::new()));
         }
         let indent = draw_facts(ui, &mut space, &facts);
-        if !view.tickets.is_empty() {
+        if view.is_used() {
             let line = ui.line as f32;
             let row = Rect {
                 x: space.x + indent,
@@ -269,12 +271,10 @@ impl Files {
                 width: space.width - indent,
                 height: line,
             };
-            let (used, ticket) = self.uses.update(ui, place, view, row);
+            let (used, go) = self.uses.update(ui, place, view, row);
             space.y += used - line;
             space.height -= used - line;
-            if let Some(ticket) = ticket {
-                *reply.go = Some(Go::Ticket(ticket));
-            }
+            *reply.go = go.or(*reply.go);
         }
 
         let button = ui.button_height() as f32;
@@ -308,8 +308,8 @@ impl Files {
     ) {
         let view = files[index];
         let (id, name) = (view.file.id, &view.file.name);
-        let is_free = view.tickets.is_empty();
-        // A ticket can use the file since the question.
+        let is_free = !view.is_used();
+        // A ticket or a mail can use the file since the question.
         self.confirms_delete &= is_free;
         let mut right = row.right();
         if self.confirms_delete {
@@ -372,6 +372,15 @@ impl Files {
     }
 }
 
+/// The user knows a mail by its sender.
+fn mail_label(view: Option<&MailView>) -> String {
+    let agent = view.and_then(|view| view.mail.agent());
+    agent.map_or_else(
+        || MAIL.to_owned(),
+        |(_, name)| format!("{MAIL} from {name}"),
+    )
+}
+
 /// What the page changes outside of the file.
 struct Reply<'a> {
     message: &'a mut Message,
@@ -395,38 +404,46 @@ fn size_fact(size: u64, preview: Option<&Preview>) -> String {
 }
 
 impl Uses {
-    /// Draw the tickets, and begin a new row if the next one does not fit. `row` is the first row. Returns
-    /// the used height, and the ticket of a click.
+    /// Draw the tickets and the mails, and begin a new row if the next one does not fit. `row` is the first
+    /// row. Returns the used height, and the window of a click.
     fn update(
         &mut self,
         ui: &mut Ui,
         place: &Place,
         view: &FileView,
         row: Rect,
-    ) -> (f32, Option<TicketId>) {
+    ) -> (f32, Option<Go>) {
         let cell = ui.cell as f32;
+        let ticket = |id: &TicketId| {
+            let known = place.view.tickets.get(*id);
+            let title = known.map_or("", |view| view.ticket.title.as_str());
+            (Go::Ticket(*id), format!("#{id}"), title.to_owned())
+        };
+        let mail = |id: &MailId| {
+            let known = place.view.mails.get(*id);
+            (Go::Mail(*id), mail_label(known), String::new())
+        };
+        let tickets = view.tickets.iter().map(ticket);
+        let parts: Vec<(Go, String, String)> = tickets.chain(view.mails.iter().map(mail)).collect();
         let flow = |width: f32| {
             let (mut line, mut x) = (0, 0.0);
-            let tickets = view.tickets.iter().enumerate();
-            let uses = tickets.map(|(i, ticket)| {
-                let known = place.view.tickets.get(*ticket);
-                let title = known.map_or("", |view| view.ticket.title.as_str());
-                let number = format!("#{ticket}");
-                let sign = if i + 1 < view.tickets.len() {
+            let uses = parts.iter().enumerate().map(|(i, (go, link, title))| {
+                let sign = if i + 1 < parts.len() {
                     columns(NEXT_USE)
                 } else {
                     0
                 };
-                let all = (columns(&number) + 1 + columns(title)) as f32 * cell;
+                let space = i32::from(!title.is_empty());
+                let all = (columns(link) + space + columns(title)) as f32 * cell;
                 let sign = sign as f32 * cell;
                 if x > 0.0 && x + all + sign > width {
                     line += 1;
                     x = 0.0;
                 }
                 let part = Use {
-                    ticket: *ticket,
-                    number,
-                    title: title.to_owned(),
+                    go: *go,
+                    link: link.clone(),
+                    title: title.clone(),
                     row: line,
                     x,
                     width: all.min(width - x - sign),
@@ -462,27 +479,15 @@ impl Uses {
                 width: part.width,
                 ..row
             };
-            let number = Rect {
-                width: columns(&part.number) as f32 * cell,
+            let link = Rect {
+                width: (columns(&part.link) as f32 * cell).min(at.width),
                 ..at
             };
-            let (text, strong) = (ui.theme.text, ui.theme.accent_text);
-            let color = if ui.hovers(at) {
-                ui.theme.heading
-            } else {
-                strong
-            };
-            ui.label(&part.number, number, color);
-            let thick = (ui.border / 2).max(1) as f32;
-            let under = Rect {
-                y: number.bottom() - thick,
-                height: thick,
-                ..number
-            };
-            ui.fill(under, color);
+            let (text, hover) = (ui.theme.text, ui.hovers(at));
+            ui.draw_link(&part.link, link, hover);
             let title = Rect {
-                x: number.right() + cell,
-                width: at.right() - number.right() - cell,
+                x: link.right() + cell,
+                width: at.right() - link.right() - cell,
                 ..at
             };
             ui.label(&part.title, title, text);
@@ -494,8 +499,8 @@ impl Uses {
                 };
                 ui.label(NEXT_USE, sign, text);
             }
-            if ui.is_clicked(USED_IN, &part.number, at) {
-                clicked = Some(part.ticket);
+            if ui.is_clicked(USED_IN, &part.link, at) {
+                clicked = Some(part.go);
             }
         }
         (area.height, clicked)

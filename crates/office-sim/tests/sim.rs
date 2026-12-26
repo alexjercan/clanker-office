@@ -6,6 +6,7 @@ mod common;
 use common::{agent, id, machine};
 use office_core::agent::{AgentSummary, Away, AwayReason, ProcessState, TurnState};
 use office_core::event::{Activity, AgentEvent};
+use office_core::ids::MailId;
 use office_core::machine::{Bay, Facing};
 use office_machines::OfficeMachine;
 use office_sim::map::{Area, DESKS, RoomMap, TILE, Tile, WALL_ROWS, Zone, desk_index, spot_tile};
@@ -924,7 +925,7 @@ fn a_ticket_tool_leads_to_the_first_bay() {
         .find(|machine| machine.id().as_str() == office_machines::builtin::id::TICKETS)
         .unwrap();
     let plan = tickets.activity(office_machines::builtin::TICKET_PLAN);
-    assert!(matches!(plan, Activity::Todo { .. }), "{plan:?}");
+    assert!(matches!(plan, Some(Activity::Todo { .. })), "{plan:?}");
 }
 
 #[test]
@@ -949,6 +950,55 @@ fn an_agent_reads_its_ticket_at_the_machine() {
     assert_eq!(room.worker(21).facing, Facing::Down);
     room.expect(21, Place::Whiteboard, 20.0);
     assert_eq!(room.worker(21).toast.left, 0.0);
+}
+
+#[test]
+fn an_agent_brings_its_letters_to_the_mailbox() {
+    let mut room = Room::full();
+    let mail = |number: u32| MailId::new(number).unwrap();
+    let send = |number: u32| Activity::SendMail {
+        mail: mail(number),
+        subject: "Which format?".into(),
+    };
+    room.event(21, send(1));
+    assert!(room.worker(21).errands.is_empty(), "there is no mailbox");
+    assert_eq!(room.sim.carried_letters().count(), 0);
+    let machines: Vec<_> = office_machines::builtin::machines()
+        .iter()
+        .map(OfficeMachine::view)
+        .collect();
+    room.sim.set_map(RoomMap::office(&machines));
+    // Two mails and another message in the first one are one visit.
+    for number in [1, 2, 1] {
+        room.event(21, send(number));
+    }
+    room.event(22, send(3));
+    room.frame();
+    assert!(room.worker(21).carries_letter());
+    assert_eq!(room.worker(21).errands.len(), 1);
+    let mut carried: Vec<_> = room.sim.carried_letters().collect();
+    carried.sort_unstable();
+    assert_eq!(carried, [mail(1), mail(2), mail(3)]);
+    assert!(room.sim.take_letters().is_empty());
+
+    let place = Place::Machine(Bay::MAIL);
+    room.expect(21, place, 20.0);
+    let mut brought = Vec::new();
+    for _ in 0..frames(20.0) {
+        brought.extend(room.sim.take_letters());
+        room.frame();
+    }
+    brought.sort_unstable();
+    assert_eq!(brought, [mail(1), mail(2), mail(3)]);
+    assert!(!room.worker(21).carries_letter() && !room.worker(22).carries_letter());
+    assert_eq!(room.sim.carried_letters().count(), 0);
+
+    // A fired agent does not bring its letter. The mail is in the box at once.
+    room.event(21, send(4));
+    room.frame();
+    assert_eq!(room.sim.carried_letters().count(), 1);
+    room.fire(21);
+    assert_eq!(room.sim.carried_letters().count(), 0);
 }
 
 #[test]

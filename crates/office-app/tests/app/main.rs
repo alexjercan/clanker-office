@@ -7,6 +7,7 @@ mod common;
 mod computer;
 mod desktop;
 mod machines;
+mod mails;
 mod printer;
 mod props;
 mod scroll;

@@ -6,19 +6,20 @@ use std::ffi::OsString;
 use std::fs;
 use std::time::Duration;
 
-use common::{Floor, Mcp, World, until};
+use common::{
+    Floor, Hold, Mcp, World, change, create, inputs, number, rows, save, set_handler, set_todo,
+    ticket, ticket_form as form, until, wait_row, wait_status,
+};
 use office_core::agent::{AgentState, ProcessState};
 use office_core::api::{Command, OfficeApi, OpenAnswer, OpenState, TicketChange};
 use office_core::event::TicketEvent;
 use office_core::harness::Harness;
-use office_core::ids::{AgentId, TicketId, TodoId};
+use office_core::ids::{AgentId, TicketId};
 use office_core::printer::FileOwner;
 use office_core::ticket::{
-    NewAttachment, TICKETS_FILE, TicketForm, TicketHandler, TicketList, TicketOrigin, TicketState,
-    TicketStatus, TicketView,
+    NewAttachment, TICKETS_FILE, TicketHandler, TicketList, TicketOrigin, TicketState, TicketStatus,
 };
-use office_core::todo::{TodoChange, TodoFields, TodoStatus};
-use office_core::transcript::{RecordBody, TICKET_RECEIVED};
+use office_core::todo::TodoStatus;
 use office_mcp::browser::install::BrowserFolders;
 use office_mcp::browser::{CHROMIUM_ORIGIN, native};
 use serde_json::{Value, json};
@@ -30,48 +31,6 @@ const QUIET: Duration = Duration::from_millis(700);
 const NO_RESULT: &str = "The agent ended its turn without a plan and without a refusal.";
 const STOPPED: &str = "The turn of the agent was stopped before it planned the ticket.";
 
-/// All fakes work until the test removes the file.
-struct Hold<'a>(&'a World);
-
-impl<'a> Hold<'a> {
-    fn new(world: &'a World) -> Self {
-        fs::write(world.path("fake/hold"), "").unwrap();
-        Self(world)
-    }
-}
-
-impl Drop for Hold<'_> {
-    fn drop(&mut self) {
-        fs::remove_file(self.0.path("fake/hold")).unwrap();
-    }
-}
-
-fn number(id: u32) -> TicketId {
-    TicketId::new(id).unwrap()
-}
-
-fn change(floor: &Floor<'_>, change: TicketChange) {
-    floor.run(Command::Ticket(change));
-}
-
-fn form(title: &str) -> TicketForm {
-    TicketForm {
-        title: title.into(),
-        body: format!("About {title}"),
-        ..TicketForm::default()
-    }
-}
-
-/// The result comes after the ticket is on the disk.
-fn save(floor: &Floor<'_>, ticket: Option<TicketId>, form: TicketForm) -> Result<TicketId, String> {
-    let result = floor.api.save_ticket(ticket, form);
-    result.recv_timeout(common::LIMIT).unwrap()
-}
-
-fn create(floor: &Floor<'_>, title: &str) -> TicketId {
-    save(floor, None, form(title)).unwrap()
-}
-
 /// The statuses of a ticket with their agents.
 fn history(floor: &Floor<'_>, id: TicketId) -> Vec<(TicketStatus, Option<AgentId>)> {
     let history = ticket(floor, id).ticket.history.clone();
@@ -79,55 +38,6 @@ fn history(floor: &Floor<'_>, id: TicketId) -> Vec<(TicketStatus, Option<AgentId
         .iter()
         .map(|line| (line.status, line.agent))
         .collect()
-}
-
-fn set_handler(floor: &Floor<'_>, handler: TicketHandler) {
-    change(floor, TicketChange::SetHandler(handler));
-}
-
-fn ticket(floor: &Floor<'_>, id: TicketId) -> TicketView {
-    let view = floor.view().tickets.clone();
-    let found = view.tickets.iter().find(|view| view.ticket.id == id);
-    found.expect("the ticket exists").clone()
-}
-
-fn wait_status(floor: &Floor<'_>, id: TicketId, status: TicketStatus) -> TicketView {
-    until(&format!("ticket #{id} is {status}"), || {
-        Some(ticket(floor, id)).filter(|view| view.status == status)
-    })
-}
-
-/// The rows of the transcript for tickets.
-fn rows(floor: &Floor<'_>, agent: AgentId) -> Vec<String> {
-    floor.texts(agent, |body| match body {
-        RecordBody::Tool(call) if call.name == TICKET_RECEIVED => Some(call.preview.clone()),
-        _ => None,
-    })
-}
-
-fn wait_row(floor: &Floor<'_>, agent: AgentId, row: &str) {
-    until(&format!("the agent has {row:?}"), || {
-        rows(floor, agent)
-            .iter()
-            .any(|text| text == row)
-            .then_some(())
-    });
-}
-
-/// The texts that a fake got.
-fn inputs(world: &World, harness: Harness) -> Vec<String> {
-    let records = world.records(harness, "input");
-    records.iter().map(Value::to_string).collect()
-}
-
-fn set_todo(floor: &Floor<'_>, id: u32, status: TodoStatus) {
-    floor.run(Command::Todo(TodoChange::Update {
-        id: TodoId::new(id).unwrap(),
-        fields: TodoFields {
-            status: Some(status),
-            ..TodoFields::default()
-        },
-    }));
 }
 
 async fn send(browser: &mut DuplexStream, message: &Value) {
@@ -466,7 +376,13 @@ fn the_temporary_lead_has_the_tickets_of_an_away_lead() {
     assert_eq!(floor.view().tickets.handler_agent, Some(ada));
     wait_row(&floor, ada, "#1: Waits");
     let state = &ticket(&floor, first).ticket.state;
-    assert_eq!(*state, TicketState::Planning { handler: ada });
+    assert_eq!(
+        *state,
+        TicketState::Planning {
+            handler: ada,
+            reply: None,
+        }
+    );
 }
 
 #[test]
@@ -530,10 +446,13 @@ fn a_ticket_is_new_after_a_crash_in_planning() {
     wait_row(&floor, ada, "#1: Colors");
     // The prompt is out, so the disk knows it. A kill at this moment leaves exactly this file.
     let crashed = fs::read(&file).unwrap();
-    let mut list = TicketList::parse(&crashed, |_| true).unwrap();
+    let mut list = TicketList::parse(&crashed, |_| true, |_| true).unwrap();
     assert_eq!(
         list.get(number(1)).unwrap().state,
-        TicketState::Planning { handler: ada }
+        TicketState::Planning {
+            handler: ada,
+            reply: None,
+        }
     );
     drop((hold, floor));
     world.shutdown();
@@ -643,7 +562,10 @@ fn the_printer_has_the_files_of_a_ticket() {
     let mut edit = form("Shots");
     edit.attach = vec![one];
     let twice = save(&floor, Some(id), edit.clone()).unwrap_err();
-    assert_eq!(twice, "The ticket has the attachment my-shot.png already.");
+    assert_eq!(
+        twice,
+        "Another attachment has the name my-shot.png already."
+    );
     edit.detach = vec!["my-shot.png".into(), "my-shot-2.png".into()];
     save(&floor, Some(id), edit).unwrap();
     let view = ticket(&floor, id);

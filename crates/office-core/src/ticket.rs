@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::ids::{AgentId, FileId, TicketId, TodoId};
+use crate::ids::{AgentId, FileId, MailId, TicketId, TodoId};
 use crate::json;
+use crate::mail::{MailList, mail_of_ticket};
 use crate::printer::{FileData, FileOwner, PrinterView, is_safe_name, safe_name, split_name};
 use crate::text::{has_control_characters, prefix};
 use crate::time;
@@ -126,10 +127,9 @@ pub enum TicketError {
         "Invalid text: the only control characters allowed are newline, carriage return, and tab."
     )]
     BodyControl,
-    #[error("Invalid name of an attachment: {0}")]
-    AttachmentName(String),
-    #[error("The ticket has the attachment {0} already.")]
-    AttachmentTwice(String),
+    #[error(transparent)]
+    Name(#[from] NameError),
+
     #[error("The ticket has no attachment {0}.")]
     AttachmentNotFound(String),
     #[error("The file of {0} is not in the printer any more.")]
@@ -162,6 +162,15 @@ pub enum TicketError {
     Limit,
 }
 
+/// A name of an attachment that is not usable.
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+pub enum NameError {
+    #[error("Invalid name of an attachment: {0}")]
+    Invalid(String),
+    #[error("Another attachment has the name {0} already.")]
+    Twice(String),
+}
+
 /// Who gets the new tickets of a floor.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -187,16 +196,26 @@ pub struct BrowserPage {
     pub selector: String,
 }
 
-/// A file of a ticket. The printer has it.
+/// A file of a ticket or of a mail. The printer has it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Attachment {
-    /// The text of the ticket uses it: `![name](attachment:name)`.
+    /// The text uses it: `![name](attachment:name)`.
     pub name: String,
     pub file: FileId,
 }
 
-/// A file that the user adds to a ticket.
+impl Attachment {
+    pub fn view(&self, printer: &PrinterView) -> Option<AttachmentView> {
+        Some(AttachmentView {
+            name: self.name.clone(),
+            file: self.file,
+            path: printer.get(self.file)?.path.clone(),
+        })
+    }
+}
+
+/// A file for a ticket or a mail.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewAttachment {
     pub name: String,
@@ -229,7 +248,7 @@ pub fn attachment_name(wanted: &str, is_free: impl Fn(&str) -> bool) -> String {
     std::iter::once(name.clone())
         .chain((2_u32..).map(|number| format!("{stem}-{number}{extension}")))
         .find(|name| is_free(name))
-        .expect("a ticket has fewer files than numbers")
+        .expect("there are fewer files than numbers")
 }
 
 /// The content of a ticket as the user writes it. All sources use the same form.
@@ -251,14 +270,14 @@ fn check_body(body: &str) -> Result<(), TicketError> {
     }
 }
 
-fn check_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<(), TicketError> {
+pub(crate) fn check_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<(), NameError> {
     let mut known = HashSet::new();
     for name in names {
         if !is_safe_name(name) {
-            return Err(TicketError::AttachmentName(name.to_owned()));
+            return Err(NameError::Invalid(name.to_owned()));
         }
         if !known.insert(name) {
-            return Err(TicketError::AttachmentTwice(name.to_owned()));
+            return Err(NameError::Twice(name.to_owned()));
         }
     }
     Ok(())
@@ -277,7 +296,8 @@ impl TicketForm {
             .iter()
             .filter(|file| !self.detach.contains(&file.name));
         let new = self.attach.iter().map(|file| file.name.as_str());
-        check_names(stays.map(|file| file.name.as_str()).chain(new))
+        check_names(stays.map(|file| file.name.as_str()).chain(new))?;
+        Ok(())
     }
 }
 
@@ -344,6 +364,9 @@ pub enum TicketState {
     New,
     Planning {
         handler: AgentId,
+        /// The user answered in this mail, and the handler did not get the ticket again yet.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply: Option<MailId>,
     },
     Planned {
         handler: AgentId,
@@ -352,10 +375,19 @@ pub enum TicketState {
     Declined {
         handler: AgentId,
         reason: String,
+        /// It has the reason.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mail: Option<MailId>,
     },
     NeedsYou {
         handler: AgentId,
         reason: String,
+        /// It has the question. Without it, the agent stopped or gave no result.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mail: Option<MailId>,
+        /// The linked to-dos. An agent can ask while the work goes on.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        todos: Vec<TodoId>,
     },
 }
 
@@ -432,16 +464,25 @@ impl Ticket {
     pub const fn handler(&self) -> Option<AgentId> {
         match self.state {
             TicketState::New => None,
-            TicketState::Planning { handler }
+            TicketState::Planning { handler, .. }
             | TicketState::Planned { handler, .. }
             | TicketState::Declined { handler, .. }
             | TicketState::NeedsYou { handler, .. } => Some(handler),
         }
     }
 
+    /// The agent reads the ticket now.
+    pub fn is_held_by(&self, agent: AgentId) -> bool {
+        let held = TicketState::Planning {
+            handler: agent,
+            reply: None,
+        };
+        self.state == held
+    }
+
     pub fn todos(&self) -> &[TodoId] {
         match &self.state {
-            TicketState::Planned { todos, .. } => todos,
+            TicketState::Planned { todos, .. } | TicketState::NeedsYou { todos, .. } => todos,
             _ => &[],
         }
     }
@@ -464,14 +505,8 @@ impl Ticket {
 
     /// The attachments with their files. The printer has all files of the tickets.
     pub fn files(&self, printer: &PrinterView) -> Vec<AttachmentView> {
-        let view = |attachment: &Attachment| {
-            Some(AttachmentView {
-                name: attachment.name.clone(),
-                file: attachment.file,
-                path: printer.get(attachment.file)?.path.clone(),
-            })
-        };
-        self.attachments.iter().filter_map(view).collect()
+        let files = self.attachments.iter();
+        files.filter_map(|file| file.view(printer)).collect()
     }
 
     /// The full text for the agent.
@@ -529,14 +564,8 @@ impl Ticket {
         value[key::CREATED] = json!(self.created_at);
         value[key::BODY] = json!(self.body);
         if !self.attachments.is_empty() {
-            let file = |file: AttachmentView| {
-                json!({
-                    key::NAME: file.name,
-                    key::FILE: file.file,
-                    key::PATH: file.path.display().to_string(),
-                })
-            };
-            value[key::ATTACHMENTS] = self.files(printer).into_iter().map(file).collect();
+            let files = self.files(printer);
+            value[key::ATTACHMENTS] = files.iter().map(AttachmentView::json).collect();
         }
         if let Some(page) = self.source.page() {
             value[key::PAGE] = json!({key::URL: page.url, key::SELECTOR: page.selector});
@@ -550,7 +579,7 @@ impl Ticket {
 
 /// `None` while the to-do is open, else true if work was completed.
 /// A to-do with subtasks also ends with its last subtask, because agents claim only the subtasks.
-fn finished(todos: &TodoTree, todo: &Todo) -> Option<bool> {
+pub(crate) fn finished(todos: &TodoTree, todo: &Todo) -> Option<bool> {
     match todo.record.status {
         TodoStatus::Completed => Some(true),
         TodoStatus::Cancelled => Some(false),
@@ -593,7 +622,7 @@ fn check_reason(reason: &str) -> Result<(), TicketError> {
     }
 }
 
-fn attachments(new: Vec<NewAttachment>, files: Vec<FileId>) -> Vec<Attachment> {
+pub(crate) fn attachments(new: Vec<NewAttachment>, files: Vec<FileId>) -> Vec<Attachment> {
     debug_assert_eq!(new.len(), files.len(), "each attachment has a file");
     let names = new.into_iter().map(|file| file.name);
     let pairs = names.zip(files);
@@ -624,7 +653,12 @@ pub struct TicketList {
 
 impl TicketList {
     /// Read a file. The error names the ticket and the field. `is_stored` tells if the printer has a file.
-    pub fn parse(data: &[u8], is_stored: impl Fn(FileId) -> bool) -> Result<Self, String> {
+    /// `is_mail` tells if there is a mail.
+    pub fn parse(
+        data: &[u8],
+        is_stored: impl Fn(FileId) -> bool,
+        is_mail: impl Fn(MailId) -> bool,
+    ) -> Result<Self, String> {
         let file: TicketFile = json::parse(data)?;
         if file.version != VERSION {
             return Err(format!(
@@ -659,6 +693,17 @@ impl TicketList {
                 if !is_stored(id) {
                     return Err(attachment(&format!("the printer has no file #{id}")));
                 }
+            }
+            let mail = match ticket.state {
+                TicketState::Planning { reply, .. } => reply.map(|mail| ("reply", mail)),
+                TicketState::Declined { mail, .. } | TicketState::NeedsYou { mail, .. } => {
+                    mail.map(|mail| ("mail", mail))
+                }
+                TicketState::New | TicketState::Planned { .. } => None,
+            };
+            if let Some((field, mail)) = mail.filter(|(_, mail)| !is_mail(*mail)) {
+                let field = format!("state.{field}");
+                return Err(error(&field, &format!("there is no mail #{mail}")));
             }
             if let Some(page) = ticket.source.page()
                 && !nonces.insert(&page.nonce)
@@ -748,8 +793,18 @@ impl TicketList {
 
     /// The ticket that an agent reads now.
     pub fn held_by(&self, agent: AgentId) -> Option<&Arc<Ticket>> {
-        self.iter()
-            .find(|ticket| ticket.state == TicketState::Planning { handler: agent })
+        self.iter().find(|ticket| ticket.is_held_by(agent))
+    }
+
+    /// The oldest ticket whose handler must get it again with the answer of the user.
+    pub fn answered_for(&self, is_target: impl Fn(AgentId) -> bool) -> Option<&Arc<Ticket>> {
+        self.iter().find(|ticket| match ticket.state {
+            TicketState::Planning {
+                handler,
+                reply: Some(_),
+            } => is_target(handler),
+            _ => false,
+        })
     }
 
     /// The result of `ticket_list`.
@@ -837,11 +892,15 @@ impl TicketList {
         Ok(self.tickets.remove(self.index(id)?))
     }
 
-    /// Make a ticket without a result new again.
+    /// Make a ticket without a result new again. A question needs an answer first.
     pub fn retry(&mut self, id: TicketId, todos: &TodoTree, now: i64) -> Result<(), TicketError> {
         let index = self.index(id)?;
         let (status, _) = self.tickets[index].status(todos);
-        if !matches!(status, TicketStatus::NeedsYou | TicketStatus::Declined) {
+        let has_question = matches!(
+            self.tickets[index].state,
+            TicketState::NeedsYou { mail: Some(_), .. }
+        );
+        if has_question || !matches!(status, TicketStatus::NeedsYou | TicketStatus::Declined) {
             return Err(TicketError::NotRetryable);
         }
         self.set(index, TicketState::New, now);
@@ -868,21 +927,124 @@ impl TicketList {
         }
     }
 
-    /// Give a new ticket to an agent.
+    /// Give a new ticket to an agent, or one with an answer of the user.
     pub fn give(&mut self, id: TicketId, handler: AgentId, now: i64) -> Result<(), TicketError> {
-        let index = self.index_new(id)?;
-        self.set(index, TicketState::Planning { handler }, now);
+        let index = self.index(id)?;
+        let new = TicketState::Planning {
+            handler,
+            reply: None,
+        };
+        match self.tickets[index].state {
+            TicketState::New => self.set(index, new, now),
+            TicketState::Planning {
+                handler: old,
+                reply: Some(_),
+            } if old == handler => Arc::make_mut(&mut self.tickets[index]).state = new,
+            TicketState::Planning { reply: Some(_), .. } => self.set(index, new, now),
+            _ => return Err(TicketError::NotNew),
+        }
+        Ok(())
+    }
+
+    /// An agent asks the user about a ticket in a mail. The agent does not have the ticket after this, but its
+    /// to-dos go on. False if the question does not change the ticket.
+    pub fn ask(
+        &mut self,
+        id: TicketId,
+        agent: AgentId,
+        mail: MailId,
+        question: &str,
+        now: i64,
+    ) -> Result<bool, TicketError> {
+        let index = self.index(id)?;
+        let ticket = &self.tickets[index];
+        let is_handler = ticket.handler() == Some(agent);
+        let (handler, todos) = match &ticket.state {
+            TicketState::Planned { handler, todos } => (*handler, todos.clone()),
+            TicketState::NeedsYou {
+                handler,
+                mail: None,
+                todos,
+                ..
+            } if is_handler || !todos.is_empty() => (*handler, todos.clone()),
+            TicketState::Planning { reply: None, .. } | TicketState::Declined { .. }
+                if is_handler =>
+            {
+                (agent, Vec::new())
+            }
+            _ => return Ok(false),
+        };
+        let state = TicketState::NeedsYou {
+            handler,
+            reason: question.to_owned(),
+            mail: Some(mail),
+            todos,
+        };
+        self.set(index, state, now);
+        Ok(true)
+    }
+
+    /// The user answered the question of a ticket. `next` is another question that is still open, with its subject.
+    pub fn answer(
+        &mut self,
+        id: TicketId,
+        mail: MailId,
+        next: Option<(MailId, String)>,
+        now: i64,
+    ) -> Result<(), TicketError> {
+        let index = self.index(id)?;
+        let TicketState::NeedsYou {
+            handler,
+            mail: Some(asked),
+            todos,
+            ..
+        } = &self.tickets[index].state
+        else {
+            return Ok(());
+        };
+        let (handler, todos) = (*handler, todos.clone());
+        let state = match next {
+            Some((next, reason)) => TicketState::NeedsYou {
+                handler,
+                reason,
+                mail: Some(next),
+                todos,
+            },
+            None if *asked != mail => return Ok(()),
+            None if todos.is_empty() => TicketState::Planning {
+                handler,
+                reply: Some(mail),
+            },
+            None => TicketState::Planned { handler, todos },
+        };
+        if state != self.tickets[index].state {
+            self.set(index, state, now);
+        }
+        Ok(())
+    }
+
+    /// The handler left. Another agent answers for a ticket that has a result.
+    pub fn hand_over(&mut self, id: TicketId, agent: AgentId) -> Result<(), TicketError> {
+        let index = self.index(id)?;
+        match &mut Arc::make_mut(&mut self.tickets[index]).state {
+            TicketState::Planned { handler, .. }
+            | TicketState::Declined { handler, .. }
+            | TicketState::NeedsYou { handler, .. } => *handler = agent,
+            TicketState::New | TicketState::Planning { .. } => {}
+        }
         Ok(())
     }
 
     fn held(&self, id: TicketId, handler: AgentId) -> Result<usize, TicketError> {
         let index = self.index(id)?;
-        if self.tickets[index].state != (TicketState::Planning { handler }) {
+        if !self.tickets[index].is_held_by(handler) {
             return Err(TicketError::NotHandler);
         }
         Ok(index)
     }
 
+    /// Link to-dos to a ticket. The handler can also take up a declined ticket again, or add new work to a planned
+    /// one. An open question stays.
     pub fn plan(
         &mut self,
         id: TicketId,
@@ -891,34 +1053,74 @@ impl TicketList {
         todos: &TodoTree,
         now: i64,
     ) -> Result<(), TicketError> {
-        let index = self.held(id, handler)?;
+        let index = self.index(id)?;
+        let ticket = &self.tickets[index];
+        let waits = matches!(ticket.state, TicketState::Planning { reply: Some(_), .. });
+        if ticket.handler() != Some(handler) || waits {
+            return Err(TicketError::NotHandler);
+        }
         if linked.is_empty() {
             return Err(TicketError::TodosMissing);
         }
-        let mut known = HashSet::new();
+        let mut all = ticket.todos().to_vec();
+        let mut known: HashSet<TodoId> = all.iter().copied().collect();
         for todo in &linked {
-            if !known.insert(todo) {
+            if !known.insert(*todo) {
                 return Err(TicketError::TodoTwice(*todo));
             }
             if todos.get(*todo).is_none() {
                 return Err(TicketError::TodoNotFound(*todo));
             }
         }
-        let todos = linked;
-        self.set(index, TicketState::Planned { handler, todos }, now);
+        all.extend(linked);
+        let state = match &ticket.state {
+            TicketState::NeedsYou {
+                reason,
+                mail: mail @ Some(_),
+                ..
+            } => TicketState::NeedsYou {
+                handler,
+                reason: reason.clone(),
+                mail: *mail,
+                todos: all,
+            },
+            _ => TicketState::Planned {
+                handler,
+                todos: all,
+            },
+        };
+        self.set(index, state, now);
         Ok(())
     }
 
+    /// Check a refusal before its mail.
+    pub fn check_decline(
+        &self,
+        id: TicketId,
+        handler: AgentId,
+        reason: &str,
+    ) -> Result<(), TicketError> {
+        self.held(id, handler)?;
+        check_reason(reason)
+    }
+
+    /// `mail` has the reason for the user.
     pub fn decline(
         &mut self,
         id: TicketId,
         handler: AgentId,
         reason: String,
+        mail: Option<MailId>,
         now: i64,
     ) -> Result<(), TicketError> {
         let index = self.held(id, handler)?;
         check_reason(&reason)?;
-        self.set(index, TicketState::Declined { handler, reason }, now);
+        let state = TicketState::Declined {
+            handler,
+            reason,
+            mail,
+        };
+        self.set(index, state, now);
         Ok(())
     }
 
@@ -934,16 +1136,20 @@ impl TicketList {
         let state = reason.map_or(TicketState::New, |reason| TicketState::NeedsYou {
             handler,
             reason,
+            mail: None,
+            todos: Vec::new(),
         });
         self.set(index, state, now);
         Ok(())
     }
 
-    /// No agent reads a ticket after a start of the floor. True if something changed.
+    /// No agent reads a ticket after a start of the floor. An answer of the user still waits for its agent.
+    /// True if something changed.
     pub fn reset_planning(&mut self, now: i64) -> bool {
         let mut changed = false;
         for index in 0..self.tickets.len() {
-            if matches!(self.tickets[index].state, TicketState::Planning { .. }) {
+            let state = &self.tickets[index].state;
+            if matches!(state, TicketState::Planning { reply: None, .. }) {
                 self.set(index, TicketState::New, now);
                 changed = true;
             }
@@ -960,6 +1166,17 @@ pub struct AttachmentView {
     pub path: PathBuf,
 }
 
+impl AttachmentView {
+    /// The form in the results of the tools.
+    pub fn json(&self) -> Value {
+        json!({
+            key::NAME: self.name,
+            key::FILE: self.file,
+            key::PATH: self.path.display().to_string(),
+        })
+    }
+}
+
 /// One ticket as the user interface shows it. The history is in the ticket.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TicketView {
@@ -967,6 +1184,8 @@ pub struct TicketView {
     pub status: TicketStatus,
     /// Why it is `Declined` or `NeedsYou`.
     pub reason: Option<String>,
+    /// The mail with the question, the reason or the report.
+    pub mail: Option<MailId>,
     pub attachments: Vec<AttachmentView>,
 }
 
@@ -986,6 +1205,7 @@ impl TicketsView {
     pub fn new(
         list: &TicketList,
         todos: &TodoTree,
+        mails: &MailList,
         printer: &PrinterView,
         handler_agent: Option<AgentId>,
         team_lead: Option<AgentId>,
@@ -996,6 +1216,7 @@ impl TicketsView {
                 ticket: Arc::clone(ticket),
                 status,
                 reason: reason.map(str::to_owned),
+                mail: mail_of_ticket(ticket, status, mails),
                 attachments: ticket.files(printer),
             }
         };
@@ -1063,7 +1284,11 @@ pub(crate) mod tests {
     }
 
     fn parse(data: &[u8]) -> Result<TicketList, String> {
-        TicketList::parse(data, |file| file == FileId::FIRST)
+        TicketList::parse(
+            data,
+            |file| file == FileId::FIRST,
+            |mail| mail == MailId::FIRST,
+        )
     }
 
     fn id(value: u32) -> TicketId {
@@ -1187,12 +1412,12 @@ pub(crate) mod tests {
         let mut change = form("Two", "");
         change.attach = vec![file("shot.png")];
         let new = FileId::new(2).unwrap();
-        let twice = TicketError::AttachmentTwice("shot.png".into());
+        let twice = TicketError::Name(NameError::Twice("shot.png".into()));
         assert_eq!(list.check(Some(id(2)), &change), Err(twice.clone()));
         assert_eq!(list.edit(id(2), change.clone(), vec![new]), Err(twice));
         change.detach = vec!["shot.png".into()];
         list.edit(id(2), change.clone(), vec![new]).unwrap();
-        let printer = PrinterView::new(&files(), &list, Path::new("/t"));
+        let printer = PrinterView::new(&files(), &list, &MailList::default(), Path::new("/t"));
         let shown = list.get(id(2)).unwrap().files(&printer);
         assert_eq!((shown[0].name.as_str(), shown[0].file), ("shot.png", new));
         assert_eq!(shown[0].path, Path::new("/t").join("2-My-notes.md"));
@@ -1202,7 +1427,7 @@ pub(crate) mod tests {
         assert_eq!(list.check(None, &change), Err(missing));
         change.detach.clear();
         change.attach = vec![file("a b")];
-        let wrong = TicketError::AttachmentName("a b".into());
+        let wrong = TicketError::Name(NameError::Invalid("a b".into()));
         assert_eq!(list.check(None, &change), Err(wrong));
     }
 
@@ -1267,14 +1492,14 @@ pub(crate) mod tests {
             Err(TicketError::TodoNotFound(todo_id(9)))
         );
         assert_eq!(
-            list.decline(id(1), ADA, " \n".into(), 7),
+            list.decline(id(1), ADA, " \n".into(), None, 7),
             Err(TicketError::ReasonEmpty)
         );
         assert_eq!(
-            list.decline(id(1), bob, "No".into(), 7),
+            list.decline(id(1), bob, "No".into(), None, 7),
             Err(TicketError::NotHandler)
         );
-        list.decline(id(1), ADA, "No".into(), 7).unwrap();
+        list.decline(id(1), ADA, "No".into(), None, 7).unwrap();
         let ticket = list.get(id(1)).unwrap();
         assert_eq!(ticket.status(&todos), (TicketStatus::Declined, Some("No")));
         list.retry(id(1), &todos, 8).unwrap();
@@ -1347,6 +1572,104 @@ pub(crate) mod tests {
         assert!(!list.reset_planning(8));
     }
 
+    fn mail(value: u32) -> MailId {
+        MailId::new(value).unwrap()
+    }
+
+    #[test]
+    fn a_question_gives_the_ticket_to_the_user_and_the_answer_gives_it_back() {
+        let todos = TodoTree::default();
+        let mut list = list();
+        let status = |list: &TicketList| list.get(id(1)).unwrap().status(&todos).0;
+        assert_eq!(list.ask(id(1), ADA, mail(1), "Which?", 6), Ok(false));
+        list.give(id(1), ADA, 6).unwrap();
+        let bob = AgentId::new(2).unwrap();
+        assert_eq!(list.ask(id(1), bob, mail(1), "Which?", 6), Ok(false));
+        assert_eq!(list.ask(id(1), ADA, mail(1), "Which?", 7), Ok(true));
+        assert_eq!(status(&list), TicketStatus::NeedsYou);
+        assert!(list.held_by(ADA).is_none(), "the agent is free");
+        let kept = TicketList::parse(&list.to_json(), |_| true, |_| true);
+        assert_eq!(kept.unwrap(), list);
+        let lost = TicketList::parse(&list.to_json(), |_| true, |_| false).unwrap_err();
+        assert_eq!(
+            lost,
+            "tickets[0].state.mail (ticket #1): there is no mail #1"
+        );
+
+        // A second question is still open after the first answer.
+        let next = Some((mail(2), "How many?".to_owned()));
+        list.answer(id(1), mail(1), next, 8).unwrap();
+        let ticket = list.get(id(1)).unwrap();
+        assert_eq!(
+            ticket.status(&todos),
+            (TicketStatus::NeedsYou, Some("How many?"))
+        );
+        list.answer(id(1), mail(1), None, 9).unwrap();
+        assert_eq!(status(&list), TicketStatus::NeedsYou, "the other question");
+        list.answer(id(1), mail(2), None, 9).unwrap();
+        assert_eq!(status(&list), TicketStatus::Planning);
+        assert!(list.held_by(ADA).is_none(), "the agent did not get it yet");
+        assert!(!list.reset_planning(10), "an answer stays after a restart");
+        assert_eq!(
+            list.plan(id(1), ADA, vec![todo_id(1)], &todos, 10),
+            Err(TicketError::NotHandler)
+        );
+        let target = list.answered_for(|handler| handler == ADA);
+        assert_eq!(target.unwrap().id, id(1));
+        assert!(list.answered_for(|handler| handler == bob).is_none());
+        list.give(id(1), ADA, 11).unwrap();
+        assert_eq!(list.held_by(ADA).unwrap().id, id(1));
+        let lines = list.get(id(1)).unwrap().history.len();
+        assert!(list.reset_planning(12));
+        assert_eq!(status(&list), TicketStatus::New);
+        assert_eq!((lines, list.get(id(1)).unwrap().history.len()), (5, 6));
+    }
+
+    #[test]
+    fn a_question_during_the_work_keeps_the_todos() {
+        let mut todos = TodoTree::default();
+        let (one, two) = (todo(&mut todos, None), todo(&mut todos, None));
+        let bob = AgentId::new(2).unwrap();
+        let mut list = list();
+        list.give(id(1), ADA, 6).unwrap();
+        list.plan(id(1), ADA, vec![one], &todos, 7).unwrap();
+        assert_eq!(list.ask(id(1), bob, mail(1), "Which?", 8), Ok(true));
+        let ticket = list.get(id(1)).unwrap();
+        assert_eq!(ticket.status(&todos).0, TicketStatus::NeedsYou);
+        assert_eq!((ticket.todos(), ticket.handler()), (&[one][..], Some(ADA)));
+        // New work does not close the question.
+        list.plan(id(1), ADA, vec![two], &todos, 9).unwrap();
+        list.answer(id(1), mail(1), None, 10).unwrap();
+        let planned = TicketState::Planned {
+            handler: ADA,
+            todos: vec![one, two],
+        };
+        assert_eq!(list.get(id(1)).unwrap().state, planned);
+        assert_eq!(
+            list.plan(id(1), ADA, vec![two], &todos, 11),
+            Err(TicketError::TodoTwice(two))
+        );
+    }
+
+    #[test]
+    fn a_declined_ticket_can_start_again() {
+        let mut todos = TodoTree::default();
+        let one = todo(&mut todos, None);
+        let bob = AgentId::new(2).unwrap();
+        let mut list = list();
+        list.give(id(1), ADA, 6).unwrap();
+        assert_eq!(list.check_decline(id(1), ADA, "No"), Ok(()));
+        let no = "No".to_owned();
+        list.decline(id(1), ADA, no, Some(mail(1)), 7).unwrap();
+        list.answer(id(1), mail(1), None, 8).unwrap();
+        let status = |list: &TicketList| list.get(id(1)).unwrap().status(&todos).0;
+        assert_eq!(status(&list), TicketStatus::Declined, "the agent decides");
+        // The agent left, so the team lead answers for the ticket.
+        list.hand_over(id(1), bob).unwrap();
+        list.plan(id(1), bob, vec![one], &todos, 9).unwrap();
+        assert_eq!(status(&list), TicketStatus::Planned);
+    }
+
     #[test]
     fn the_history_keeps_each_status() {
         let mut todos = TodoTree::default();
@@ -1391,7 +1714,7 @@ pub(crate) mod tests {
         let list = list();
         let folder = Path::new("/state/files");
         let path = folder.join("1-shot.png").display().to_string();
-        let printer = PrinterView::new(&files(), &list, folder);
+        let printer = PrinterView::new(&files(), &list, &MailList::default(), folder);
         let created = time::local_text(5);
         assert_eq!(
             list.get(id(2)).unwrap().text(&printer),

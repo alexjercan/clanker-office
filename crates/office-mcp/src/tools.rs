@@ -47,6 +47,9 @@ For multi-step work, call todo_list first and reuse a matching task or create on
 Record blockers and mark work completed only after verification. Skip the tree for trivial requests.\n\n\
 The user writes tickets for this project. Clanker gives each new ticket to one agent, and that agent turns it into to-dos. \
 Use ticket_list and ticket_get to read them. Use ticket_plan or ticket_decline only for a ticket that Clanker gave to you.\n\n\
+Write to the user with mail_send. A mail does not block you: end the turn or do other work, and the answer comes to you later. \
+Use needs_answer for a question. Use ask_user only if nothing else can be done until the user answers, because it blocks you. \
+Clanker asks for a report as a mail when a ticket or a to-do with subtasks is done. Do not send a report before that.\n\n\
 The printer keeps a read-only copy of each file that agents present and that the user adds. \
 Use printer_list and printer_get to find a file and its path.\n\n\
 Parallelize independent work when it will save time. Use list_agents to find available agents. \
@@ -107,7 +110,8 @@ const FIRST_TOOLS: &[ToolSpec] = &[
 
 const LAST_TOOLS: &[ToolSpec] = &[ToolSpec {
     name: ASK_USER,
-    description: "Ask the user in Clanker. Ends your turn until the user answers. \
+    description: "Ask the user in Clanker. Ends your turn until the user answers, and you can do nothing else until then. \
+        If you can do other work, use mail_send with needs_answer. \
         Keep each option short: the chat shows at most three rows of it. \
         If list_agents shows a parent_id for your agent, send questions to that parent \
         with send_message, then end the turn. Only agents without a parent_id can use ask_user.",

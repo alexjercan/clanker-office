@@ -12,6 +12,7 @@ mod floors;
 mod input;
 mod life;
 mod machines;
+mod mails;
 mod printer;
 mod props;
 mod screen;

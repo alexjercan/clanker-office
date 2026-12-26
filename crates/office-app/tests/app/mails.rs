@@ -1,0 +1,531 @@
+//! The mailbox: the letters in the room, its window with the replies, and the mails in the tabs of the tickets.
+
+use office_app::assets::Sheet;
+use office_app::input::Key;
+use office_app::ui::canvas::{Draw, Picture, Point, Rect};
+use office_app::ui::prop::Page;
+use office_core::api::{Command, FloorApi, MailChange, TicketChange};
+use office_core::event::Activity;
+use office_core::ids::{MailId, TicketId};
+use office_core::machine::Bay;
+use office_core::mail::MailForm;
+use office_core::printer::FileData;
+use office_core::ticket::{AttachmentData, NewAttachment, TicketStatus};
+use office_core::todo::TodoStatus;
+use office_machines::builtin;
+use office_sim::cues::Cue;
+use office_sim::map::PropKind;
+use office_sim::sim::Place;
+
+use crate::common::{FakeFloor, agent_id, floor_id, todos};
+use crate::desktop::{Desktop, FLOOR, floor};
+use crate::tickets::{add, drop_files, files, give, image, install_bays, office, plan};
+
+const ROW: &str = "Mail";
+const TICKET: &str = "Ticket";
+const CHIP: &str = "Attachment";
+const FIELD: &str = "Message";
+const CHAIN: &str = "Messages";
+const NOON: i64 = 43_200;
+/// The flag of the mailbox is up in the second frame of its sheet.
+const FLAG_UP: f32 = 64.0;
+
+fn text(body: &str) -> MailForm {
+    MailForm {
+        body: body.into(),
+        ..MailForm::default()
+    }
+}
+
+fn asks(body: &str) -> MailForm {
+    MailForm {
+        needs_answer: true,
+        ..text(body)
+    }
+}
+
+fn with_file(body: &str, name: &str) -> MailForm {
+    let data = AttachmentData::New(FileData::Bytes(b"# Report".to_vec()));
+    MailForm {
+        attach: vec![NewAttachment {
+            name: name.into(),
+            data,
+        }],
+        ..text(body)
+    }
+}
+
+fn lines(count: usize) -> String {
+    let lines: Vec<String> = (0..count).map(|i| format!("Line {i} of it")).collect();
+    lines.join("\n\n")
+}
+
+/// The first text of each message of the open mail, from the top.
+fn is_above(desktop: &Desktop, first: &str, second: &str) -> bool {
+    let y = |text: &str| {
+        let place = desktop.find(text);
+        place
+            .unwrap_or_else(|| panic!("no {text}:\n{}", desktop.text()))
+            .y
+    };
+    y(first) < y(second)
+}
+
+impl Desktop {
+    fn open_mail(&mut self) {
+        self.open(&mailbox());
+        assert!(self.is_mail());
+    }
+
+    fn is_mail(&self) -> bool {
+        matches!(self.app.prop().unwrap().page(), Page::Mail)
+    }
+
+    fn open_ticket(&mut self, title: &str) {
+        let kind = PropKind::Machine(builtin::id::TICKETS.parse().unwrap(), Bay::TICKETS);
+        self.open(&kind);
+        self.press(TICKET, title);
+    }
+
+    fn drops(&mut self, seconds: f32) -> usize {
+        self.cues.clear();
+        self.wait(seconds);
+        let cues = self.cues.iter();
+        cues.filter(|cue| **cue == Cue::MailDrop).count()
+    }
+
+    fn flag_is_up(&self) -> bool {
+        let mut commands = self.app.ui.canvas.commands.iter();
+        commands.any(|command| {
+            matches!(command, Draw::Image { picture: Picture::Sheet(it), source, .. }
+                if *it == Sheet::Mailbox && source.x == FLAG_UP)
+        })
+    }
+}
+
+fn mailbox() -> PropKind {
+    PropKind::Machine(builtin::id::MAIL.parse().unwrap(), Bay::MAIL)
+}
+
+fn mails(floor: &FakeFloor) -> usize {
+    floor.view().mails.unread()
+}
+
+fn mail_event(floor: &FakeFloor, mail: MailId) {
+    let subject = floor.view().mails.get(mail).unwrap().mail.subject.clone();
+    floor.event(1, Activity::SendMail { mail, subject });
+}
+
+#[test]
+fn an_employee_brings_each_letter() {
+    let (first, second) = (office(), floor(2, "/projects/beta", &["Mira"]));
+    let mut desktop = Desktop::new(&[first.clone(), second.clone()]);
+    assert!(!desktop.flag_is_up());
+    let one = first.mail(1, None, "Which format?", asks("CSV?"), NOON);
+    mail_event(&first, one);
+    let two = first.mail(1, None, "Second mail", text("Text"), NOON);
+    mail_event(&first, two);
+    desktop.frame();
+    // The mail is in the window already. The room waits for the employee.
+    assert!(desktop.worker(1, 1).carries_letter());
+    assert!(!desktop.flag_is_up());
+    assert!(desktop.app.is_moving());
+    let place = Place::Machine(Bay::MAIL);
+    for _ in 0..200 {
+        if desktop.worker(1, 1).place == place && !desktop.worker(1, 1).carries_letter() {
+            break;
+        }
+        assert!(!desktop.shows("Mail Which format?"));
+        desktop.wait(0.1);
+    }
+    desktop.sees(&["Mail Which format?"]);
+    assert!(!desktop.flag_is_up());
+    desktop.wait(1.0);
+    assert!(desktop.flag_is_up());
+    assert_eq!(desktop.drops(1.5), 1);
+    desktop.sees(&["Mail Second mail"]);
+    assert_eq!(desktop.drops(8.0), 0);
+    assert!(!desktop.shows("Mail Second mail"));
+
+    // The user reads both, so the flag goes down.
+    desktop.open_mail();
+    desktop.press(ROW, "Which format?");
+    desktop.key(Key::KEY_ESCAPE);
+    assert_eq!(mails(&first), 0);
+    desktop.wait(0.1);
+    assert!(!desktop.flag_is_up());
+
+    // Letters of another floor do not fall here, and not later.
+    install_bays(&second);
+    let other = second.mail(1, None, "For beta", text("Text"), NOON);
+    mail_event(&second, other);
+    assert_eq!(desktop.drops(30.0), 0);
+    desktop.app.visit(floor_id(2));
+    assert_eq!(desktop.drops(2.0), 0);
+    assert!(desktop.flag_is_up() && !desktop.shows("Mail For beta"));
+}
+
+#[test]
+fn the_mailbox_says_only_its_name() {
+    let floor = office();
+    floor.mail(1, None, "Which format?", asks("CSV?"), NOON);
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    let place = desktop.prop(&mailbox());
+    desktop.point(place);
+    desktop.sees(&["Mail"]);
+    assert!(!desktop.shows("unread") && !desktop.shows("Which format?"));
+    desktop.point(FLOOR);
+    desktop.wait(3.0);
+    assert!(!desktop.app.is_moving(), "a mail in the box does not move");
+}
+
+#[test]
+fn a_mail_shows_the_latest_message_first() {
+    let floor = office();
+    let today = NOON + 86_400;
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_mail();
+    desktop.sees(&["No mail."]);
+    desktop.key(Key::KEY_ESCAPE);
+
+    add(&floor, "Export");
+    give(&floor, 1);
+    let mail = floor.mail(1, Some(1), "Which format?", asks("`CSV` or JSON?"), today);
+    floor
+        .answer(
+            mail,
+            with_file("Excel, see the file.", "export.csv"),
+            today + 60,
+        )
+        .unwrap();
+    floor.add_message(1, mail, text("Good, I plan it."), today + 120);
+    floor.mail(2, None, "Old theme", text("I removed it."), NOON);
+    assert_eq!(mails(&floor), 2);
+    desktop.now = today + 600;
+    desktop.open_mail();
+    assert_eq!(desktop.items(ROW), ["Which format?", "Old theme"]);
+    desktop.sees(&[
+        "#1 Which format?",
+        "Ada: Good, I plan it.",
+        "Bob: I removed it.",
+        "[*]",
+        "Today, 12:02",
+        "to You",
+        "Today, 12:01",
+        "to Ada",
+        "export.csv",
+    ]);
+    assert!(is_above(
+        &desktop,
+        "Good, I plan it.",
+        "Excel, see the file."
+    ));
+    assert!(is_above(&desktop, "Excel, see the file.", "CSV or JSON?"));
+    // Only the mail that the user sees is read.
+    assert_eq!(mails(&floor), 1);
+    desktop.key(Key::KEY_DOWN);
+    desktop.sees(&["Yesterday, 12:00"]);
+    assert_eq!(mails(&floor), 0);
+    assert!(!desktop.shows("[*]"));
+    for word in ["Question", "unread", "2 mails"] {
+        assert!(!desktop.shows(word), "{word}");
+    }
+
+    // The number opens the ticket, and the file opens the printer.
+    desktop.key(Key::KEY_UP);
+    desktop.press(CHIP, "export.csv");
+    assert!(matches!(desktop.app.prop().unwrap().page(), Page::Printer));
+    desktop.sees(&["Used in Mail from Ada"]);
+    desktop.press("Used in", "Mail from Ada");
+    assert!(desktop.is_mail());
+    desktop.press(TICKET, "#1");
+    assert!(matches!(desktop.app.prop().unwrap().page(), Page::Tickets));
+    desktop.sees(&["#1 Export"]);
+}
+
+#[test]
+fn the_user_replies_above_the_chain() {
+    let floor = office();
+    let mail = floor.mail(1, None, "Names", asks(&lines(30)), NOON);
+    floor.mail(2, None, "Other", text("Text"), NOON - 60);
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_mail();
+    desktop.press("Reply", "");
+    desktop.sees(&["Reply to Ada", "Write", "Preview", "Attach..."]);
+    assert!(desktop.control("Send", "").is_none(), "there is no text");
+    // The box has the focus, so the arrows do not move the list.
+    desktop.write("The `screen` names");
+    desktop.key(Key::KEY_DOWN);
+    desktop.sees(&["Reply to Ada", "The `screen` names"]);
+    assert!(is_above(&desktop, "The `screen` names", "to You"));
+
+    // The user scrolls down for the context. The text comes back with the next letter.
+    let chain = desktop.control(CHAIN, "").unwrap();
+    let low = Point {
+        x: chain.x + 20.0,
+        y: chain.bottom() - 10.0,
+    };
+    for _ in 0..40 {
+        desktop.wheel(low, -3.0);
+    }
+    desktop.sees(&["Line 29 of it"]);
+    let is_above_the_chain =
+        |desktop: &Desktop| desktop.find("The `screen` names").unwrap().y < chain.y;
+    assert!(is_above_the_chain(&desktop));
+    desktop.write("!");
+    desktop.sees(&["The `screen` names!"]);
+    assert!(!is_above_the_chain(&desktop));
+    desktop.press("Preview", "");
+    desktop.sees(&["The screen names!"]);
+    desktop.press("Write", "");
+
+    // Each mail has its draft. It stays when the window closes.
+    desktop.press(ROW, "Other");
+    assert!(!desktop.shows("Reply to"));
+    desktop.press("Reply", "");
+    desktop.write("Later");
+    desktop.press(ROW, "Names");
+    desktop.sees(&["The `screen` names!"]);
+    desktop.key(Key::KEY_ESCAPE);
+    assert!(!desktop.has_window());
+    desktop.open_mail();
+    desktop.sees(&["The `screen` names!"]);
+
+    // The form is open and disabled until the engine has the message.
+    floor.hold_saves();
+    desktop.press("Send", "");
+    desktop.write("lost");
+    assert!(desktop.control("Send", "").is_none() && desktop.control("Cancel", "").is_none());
+    floor.finish_reply(Some("The disk is full."));
+    desktop.frame();
+    assert_eq!(desktop.message(), "The disk is full.");
+    desktop.sees(&["The `screen` names!"]);
+    floor.set_ticket_time(NOON + 300);
+    desktop.press("Send", "");
+    desktop.frame();
+    assert_eq!(desktop.message(), "");
+    let view = floor.view();
+    let sent = view.mails.get(mail).unwrap().mail.last();
+    assert_eq!(sent.body, "The `screen` names!");
+    assert!(desktop.control("Send", "").is_none());
+    desktop.sees(&["to Ada", "Today, 12:05", "Ada: You: The screen names!"]);
+
+    // Cancel drops the other draft.
+    desktop.press(ROW, "Other");
+    desktop.sees(&["Later"]);
+    desktop.press("Cancel", "");
+    assert!(!desktop.shows("Later"));
+    desktop.press("Reply", "");
+    assert!(!desktop.shows("Later"));
+}
+
+#[test]
+fn the_wheel_scrolls_a_long_reply_before_the_chain() {
+    let floor = office();
+    floor.mail(1, None, "Names", asks(&lines(30)), NOON);
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_mail();
+    desktop.press("Reply", "");
+    for i in 0..20 {
+        desktop.write(&format!("Row {i}."));
+        desktop.key(Key::KEY_ENTER);
+    }
+    assert!(!desktop.shows("Row 3."));
+    let field = desktop.control(FIELD, "").unwrap();
+    for _ in 0..10 {
+        desktop.wheel(field.center(), 3.0);
+    }
+    desktop.sees(&["Row 0.", "Reply to Ada"]);
+}
+
+#[test]
+fn a_reply_takes_files() {
+    let (_folder, [shot, notes, _]) = files();
+    let floor = office();
+    let mail = floor.mail(1, None, "Names", asks("Which?"), NOON);
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_mail();
+    // A drop opens the reply.
+    drop_files(&mut desktop, &[&notes]);
+    desktop.sees(&["Reply to Ada"]);
+    desktop.write(" and ");
+    drop_files(&mut desktop, &[&shot]);
+    desktop.write(" and @no");
+    assert_eq!(desktop.items("Mention")[0], "notes.md");
+    desktop.key(Key::KEY_ESCAPE);
+    assert!(desktop.has_window() && desktop.items("Mention").is_empty());
+    assert!(desktop.app.ui.takes_images);
+    desktop.app.ui.pasted = Some(image());
+    desktop.frame();
+    desktop.app.ui.pasted = None;
+    assert!(desktop.items(CHIP).contains(&"image.png"));
+    desktop.press("Send", "");
+    desktop.frame();
+    let view = floor.view();
+    let last = view.mails.get(mail).unwrap();
+    let message = last.mail.last();
+    assert!(message.body.starts_with(
+        "[notes.md](attachment:notes.md) and ![shot.png](attachment:shot.png) and @no"
+    ));
+    let names: Vec<&str> = message
+        .attachments
+        .iter()
+        .map(|f| f.name.as_str())
+        .collect();
+    assert_eq!(names[..2], ["notes.md", "shot.png"]);
+    let printer = &view.printer;
+    assert!(printer.newest().iter().all(|file| file.is_used()));
+}
+
+#[test]
+fn an_archived_mail_comes_back_with_a_message() {
+    let floor = office();
+    let one = floor.mail(1, None, "First", text("Text"), NOON - 60);
+    floor.mail(1, None, "Second", text("Text"), NOON);
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_mail();
+    desktop.press("Archive", "");
+    assert_eq!(desktop.items(ROW), ["First"]);
+    desktop.press("Archive", "");
+    desktop.sees(&["All mail is archived."]);
+    desktop.press("Show archived", "");
+    assert_eq!(desktop.items(ROW), ["Second", "First"]);
+    desktop.press(ROW, "Second");
+    floor.take_commands();
+    desktop.press("Unarchive", "");
+    let mail = MailId::new(2).unwrap();
+    let archived = false;
+    let change = Command::Mail(MailChange::Archive { mail, archived });
+    assert_eq!(floor.take_commands(), [change]);
+    desktop.press("Hide archived", "");
+    assert_eq!(desktop.items(ROW), ["Second"]);
+    floor.add_message(1, one, text("News"), NOON + 60);
+    desktop.frame();
+    assert_eq!(desktop.items(ROW), ["First", "Second"]);
+}
+
+#[test]
+fn the_ticket_shows_its_question() {
+    let floor = office();
+    add(&floor, "Export");
+    give(&floor, 1);
+    let mail = floor.mail(1, Some(1), "Which format?", asks("CSV or JSON?"), NOON);
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_ticket("Export");
+    desktop.sees(&["[?] #1 Export", "Needs you", "to You", "CSV or JSON?"]);
+    assert_eq!(mails(&floor), 0, "the user sees it");
+    assert!(desktop.control("Try again", "").is_none());
+    desktop.press("Reply", "");
+    assert!(desktop.is_mail());
+    desktop.write("JSON");
+    desktop.sees(&["#1 Which format?", "Reply to Ada"]);
+    desktop.press("Send", "");
+    desktop.frame();
+    let view = floor.view();
+    assert_eq!(view.mails.get(mail).unwrap().mail.last().body, "JSON");
+    let status = view.tickets.get(TicketId::new(1).unwrap()).unwrap().status;
+    assert_eq!(status, TicketStatus::Planning);
+    desktop.press(TICKET, "#1");
+    desktop.sees(&["[~] #1 Export"]);
+    assert!(!desktop.shows("CSV or JSON?"));
+}
+
+#[test]
+fn a_done_ticket_shows_its_report() {
+    let floor = office();
+    let done = (
+        31,
+        "Correct the footer",
+        TodoStatus::Completed,
+        None,
+        Some(1),
+    );
+    floor.change(|view| view.todos = todos(&[done]).into());
+    add(&floor, "Footer");
+    give(&floor, 1);
+    plan(&floor, 1, &[31]);
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    // The to-dos are there until the report comes.
+    desktop.open_ticket("Footer");
+    desktop.sees(&["[x] #31 Correct the footer"]);
+    assert!(desktop.control("Reply", "").is_none());
+    let report = with_file("All pages are right.", "report.md");
+    floor.mail(1, Some(1), "Footer", report, NOON);
+    desktop.frame();
+    desktop.sees(&["Done", "to You", "All pages are right.", "report.md"]);
+    assert!(!desktop.shows("#31 Correct the footer"));
+    assert!(desktop.control("Show on whiteboard", "").is_some());
+    desktop.press("x Planned", "");
+    desktop.sees(&["#31 Correct the footer"]);
+    assert!(!desktop.shows("All pages are right."));
+    desktop.press("x Done", "");
+    desktop.press(CHIP, "report.md");
+    assert!(matches!(desktop.app.prop().unwrap().page(), Page::Printer));
+    desktop.key(Key::KEY_ESCAPE);
+    desktop.open_ticket("Footer");
+    desktop.press("Reply", "");
+    assert!(desktop.is_mail());
+    desktop.sees(&["Reply to Ada", "All pages are right."]);
+}
+
+#[test]
+fn a_declined_ticket_shows_the_reason_as_a_mail() {
+    let floor = office();
+    add(&floor, "Comic Sans");
+    give(&floor, 1);
+    floor.decline(1, 1, "The guide allows `one` font.", NOON);
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_ticket("Comic Sans");
+    desktop.sees(&["Declined", "to You", "The guide allows one font."]);
+    assert!(desktop.control("Reply", "").is_some());
+    floor.take_commands();
+    desktop.press("Try again", "");
+    let ticket = TicketId::new(1).unwrap();
+    let retry = Command::Ticket(TicketChange::Retry { ticket });
+    assert_eq!(floor.take_commands(), [retry]);
+    desktop.sees(&["[*] #1 Comic Sans", "From You, 12:00"]);
+}
+
+#[test]
+fn a_mail_stays_after_its_agent_and_its_ticket() {
+    let floor = office();
+    add(&floor, "Footer");
+    give(&floor, 1);
+    floor.mail(
+        1,
+        Some(1),
+        "long ".repeat(50).trim_end(),
+        text("Text"),
+        NOON,
+    );
+    floor.change(|view| view.agents.retain(|agent| agent.summary.id != agent_id(1)));
+    floor.change_tickets(|list| {
+        list.delete(TicketId::new(1).unwrap()).unwrap();
+    });
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    for size in [(960, 512), (640, 360)] {
+        desktop.open_mail();
+        desktop.size = size;
+        desktop.frame();
+        desktop.sees(&["#1", "Ada", "to You"]);
+        assert!(
+            desktop.control(TICKET, "#1").is_none(),
+            "there is no ticket"
+        );
+        desktop.press("Reply", "");
+        desktop.write("Hello");
+        let inside = |area: Rect| {
+            area.x >= 0.0
+                && area.y >= 0.0
+                && area.right() <= size.0 as f32
+                && area.bottom() <= size.1 as f32
+        };
+        for name in [FIELD, "Send", "Cancel", "Attach..."] {
+            assert!(inside(desktop.control(name, "").unwrap()), "{name}");
+        }
+        desktop.press("Cancel", "");
+        desktop.key(Key::KEY_ESCAPE);
+        desktop.size = (960, 512);
+        desktop.frame();
+    }
+}

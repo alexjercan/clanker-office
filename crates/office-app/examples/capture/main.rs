@@ -11,6 +11,7 @@ mod computer;
 mod dialogs;
 mod directory;
 mod machines;
+mod mails;
 mod phases;
 mod plan;
 mod printer;
@@ -53,6 +54,7 @@ use crate::computer::{COMPUTER_SCENES, LARGE};
 use crate::dialogs::DIALOG_SCENES;
 use crate::directory::{DIRECTORY_SCENES, FIRST_START};
 use crate::machines::MACHINE_SCENES;
+use crate::mails::{MAIL_ROOMS, MAIL_SCENES};
 use crate::plan::{first_plan, second_row};
 use crate::printer::PRINTER_SCENES;
 use crate::rack::RACK_SCENES;
@@ -188,9 +190,21 @@ impl<'a> Shot<'a> {
             worker.arrived = true;
             worker
         };
+        // An employee brings the newest mail.
+        let letter = || {
+            let mut errand = Errand::new(Place::Machine(Bay::MAIL), Visit::Tool, LONG);
+            errand.letters = view
+                .mails
+                .newest()
+                .map(|view| view.mail.id)
+                .into_iter()
+                .collect();
+            errand
+        };
         let seat = spot_tile(map.spots(Zone::Desks)[desk]);
+
         let mut worker = match pose {
-            Pose::Walk | Pose::Carry | Pose::Leaves => {
+            Pose::Walk | Pose::Carry | Pose::Leaves | Pose::Brings => {
                 let (mut tile, left) = standing_tile(stand);
                 if layout == Layout::Second {
                     tile.y = second_row(tile.y);
@@ -198,6 +212,9 @@ impl<'a> Shot<'a> {
                 let mut worker = Worker::standing(info, tile, facing, Place::Lounge);
                 worker.offset = left;
                 worker.carrying_box = pose == Pose::Carry;
+                if pose == Pose::Brings {
+                    worker.errands = vec![letter()];
+                }
                 worker
             }
             Pose::Unpack | Pose::Packs => {
@@ -237,6 +254,13 @@ impl<'a> Shot<'a> {
                 let mut worker = at_spot(Zone::Bay(bay), spot, Place::Machine(bay));
                 worker.errands = vec![Errand::new(Place::Machine(bay), Visit::Tool, LONG)];
                 worker.errands[0].spot = Some(spot);
+                worker
+            }
+            Pose::Drops => {
+                let place = Place::Machine(Bay::MAIL);
+                let mut worker = at_spot(Zone::Bay(Bay::MAIL), 0, place);
+                worker.errands = vec![letter()];
+                worker.errands[0].spot = Some(0);
                 worker
             }
             Pose::Table(index) => {
@@ -678,6 +702,8 @@ fn all_scenes() -> impl Iterator<Item = &'static Scene> {
         .chain(TICKET_ROOMS)
         .chain(TICKET_SCENES)
         .chain(PRINTER_SCENES)
+        .chain(MAIL_ROOMS)
+        .chain(MAIL_SCENES)
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -722,7 +748,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             .chain(MACHINE_SCENES)
             .chain(TICKET_ROOMS)
             .chain(TICKET_SCENES)
-            .chain(PRINTER_SCENES);
+            .chain(PRINTER_SCENES)
+            .chain(MAIL_ROOMS)
+            .chain(MAIL_SCENES);
         if new_scenes.any(|new| new.name == scene.name) {
             if !is_fit {
                 let mut shot = Shot::new(&studio, scene, Layout::Second);

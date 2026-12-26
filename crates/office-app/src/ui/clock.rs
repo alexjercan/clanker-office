@@ -10,6 +10,8 @@ const TOMORROW: &str = "tomorrow %H:%M";
 const YESTERDAY: &str = "yesterday %H:%M";
 const SHORT_DATE: &str = "%b %d";
 const FULL_TIME: &str = "%b %d, %H:%M";
+const LETTER_TODAY: &str = "Today, %H:%M";
+const LETTER_YESTERDAY: &str = "Yesterday, %H:%M";
 const RESET_TODAY: &str = "Resets at %H:%M";
 const RESET_THIS_YEAR: &str = "Resets %a, %b %d %H:%M";
 const RESET_LATER: &str = "Resets %Y-%m-%d %H:%M";
@@ -22,6 +24,8 @@ pub enum TimeFormat {
     Message,
     /// The time with the day in words, if it is near.
     Day,
+    /// The day in words, if it is near, or the date. Then the time.
+    Letter,
     /// The date and time.
     Full,
 }
@@ -107,9 +111,13 @@ impl Clock {
             TimeFormat::Day if same_day => TODAY,
             TimeFormat::Day if near(today.date().tomorrow()) => TOMORROW,
             TimeFormat::Day if near(today.date().yesterday()) => YESTERDAY,
+            TimeFormat::Letter if same_day => LETTER_TODAY,
+            TimeFormat::Letter if near(today.date().yesterday()) => LETTER_YESTERDAY,
             TimeFormat::Short | TimeFormat::Message if same_day => SHORT_TIME,
             TimeFormat::Short => SHORT_DATE,
-            TimeFormat::Message | TimeFormat::Day | TimeFormat::Full => FULL_TIME,
+            TimeFormat::Message | TimeFormat::Day | TimeFormat::Letter | TimeFormat::Full => {
+                FULL_TIME
+            }
         };
         time.strftime(format).to_string()
     }
@@ -149,5 +157,20 @@ mod tests {
         assert_eq!(reset(at + 10 * 86400), "Resets 2027-01-03 16:05");
         assert_eq!(clock.reset_text(0), None);
         assert_eq!(clock.day_seconds(), (16 * 60 + 6) * 60);
+    }
+
+    #[test]
+    fn a_letter_tells_its_day() {
+        // 2026-12-24 16:05 UTC.
+        let at = 1_798_128_300;
+        let clock = Clock {
+            now: at,
+            ..Clock::default()
+        };
+        let day = |days: i64| clock.text(at + days * 86400, TimeFormat::Letter);
+        assert_eq!(
+            [-2, -1, 0].map(day),
+            ["Dec 22, 16:05", "Yesterday, 16:05", "Today, 16:05"]
+        );
     }
 }

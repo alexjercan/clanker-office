@@ -5,6 +5,7 @@ mod diff;
 mod display;
 
 use office_core::ids::JobId;
+use office_core::mail::key as mail;
 use office_core::transcript::{INITIAL_PROMPT_APPLIED, ToolCall, ToolReport, ToolState};
 use office_engine::tool_names;
 use office_harnesses::protocol::MCP_NAME;
@@ -24,6 +25,7 @@ const MCP_SEPARATOR: &str = "__";
 const MCP_STARTS: [&str; 2] = ["mcp_", "MCP "];
 const JOB_PREFIX: &str = "background_";
 const TICKET_PREFIX: &str = "ticket_";
+const MAIL_PREFIX: &str = "mail_";
 /// The name of the record of a finished job.
 pub const FINISHED_JOB: &str = "Background job";
 
@@ -369,6 +371,20 @@ impl Tool {
                 };
                 place(self, Icon::Memo, "TICKETS");
             }
+            name if is_ours && name.starts_with(MAIL_PREFIX) => {
+                let id = field(input, mail::ID).map_or(0, body::integer);
+                self.target = match name {
+                    builtin::MAIL_SEND => {
+                        let subject = text_field(input, mail::SUBJECT).unwrap_or_default();
+                        self.note = first_line(subject).to_owned();
+                        "Write a mail".into()
+                    }
+                    builtin::MAIL_REPLY => format!("Write in mail #{id}"),
+                    builtin::MAIL_GET => format!("Read mail #{id}"),
+                    _ => "List the mails".into(),
+                };
+                place(self, Icon::Memo, "MAIL");
+            }
             _ => {
                 self.target.clone_from(&self.name);
                 self.note = argument(input).unwrap_or_default();
@@ -499,6 +515,12 @@ mod tests {
             json!({"id": 4, "todos": [7]}),
         );
         assert_eq!(row(&plan), ("TICKETS", "Plan ticket #4".into(), "".into()));
+        let input = json!({"subject": "Which format?", "body": "CSV?"});
+        let send = call("mcp__clanker__mail_send", "", input);
+        let expected = ("MAIL", "Write a mail".into(), "Which format?".into());
+        assert_eq!(row(&send), expected);
+        let read = call("clanker_mail_get", "", json!({"id": 3}));
+        assert_eq!(row(&read), ("MAIL", "Read mail #3".into(), "".into()));
         for (call, words) in [
             (&start, "Start a job sh -c exit 3"),
             (&plan, "Plan ticket #4"),

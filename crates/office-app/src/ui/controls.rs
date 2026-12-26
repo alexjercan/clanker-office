@@ -68,6 +68,8 @@ pub struct Scroll {
     drag: Drag,
     /// The user scrolled up from the end.
     above: bool,
+    /// The wheel is for a field in the area.
+    pub yields: bool,
 }
 
 impl Scroll {
@@ -125,18 +127,19 @@ impl Ui {
 
     /// Not hidden by a clip.
     pub fn is_visible(&self, at: Point) -> bool {
-        self.clip.is_none_or(|clip| clip.contains(at))
+        self.clips.last().is_none_or(|clip| clip.contains(at))
     }
 
     /// Draw only in this area. The controls outside take no input.
     pub fn begin_clip(&mut self, area: Rect) {
         self.canvas.begin_clip(area);
-        self.clip = Some(area);
+        let area = self.clips.last().map_or(area, |outer| outer.common(&area));
+        self.clips.push(area);
     }
 
     pub fn end_clip(&mut self) {
         self.canvas.end_clip();
-        self.clip = None;
+        self.clips.pop();
     }
 
     /// An invisible button. `item` selects one of several controls with the same name.
@@ -144,7 +147,7 @@ impl Ui {
         if !self.accept {
             return false;
         }
-        let visible = self.clip.map_or(area, |clip| area.common(&clip));
+        let visible = self.clips.last().map_or(area, |clip| area.common(clip));
         if visible.width >= area.width / 2.0 && visible.height >= area.height / 2.0 {
             self.controls.push(Control {
                 name: name.into(),
@@ -166,6 +169,23 @@ impl Ui {
             let y = (area.y + (area.height - self.line as f32) / 2.0) as i32;
             self.text(text, area.x as i32, y, columns, color);
         }
+    }
+
+    /// An underlined text. `hover` is true if the pointer is on it.
+    pub fn draw_link(&mut self, text: &str, area: Rect, hover: bool) {
+        let color = if hover {
+            self.theme.heading
+        } else {
+            self.theme.accent_text
+        };
+        self.label(text, area, color);
+        let height = (self.border / 2).max(1) as f32;
+        let under = Rect {
+            y: area.bottom() - height,
+            height,
+            ..area
+        };
+        self.fill(under, color);
     }
 
     /// Returns true for a click. `item` is the name of the row for a button in a list.
@@ -417,7 +437,7 @@ impl Ui {
         if follow && !scroll.above {
             scroll.offset = limit;
         }
-        if self.hovers(area) {
+        if self.hovers(area) && !scroll.yields {
             scroll.offset -= (self.input.wheel() * (WHEEL_LINES * self.line) as f32) as i32;
         }
         scroll.offset = scroll.offset.clamp(0, limit);
@@ -668,5 +688,22 @@ mod tests {
         at(&mut ui, 5.0, 5.0, false, 1.0);
         ui.viewer("Output", &mut editor, &text, area, Some(&mut follow));
         assert_eq!((editor.top, follow), (18, false));
+    }
+
+    #[test]
+    fn an_area_in_an_area_shows_only_the_common_part() {
+        let mut ui = ui();
+        at(&mut ui, 20.0, 80.0, true, 0.0);
+        ui.begin_clip(Rect::at(0, 0, 100, 60));
+        ui.begin_clip(Rect::at(10, 40, 100, 100));
+        assert!(!ui.is_visible(Point::new(20.0, 80.0)));
+        assert!(ui.is_visible(Point::new(20.0, 50.0)));
+        let low = Rect::at(10, 70, 60, 25);
+        assert!(!ui.button("Low", "", low, true, ButtonKind::Plain));
+        assert!(ui.controls.is_empty());
+        ui.end_clip();
+        assert!(ui.is_visible(Point::new(5.0, 5.0)));
+        ui.end_clip();
+        assert!(ui.button("Low", "", low, true, ButtonKind::Plain));
     }
 }

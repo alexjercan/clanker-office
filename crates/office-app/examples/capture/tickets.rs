@@ -34,7 +34,7 @@ pub const EXPORT: &str = "New export format";
 const DARK: &str = "Dark mode for the settings page";
 pub const FOOTER: &str = "Typo in the footer";
 const VERSION: &str = "Show the version on the start page";
-const FONT: &str = "Use Comic Sans everywhere";
+pub const FONT: &str = "Use Comic Sans everywhere";
 const CARD_TEXT: &str = "Make this card match the others. The border is thicker, and the button is \
                          lower than in Basic and Team.\n\n\
                          ![browser-14.png](attachment:browser-14.png)\n\n\
@@ -124,11 +124,12 @@ impl Stage {
             self.hire(id, name, desk);
         }
         let machines = builtin::machines();
-        let mut views = machines.iter().map(OfficeMachine::view);
-        let tickets = views.find(|view| view.id.as_str() == builtin::id::TICKETS);
+        let views = machines.iter().map(OfficeMachine::view);
+        let is_shown = |id: &str| [builtin::id::TICKETS, builtin::id::MAIL].contains(&id);
+        let shown = views.filter(|view| is_shown(view.id.as_str())).collect();
         self.floor.change(|view| {
             view.machines = MachinesView {
-                machines: vec![tickets.expect("it is always there")],
+                machines: shown,
                 problem: None,
             }
             .into();
@@ -156,11 +157,11 @@ impl Stage {
         self.floor.save(None, form, source).unwrap();
     }
 
-    fn file(&self, name: &str) -> PathBuf {
+    pub fn file(&self, name: &str) -> PathBuf {
         self.files.as_ref().unwrap().path().join(name)
     }
 
-    fn open_tickets(&mut self) {
+    pub fn open_tickets(&mut self) {
         let place = Bay::TICKETS.footprint();
         let middle = |tile: u8| (f32::from(tile) + 0.5) * TILE;
         self.open_prop((middle(place.x), middle(place.y)));
@@ -181,7 +182,23 @@ const PLAN: &[Task] = &[
 ];
 
 /// All states of a ticket in one list.
-fn tickets(stage: &mut Stage) {
+pub fn tickets(stage: &mut Stage) {
+    planned_tickets(stage);
+    stage.floor.change_tickets(|list| {
+        let at = |minutes: i64| NOON + minutes * MINUTE;
+        let ada = agent_id(ADA);
+        let reason = "The style guide of the project allows only **one** font:\n\n\
+                      - `docs/style.md`, section 2"
+            .into();
+        list.decline(id(7), ada, reason, None, at(-107)).unwrap();
+        let reason = "Ada stopped before the ticket had a plan.".into();
+        list.end_planning(id(11), ada, Some(reason), at(-15))
+            .unwrap();
+    });
+}
+
+/// Ada has #7, #11 and #12. The others have a plan or wait.
+pub fn planned_tickets(stage: &mut Stage) {
     stage.install_tickets();
     stage.floor.change(|view| view.todos = todos(PLAN).into());
     let user = || TicketSource::User;
@@ -221,19 +238,14 @@ fn tickets(stage: &mut Stage) {
             list.delete(id(old)).unwrap();
         }
         list.give(id(7), ada, at(-108)).unwrap();
-        let reason = "The style guide of the project allows only **one** font:\n\n\
-                      - `docs/style.md`, section 2"
-            .into();
-        list.decline(id(7), ada, reason, at(-107)).unwrap();
+
         for (ticket, start, linked) in [(8, -89, 32), (9, -65, 31), (10, -38, 21)] {
             list.give(id(ticket), ada, at(start)).unwrap();
             list.plan(id(ticket), ada, vec![todo(linked)], &tree, at(start + 2))
                 .unwrap();
         }
         list.give(id(11), ada, at(-19)).unwrap();
-        let reason = "Ada stopped before the ticket had a plan.".into();
-        list.end_planning(id(11), ada, Some(reason), at(-15))
-            .unwrap();
+
         list.give(id(12), ada, at(-1)).unwrap();
     });
     stage.floor.change_agent(ADA, |agent| {

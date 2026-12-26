@@ -1,15 +1,16 @@
-//! The fixed machines: whiteboard, tickets, printer, server rack and coffee table.
+//! The fixed machines: whiteboard, tickets, mail, printer, server rack and coffee table.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use office_core::event::Activity;
-use office_core::host::{FloorHost, PresentKind, TicketResult};
-use office_core::ids::{AgentId, FileId, JobId, MachineId, TicketId, TodoId};
+use office_core::host::{FloorHost, MailDraft, MailTarget, PresentKind, TicketResult};
+use office_core::ids::{AgentId, FileId, JobId, MachineId, MailId, TicketId, TodoId};
 use office_core::job::{ARGUMENT_LIMIT, DEFAULT_TIMEOUT_SECONDS, JobView, MAX_TIMEOUT_SECONDS};
 use office_core::machine::{
     Bay, Facing, Footprint, Inspector, MachineStatus, MachineTool, MachineView, Spot, Sprite,
 };
+use office_core::mail::{MailError, Topic, key as mail};
 use office_core::printer::{FileError, FileView, key as file};
 use office_core::ticket::{TicketError, TicketStatus, key as ticket};
 use office_core::todo::{
@@ -42,6 +43,10 @@ pub const TICKET_LIST: &str = "ticket_list";
 pub const TICKET_GET: &str = "ticket_get";
 pub const TICKET_PLAN: &str = "ticket_plan";
 pub const TICKET_DECLINE: &str = "ticket_decline";
+pub const MAIL_SEND: &str = "mail_send";
+pub const MAIL_LIST: &str = "mail_list";
+pub const MAIL_GET: &str = "mail_get";
+pub const MAIL_REPLY: &str = "mail_reply";
 
 const PATHS: &str = "paths";
 const PATH: &str = "path";
@@ -57,6 +62,8 @@ const TODO_OR_NULL_RULE: &str = "use the ID of a to-do, or null";
 const AGENT_OR_NULL_RULE: &str = "use the ID of an agent, or null";
 const TODOS_RULE: &str = "use an array with the IDs of to-dos";
 const TICKET_RULE: &str = "use the ID of a ticket";
+const MAIL_RULE: &str = "use the ID of a mail";
+const FILES_RULE: &str = "use an array with the IDs of files in the printer";
 const FILE_RULE: &str = "use the ID of a file in the printer";
 const JOB_RULE: &str = "use the ID of a background job";
 const INTERNAL: &str = "The tool stopped because of an internal error.";
@@ -86,7 +93,7 @@ const PRINTER_TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: PRINTER_GET,
-        description: "Get one file of the printer: the path of its copy, its origin, and the tickets that use it. \
+        description: "Get one file of the printer: the path of its copy, its origin, and the tickets and the mails that use it. \
             A file goes away at expires_at. Without expires_at it stays.",
         fields: &[required(file::ID, Kind::Id)],
         hint: Hint::ReadOnly,
@@ -218,6 +225,7 @@ const TICKET_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: TICKET_PLAN,
         description: "Link the to-dos that do the work of your ticket. Create them with todo_create first, or name existing ones. \
+            It also adds to-dos to your planned ticket, and takes up your declined ticket again. \
             Only the agent that Clanker gave the ticket to can use this.",
         fields: &[
             required(ticket::ID, Kind::Id),
@@ -227,11 +235,57 @@ const TICKET_TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: TICKET_DECLINE,
-        description: "Refuse your ticket and tell the user the reason. \
+        description: "Refuse your ticket and tell the user the reason. The user gets it as a mail. \
             Only the agent that Clanker gave the ticket to can use this.",
         fields: &[
             required(ticket::ID, Kind::Id),
             required(ticket::REASON, Kind::Text),
+        ],
+        hint: Hint::None,
+    },
+];
+
+const MAIL_TOOLS: &[ToolSpec] = &[
+    ToolSpec {
+        name: MAIL_SEND,
+        description: "Write a mail to the user: a question that can wait, or a report about finished work. \
+            It returns at once and does not end your turn. An answer comes to you later as a message, so do other work. \
+            Use needs_answer for a question. A ticket with an open question waits for the user, and you are free for the next one. \
+            Name the ticket or the to-do that the mail is about. The body is Markdown. \
+            paths and file_ids attach files. The body can show one with ![name](attachment:name).",
+        fields: &[
+            required(mail::SUBJECT, Kind::Title),
+            required(mail::BODY, Kind::Text),
+            optional(mail::NEEDS_ANSWER, Kind::Bool),
+            optional(mail::TICKET, Kind::Id),
+            optional(mail::TODO, Kind::Id),
+            optional(mail::PATHS, Kind::Paths),
+            optional(mail::FILES, Kind::Ids),
+        ],
+        hint: Hint::None,
+    },
+    ToolSpec {
+        name: MAIL_LIST,
+        description: "List the mails between the agents of this project and the user, the newest first. Filter by ticket.",
+        fields: &[optional(mail::TICKET, Kind::Id)],
+        hint: Hint::ReadOnly,
+    },
+    ToolSpec {
+        name: MAIL_GET,
+        description: "Read a mail by ID with all its messages, the oldest first, and the paths of their attachments.",
+        fields: &[required(mail::ID, Kind::Id)],
+        hint: Hint::ReadOnly,
+    },
+    ToolSpec {
+        name: MAIL_REPLY,
+        description: "Add a message for the user to a mail. It returns at once and does not end your turn. \
+            The fields are the same as in mail_send.",
+        fields: &[
+            required(mail::ID, Kind::Id),
+            required(mail::BODY, Kind::Text),
+            optional(mail::NEEDS_ANSWER, Kind::Bool),
+            optional(mail::PATHS, Kind::Paths),
+            optional(mail::FILES, Kind::Ids),
         ],
         hint: Hint::None,
     },
@@ -248,7 +302,8 @@ pub struct Builtin {
     footprint: Footprint,
     spots: &'static [Spot],
     tools: Arc<Vec<Tool>>,
-    activity: fn(String) -> Activity,
+    /// `None`: the floor sends a better one.
+    activity: fn(String) -> Option<Activity>,
     run: Run,
 }
 
@@ -259,7 +314,15 @@ pub mod id {
     pub const SERVER_RACK: &str = "server_rack";
     pub const COFFEE_TABLE: &str = "coffee_table";
     pub const TICKETS: &str = "tickets";
-    pub const ALL: [&str; 5] = [PRINTER, SERVER_RACK, WHITEBOARD, TICKETS, COFFEE_TABLE];
+    pub const MAIL: &str = "mail";
+    pub const ALL: [&str; 6] = [
+        PRINTER,
+        SERVER_RACK,
+        WHITEBOARD,
+        TICKETS,
+        MAIL,
+        COFFEE_TABLE,
+    ];
 }
 
 fn builtin_id(id: &str) -> MachineId {
@@ -288,7 +351,7 @@ pub fn machines() -> [Builtin; id::ALL.len()] {
             spots: const { &[Spot::new(21, 3, Up), Spot::new(22, 3, Up)] },
             tools: tools(PRINTER_TOOLS),
             activity: |tool| {
-                if matches!(tool.as_str(), PRINTER_LIST | PRINTER_GET) {
+                Some(if matches!(tool.as_str(), PRINTER_LIST | PRINTER_GET) {
                     // The printer makes no print, so the agent stays at its place.
                     Activity::Machine {
                         machine: builtin_id(id::PRINTER),
@@ -296,7 +359,7 @@ pub fn machines() -> [Builtin; id::ALL.len()] {
                     }
                 } else {
                     Activity::PresentFiles { tool }
-                }
+                })
             },
             run: run_printer,
         },
@@ -313,7 +376,7 @@ pub fn machines() -> [Builtin; id::ALL.len()] {
             },
             spots: const { &[Spot::new(27, 3, Up), Spot::new(28, 3, Up)] },
             tools: tools(SERVER_TOOLS),
-            activity: |tool| Activity::Background { tool },
+            activity: |tool| Some(Activity::Background { tool }),
             run: run_server,
         },
         Builtin {
@@ -336,7 +399,7 @@ pub fn machines() -> [Builtin; id::ALL.len()] {
                 ]
             },
             tools: tools(WHITEBOARD_TOOLS),
-            activity: |tool| Activity::Todo { tool },
+            activity: |tool| Some(Activity::Todo { tool }),
             run: run_whiteboard,
         },
         Builtin {
@@ -347,18 +410,35 @@ pub fn machines() -> [Builtin; id::ALL.len()] {
             footprint: Bay::TICKETS.footprint(),
             spots: const { &Bay::TICKETS.spots() },
             tools: tools(TICKET_TOOLS),
-            activity: |tool| {
-                if tool == TICKET_PLAN {
-                    // The plan is on the whiteboard.
-                    Activity::Todo { tool }
-                } else {
-                    Activity::Machine {
-                        machine: builtin_id(id::TICKETS),
-                        tool,
-                    }
-                }
+            activity: |tool| match tool.as_str() {
+                // The plan is on the whiteboard.
+                TICKET_PLAN => Some(Activity::Todo { tool }),
+                // The reason goes into a mail.
+                TICKET_DECLINE => None,
+                _ => Some(Activity::Machine {
+                    machine: builtin_id(id::TICKETS),
+                    tool,
+                }),
             },
             run: run_tickets,
+        },
+        Builtin {
+            id: builtin_id(id::MAIL),
+            name: "Mail",
+            sprite: Sprite::Mail,
+            inspector: Inspector::Mail,
+            footprint: Bay::MAIL.footprint(),
+            spots: const { &Bay::MAIL.spots() },
+            tools: tools(MAIL_TOOLS),
+            activity: |tool| match tool.as_str() {
+                // The floor knows the subject.
+                MAIL_SEND | MAIL_REPLY => None,
+                _ => Some(Activity::Machine {
+                    machine: builtin_id(id::MAIL),
+                    tool,
+                }),
+            },
+            run: run_mail,
         },
         Builtin {
             id: builtin_id(id::COFFEE_TABLE),
@@ -385,7 +465,7 @@ pub fn machines() -> [Builtin; id::ALL.len()] {
             },
             tools: tools(&[]),
             // The user starts a round at the coffee table. It has no tools, so there are no calls.
-            activity: |name| Activity::WorkTool { name },
+            activity: |name| Some(Activity::WorkTool { name }),
             run: |_, _, name, _| Err(unknown_tool(name)),
         },
     ]
@@ -435,14 +515,14 @@ impl OfficeMachine for Builtin {
                 &call.tool,
                 Arguments::new(call.arguments),
             );
-            if result.is_ok() {
+            if let Some(activity) = activity.filter(|_| result.is_ok()) {
                 call.host.activity(call.agent, activity);
             }
             result.into()
         })
     }
 
-    fn activity(&self, tool: &str) -> Activity {
+    fn activity(&self, tool: &str) -> Option<Activity> {
         (self.activity)(tool.to_owned())
     }
 
@@ -479,6 +559,19 @@ pub fn run_blocking(call: Call, run: impl FnOnce(Call) -> Reply + Send + 'static
     })
 }
 
+/// Paths of files, without empty ones.
+fn file_paths(arguments: &mut Arguments, name: &str) -> Result<Option<Vec<PathBuf>>, String> {
+    let paths = arguments.strings(name, PATH_LIMIT, None)?;
+    let empty = paths.iter().flatten().position(String::is_empty);
+    if let Some(i) = empty {
+        return Err(format!(
+            "Invalid {name}, item {}: the text is empty.",
+            i + 1
+        ));
+    }
+    Ok(paths.map(|paths| paths.into_iter().map(PathBuf::from).collect()))
+}
+
 fn run_printer(
     host: &dyn FloorHost,
     agent: AgentId,
@@ -487,13 +580,8 @@ fn run_printer(
 ) -> Result<Value, String> {
     let (kind, paths) = match tool {
         ATTACH_FILES => {
-            let paths = need(arguments.strings(PATHS, PATH_LIMIT, None)?, PATHS)?;
-            if let Some(i) = paths.iter().position(String::is_empty) {
-                return Err(format!(
-                    "Invalid {PATHS}, item {}: the text is empty.",
-                    i + 1
-                ));
-            }
+            let paths = need(file_paths(&mut arguments, PATHS)?, PATHS)?;
+
             arguments.finish(&[PATHS])?;
             (PresentKind::Attach, paths)
         }
@@ -503,7 +591,7 @@ fn run_printer(
                 return Err(format!("Invalid {PATH}: the text is empty."));
             }
             arguments.finish(&[PATH])?;
-            (PresentKind::Preview, vec![path])
+            (PresentKind::Preview, vec![PathBuf::from(path)])
         }
         PRINTER_LIST => {
             arguments.finish(&[])?;
@@ -521,7 +609,6 @@ fn run_printer(
         }
         tool => return Err(unknown_tool(tool)),
     };
-    let paths = paths.into_iter().map(PathBuf::from).collect();
     let files = host.present_files(agent, kind, paths)?;
     let entry = |view: &FileView| {
         json!({
@@ -774,6 +861,86 @@ fn run_tickets(
             let reason = need(arguments.text(ticket::REASON)?, ticket::REASON)?;
             arguments.finish(&[ticket::ID, ticket::REASON])?;
             finish(id, TicketResult::Decline(reason))
+        }
+        tool => Err(unknown_tool(tool)),
+    }
+}
+
+fn run_mail(
+    host: &dyn FloorHost,
+    agent: AgentId,
+    tool: &str,
+    mut arguments: Arguments,
+) -> Result<Value, String> {
+    let mail_id =
+        |arguments: &mut Arguments| need(arguments.id(mail::ID, MAIL_RULE, MailId::new)?, mail::ID);
+    let draft = |arguments: &mut Arguments| {
+        Ok::<_, String>(MailDraft {
+            body: need(arguments.text(mail::BODY)?, mail::BODY)?,
+            paths: file_paths(arguments, mail::PATHS)?.unwrap_or_default(),
+            files: arguments
+                .ids(mail::FILES, FILES_RULE, FileId::new)?
+                .unwrap_or_default(),
+            needs_answer: arguments.boolean(mail::NEEDS_ANSWER)?.unwrap_or_default(),
+        })
+    };
+    let send = |target, draft| {
+        let (mails, id) = host.send_mail(agent, target, draft)?;
+        let mail = mails.get(id).ok_or(MailError::NotFound);
+        mail.map(|mail| mail.entry())
+            .map_err(|error| error.to_string())
+    };
+    match tool {
+        MAIL_SEND => {
+            let subject = need(arguments.string(mail::SUBJECT)?, mail::SUBJECT)?;
+            let ticket = arguments.id(mail::TICKET, TICKET_RULE, TicketId::new)?;
+            let todo = arguments.id(mail::TODO, TODO_RULE, TodoId::new)?;
+            let topic = match (ticket, todo) {
+                (Some(_), Some(_)) => {
+                    return Err(format!(
+                        "Use only one of {} and {}.",
+                        mail::TICKET,
+                        mail::TODO
+                    ));
+                }
+                (ticket, todo) => ticket.map(Topic::Ticket).or(todo.map(Topic::Todo)),
+            };
+            let draft = draft(&mut arguments)?;
+            arguments.finish(&[
+                mail::SUBJECT,
+                mail::BODY,
+                mail::NEEDS_ANSWER,
+                mail::TICKET,
+                mail::TODO,
+                mail::PATHS,
+                mail::FILES,
+            ])?;
+            send(MailTarget::New { subject, topic }, draft)
+        }
+        MAIL_REPLY => {
+            let id = mail_id(&mut arguments)?;
+            let draft = draft(&mut arguments)?;
+            arguments.finish(&[
+                mail::ID,
+                mail::BODY,
+                mail::NEEDS_ANSWER,
+                mail::PATHS,
+                mail::FILES,
+            ])?;
+            send(MailTarget::Reply(id), draft)
+        }
+        MAIL_LIST => {
+            let ticket = arguments.id(mail::TICKET, TICKET_RULE, TicketId::new)?;
+            arguments.finish(&[mail::TICKET])?;
+            Ok(host.mails().list_json(ticket.map(Topic::Ticket)))
+        }
+        MAIL_GET => {
+            let id = mail_id(&mut arguments)?;
+            arguments.finish(&[mail::ID])?;
+            let mails = host.mails();
+            let mail = mails.get(id).ok_or(MailError::NotFound);
+            mail.map(|mail| mail.json(&host.printer()))
+                .map_err(|error| error.to_string())
         }
         tool => Err(unknown_tool(tool)),
     }

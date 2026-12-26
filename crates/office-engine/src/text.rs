@@ -1,7 +1,9 @@
 //! The texts of the engine for the user and for the agents. Most of them are the ones of the C version.
 
 use office_core::floor::QueuedMessage;
-use office_core::ids::{JobId, MessageId, TicketId, TodoId};
+use office_core::ids::{JobId, MailId, MessageId, TicketId, TodoId};
+use office_core::mail::Topic;
+use office_core::ticket::{TicketError, TicketStatus};
 
 pub const UNKNOWN_AGENT: &str = "Unknown agent";
 
@@ -23,6 +25,7 @@ pub const NOT_READY: &str = "Agent is not ready to accept a prompt";
 pub const NO_SESSION_ID: &str = "Could not generate a provider session ID";
 pub const NOT_SAVED: &str = "Could not save project to-dos.";
 pub const TICKETS_NOT_SAVED: &str = "Could not save the tickets.";
+pub const MAILS_NOT_SAVED: &str = "Could not save the mails.";
 pub const FILES_NOT_SAVED: &str = "Could not save the files of the printer.";
 pub const NOT_OPEN: &str = "The office is not open any more.";
 pub const DELETE_NOT_SAVED: &str = "Could not save agent deletion and to-do unassignment.";
@@ -114,18 +117,27 @@ pub fn todo_prompt(id: TodoId) -> String {
     )
 }
 
-/// The prompt for a new ticket. `ticket` is its full text.
-pub fn ticket_prompt(id: TicketId, ticket: &str) -> String {
+/// The prompt for a new ticket. `ticket` is its full text, and `mails` has the chains about it.
+pub fn ticket_prompt(id: TicketId, ticket: &str, mails: &str) -> String {
+    let mails = if mails.is_empty() {
+        String::new()
+    } else {
+        format!("The mails about this ticket, with the answers of the user:\n\n{mails}\n")
+    };
     format!(
         "Clanker gave you ticket #{id} of the user. Turn it into project to-dos.\n\n\
         {ticket}\n\
+        {mails}\
         What to do:\n\
         1. Read the project as far as you need it to understand the ticket. Read its attachments too.\n\
         2. Use todo_list to find to-dos that cover the ticket already. Do not make duplicates.\n\
         3. Create the missing to-dos with todo_create. Write enough context for the agent that does the work. \
         Use subtasks and assign agents where that helps.\n\
         4. Call ticket_plan with ticket #{id} and the IDs of its to-dos. A parent to-do is enough for all its subtasks.\n\
-        If the ticket needs no work, or if you cannot plan it, call ticket_decline with the reason instead.\n\
+        If the ticket needs no work, or if you cannot plan it, call ticket_decline with the reason instead. \
+        The user gets the reason as a mail.\n\
+        If you need an answer of the user first, call mail_send with ticket_id {id} and needs_answer true, \
+        and end your turn. You get the ticket again with the answer.\n\
         Do not do the work of the ticket in this turn."
     )
 }
@@ -134,8 +146,68 @@ pub fn ticket_prompt(id: TicketId, ticket: &str) -> String {
 pub fn ticket_reminder(id: TicketId) -> String {
     format!(
         "Ticket #{id} has no result yet. Call ticket_plan with the IDs of its to-dos, \
-        or ticket_decline with the reason. If you do neither now, Clanker gives the ticket back to the user."
+        or ticket_decline with the reason. If you need an answer of the user first, ask with mail_send, ticket_id {id} \
+        and needs_answer true. If you do nothing now, Clanker gives the ticket back to the user."
     )
+}
+
+/// The answer of the user in a mail. `author`: the agent that wrote the mail, if it left. `chain` is the full mail
+/// then, or only the new messages. `ticket`: the agent can plan this ticket again.
+pub fn mail_prompt(
+    id: MailId,
+    author: Option<&str>,
+    chain: &str,
+    ticket: Option<(TicketId, TicketStatus)>,
+) -> String {
+    let author = author.map_or_else(String::new, |name| {
+        format!(" {name} wrote this mail and left, so you get the answer.")
+    });
+    let ticket = ticket.map_or_else(String::new, |(id, status)| {
+        let status = status.id();
+        format!(
+            "The status of ticket #{id} is {status}. If the user wants new work for it, create the to-dos \
+            and call ticket_plan with ticket #{id}.\n"
+        )
+    });
+    format!(
+        "The user answered in mail #{id}.{author}\n\n{chain}\n{ticket}\
+        Do what the user wants. Use mail_reply with mail #{id} if the user needs an answer. \
+        The user does not read this chat."
+    )
+}
+
+fn report_tool(topic: Topic, title: &str, old: Option<MailId>) -> String {
+    let field = match topic {
+        Topic::Ticket(id) => format!("ticket_id {id}"),
+        Topic::Todo(id) => format!("todo_id {id}"),
+    };
+    match old {
+        Some(mail) => format!("Call mail_reply with mail #{mail}, which has the earlier report."),
+        None if title.is_empty() => format!("Call mail_send with {field}."),
+        None => format!("Call mail_send with {field} and the subject {title:?}."),
+    }
+}
+
+/// The prompt for a report. `old` is the mail of an earlier report about the same work.
+pub fn report_prompt(topic: Topic, title: &str, old: Option<MailId>) -> String {
+    let tool = report_tool(topic, title, old);
+    format!(
+        "The work of {topic} ended: {title}\n\
+        Write the report for the user as a mail. {tool}\n\
+        Write in a few sentences what changed, how it was verified, and what is still open. \
+        Read the to-dos and their results first if other agents did the work. \
+        Attach pictures and documents that help the user. Do not start new work in this turn."
+    )
+}
+
+/// The second and last prompt for a report.
+pub fn report_reminder(topic: Topic, old: Option<MailId>) -> String {
+    let tool = report_tool(topic, "", old);
+    format!("The user has no report about {topic} yet. {tool} Clanker does not ask again.")
+}
+
+pub fn ticket_not_changed(id: TicketId, error: &TicketError) -> String {
+    format!("Could not change ticket #{id}: {error}")
 }
 
 pub fn ticket_not_sent(error: &str) -> String {

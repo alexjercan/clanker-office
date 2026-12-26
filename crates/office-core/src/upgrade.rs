@@ -102,7 +102,7 @@ mod tests {
         };
         assert_eq!(files, [expected]);
         // The name that leaves its folder is damage.
-        let error = TicketList::parse(&data, |_| true).unwrap_err();
+        let error = TicketList::parse(&data, |_| true, |_| true).unwrap_err();
         assert!(
             error.starts_with("tickets[1].attachments[1].file"),
             "{error}"
@@ -113,7 +113,7 @@ mod tests {
             .unwrap()
             .pop();
         let (data, _) = tickets(good.to_string().as_bytes(), last).unwrap();
-        let list = TicketList::parse(&data, |id| id == files[0].id).unwrap();
+        let list = TicketList::parse(&data, |id| id == files[0].id, |_| true).unwrap();
         assert!(list.uses(files[0].id));
     }
 

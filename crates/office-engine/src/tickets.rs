@@ -8,7 +8,7 @@ use office_core::host::TicketResult;
 use office_core::ids::{AgentId, FileId, TicketId};
 use office_core::text::first_line;
 use office_core::ticket::{
-    Ticket, TicketError, TicketForm, TicketHandler, TicketSource, TicketState,
+    NewAttachment, Ticket, TicketError, TicketForm, TicketHandler, TicketSource, TicketState,
 };
 use office_core::time;
 use office_core::transcript::{RecordBody, TICKET_RECEIVED, ToolCall, ToolState, preview};
@@ -26,10 +26,14 @@ impl State {
             TicketHandler::Agent(id) => self.agent(id),
             TicketHandler::TeamLead => None,
         };
-        let agent = chosen.or_else(|| self.team_lead())?;
-        match &agent.away {
-            None => Some(agent.id),
-            Some(away) => away.substitute,
+        present(chosen.or_else(|| self.team_lead())?)
+    }
+
+    /// The agent that gets a ticket back after an answer of the user.
+    fn answer_handler(&self, handler: AgentId) -> Option<AgentId> {
+        match self.agent(handler) {
+            Some(agent) => present(agent),
+            None => self.ticket_handler().or_else(|| present(self.team_lead()?)),
         }
     }
 
@@ -73,13 +77,16 @@ impl State {
         Ok(id)
     }
 
-    /// A file of the printer can go away while the user writes the ticket.
-    fn check_files(&self, form: &TicketForm, files: &[FileId]) -> Result<(), TicketError> {
+    /// A file of the printer can go away while the user writes. The result is the name of the first one.
+    pub fn missing_file(&self, new: &[NewAttachment], files: &[FileId]) -> Option<String> {
         let gone = |(_, id): &(_, &FileId)| self.files.get(**id).is_none();
-        let gone = form.attach.iter().zip(files).find(gone);
-        gone.map_or(Ok(()), |(file, _)| {
-            Err(TicketError::FileGone(file.name.clone()))
-        })
+        let gone = new.iter().zip(files).find(gone);
+        gone.map(|(file, _)| file.name.clone())
+    }
+
+    fn check_files(&self, form: &TicketForm, files: &[FileId]) -> Result<(), TicketError> {
+        self.missing_file(&form.attach, files)
+            .map_or(Ok(()), |name| Err(TicketError::FileGone(name)))
     }
 
     pub fn create_ticket(
@@ -125,10 +132,19 @@ impl State {
             TicketResult::Decline(reason) => TicketResult::Decline(hidden(&reason)),
         };
         let now = time::now();
-        let tickets = Arc::make_mut(&mut self.tickets);
         match result {
-            TicketResult::Plan(todos) => tickets.plan(ticket, id, todos, &self.todos, now),
-            TicketResult::Decline(reason) => tickets.decline(ticket, id, reason, now),
+            TicketResult::Plan(todos) => {
+                let tickets = Arc::make_mut(&mut self.tickets);
+                tickets.plan(ticket, id, todos, &self.todos, now)
+            }
+            TicketResult::Decline(reason) => {
+                self.tickets
+                    .check_decline(ticket, id, &reason)
+                    .map_err(|error| error.to_string())?;
+                let mail = self.send_reason(id, ticket, &reason)?;
+                let tickets = Arc::make_mut(&mut self.tickets);
+                tickets.decline(ticket, id, reason, Some(mail), now)
+            }
         }
         .map_err(|error| error.to_string())?;
         self.touch();
@@ -160,7 +176,10 @@ impl State {
             .tickets
             .iter()
             .filter_map(|ticket| match ticket.state {
-                TicketState::Planning { handler } => Some((ticket.id, handler)),
+                TicketState::Planning {
+                    handler,
+                    reply: None,
+                } => Some((ticket.id, handler)),
                 _ => None,
             })
             .filter(|(ticket, handler)| {
@@ -189,7 +208,7 @@ impl State {
     fn holds(&self, id: AgentId, ticket: TicketId) -> bool {
         self.tickets
             .get(ticket)
-            .is_some_and(|ticket| ticket.state == TicketState::Planning { handler: id })
+            .is_some_and(|ticket| ticket.is_held_by(id))
     }
 
     /// Without a reason another agent can have the ticket.
@@ -198,14 +217,14 @@ impl State {
             let ended =
                 Arc::make_mut(&mut self.tickets).end_planning(ticket, id, reason, time::now());
             if let Err(error) = ended {
-                self.notice(format!("Could not change ticket #{ticket}: {error}"));
+                self.notice(text::ticket_not_changed(ticket, &error));
             }
             self.touch();
         }
     }
 
     /// The agent got the ticket, but it gives no result. The user decides.
-    /// This is the only place where an agent gives a ticket back to the user with a reason.
+    /// This is the only place where a ticket goes back to the user without a mail.
     pub fn fail_ticket(&mut self, id: AgentId, reason: &str) {
         let Some(agent) = self.agent(id) else { return };
         let reason = agent.hide(reason);
@@ -228,17 +247,23 @@ impl State {
     }
 
     pub fn ticket_candidate(&self, agent: &Agent) -> Option<TicketId> {
-        let next = self.tickets.next_new()?;
         let blocked = self.save_fails()
             || agent.claim.is_some()
             || agent.ticket.is_some()
             || !agent.messages.is_empty()
-            || !takes_work(agent)
-            || self.ticket_handler() != Some(agent.id);
-        (!blocked).then_some(next.id)
+            || !takes_work(agent);
+        if blocked {
+            return None;
+        }
+        let is_target = |handler| self.answer_handler(handler) == Some(agent.id);
+        if let Some(answered) = self.tickets.answered_for(is_target) {
+            return Some(answered.id);
+        }
+        let next = self.tickets.next_new()?;
+        (self.ticket_handler() == Some(agent.id)).then_some(next.id)
     }
 
-    /// Give the oldest new ticket to its agent. The prompt goes after the change is on the disk.
+    /// Give the oldest answered or new ticket to its agent. The prompt goes after the change is on the disk.
     pub fn dispatch_ticket(&mut self, id: AgentId) {
         let ticket = self
             .agent(id)
@@ -246,7 +271,7 @@ impl State {
             .and_then(|agent| self.ticket_candidate(agent));
         let Some(ticket) = ticket else { return };
         if let Err(error) = Arc::make_mut(&mut self.tickets).give(ticket, id, time::now()) {
-            self.notice(format!("Could not change ticket #{ticket}: {error}"));
+            self.notice(text::ticket_not_changed(ticket, &error));
             return;
         }
         self.touch();
@@ -273,8 +298,11 @@ impl State {
             reminded: false,
         };
         let printer = self.view_printer();
-        let prompt = text::ticket_prompt(ticket.id, &ticket.text(&printer));
-        self.submit_ticket(id, reading, &prompt, &ticket);
+        let mails = self.ticket_mails(ticket.id);
+        let prompt = text::ticket_prompt(ticket.id, &ticket.text(&printer), &mails);
+        if self.submit_ticket(id, reading, &prompt, &ticket) {
+            self.ticket_mails_delivered(ticket.id);
+        }
     }
 
     /// The agent ended its turn, but the ticket has no result. Remind it one time, then ask the user.
@@ -303,13 +331,20 @@ impl State {
         self.submit_ticket(id, reading, &text::ticket_reminder(ticket.id), &ticket);
     }
 
-    fn submit_ticket(&mut self, id: AgentId, reading: Reading, prompt: &str, ticket: &Ticket) {
+    /// False: the agent did not get the prompt.
+    fn submit_ticket(
+        &mut self,
+        id: AgentId,
+        reading: Reading,
+        prompt: &str,
+        ticket: &Ticket,
+    ) -> bool {
         if let Some(agent) = self.agent_mut(id) {
             agent.ticket = Some(reading);
         }
         if let Err(error) = self.submit(id, prompt, Origin::Event, None) {
             self.fail_ticket(id, &text::ticket_not_sent(first_line(&error)));
-            return;
+            return false;
         }
         if !reading.reminded {
             self.emit(id, Activity::ReadTicket { ticket: ticket.id });
@@ -326,5 +361,14 @@ impl State {
                 .transcript
                 .push(Some(time::now()), RecordBody::Tool(call));
         }
+        true
+    }
+}
+
+/// The agent itself, or the one that works in its place.
+fn present(agent: &Agent) -> Option<AgentId> {
+    match &agent.away {
+        None => Some(agent.id),
+        Some(away) => away.substitute,
     }
 }

@@ -3,6 +3,7 @@
 //! The windows report what they do during a frame, and the room is compared with the frame before.
 
 use office_core::ids::AgentId;
+use office_core::machine::Bay;
 
 use crate::map::{Area, DESKS};
 use crate::sim::{Place, Sim};
@@ -56,6 +57,7 @@ cues! {
     PrinterPrint "printer_print" 150,
     ServerBeep "server_beep" 150,
     TicketPrint "ticket_print" 150,
+    MailDrop "mail_drop" 150,
     WaterGlug "water_glug" 150,
     CoffeeGather "coffee_gather" 150,
     ClockTick "clock_tick" 150,
@@ -290,6 +292,8 @@ fn compare(last: &DeskReport, now: &DeskReport, cues: &mut Vec<Cue>) {
     match now.visit {
         Some(Place::Whiteboard) => cues.push(Cue::WhiteboardWrite),
         Some(Place::Printer) => cues.push(Cue::PrinterPrint),
+        // The letter makes its own sound.
+        Some(Place::Machine(Bay::MAIL)) => {}
         Some(Place::ServerRack | Place::Machine(_)) => cues.push(Cue::ServerBeep),
         _ => {}
     }

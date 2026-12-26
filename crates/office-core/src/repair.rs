@@ -1,11 +1,13 @@
-//! The repair of a damaged `floor.json`, `tickets.json` or `printer.json`. It keeps all that is valid, and it reports each change.
+//! The repair of a damaged `floor.json`, `mail.json`, `tickets.json` or `printer.json`. It keeps all that is valid, and it reports each change.
 
 use serde_json::{Map, Value, json};
 
 use crate::agent::Desk;
 use crate::floor::{FloorFile, VERSION};
-use crate::ids::{AgentId, FileId};
+use crate::ids::{AgentId, FileId, MailId};
 use crate::json;
+use crate::mail::{self, MailList};
+
 use crate::printer::{self, FileList};
 use crate::ticket::{self, TicketList};
 use crate::todo::{TodoFile, TodoTree};
@@ -13,6 +15,7 @@ use crate::todo::{TodoFile, TodoTree};
 const AGENTS: &str = "agents";
 const TODOS: &str = "todos";
 const TICKETS: &str = "tickets";
+const MAILS: &str = "mails";
 const FILES: &str = "files";
 const VERSION_FIELD: &str = "version";
 const ID: &str = "id";
@@ -103,6 +106,17 @@ fn default_ticket_field(state: &Value, ticket: usize, field: &str) -> Option<Val
     }
 }
 
+/// A value that is always valid for this field of a mail.
+fn default_mail_field(state: &Value, mail: usize, field: &str) -> Option<Value> {
+    match field {
+        "subject" => {
+            let id = state.get(MAILS)?.get(mail)?.get(ID)?.as_u64()?;
+            Some(json!(format!("Mail {id}")))
+        }
+        _ => None,
+    }
+}
+
 /// Raise a counter of IDs to the greatest ID that is in use.
 fn raise(object: &mut Map<String, Value>, field: &str, ids: impl Iterator<Item = u64>) {
     let greatest = ids.filter(|id| *id <= u32::MAX.into()).max();
@@ -155,6 +169,7 @@ fn mend(state: &mut Value, error: &str) -> String {
         && let Some(value) = match list.as_str() {
             AGENTS => default_field(state, *index, field),
             TICKETS => default_ticket_field(state, *index, field),
+            MAILS => default_mail_field(state, *index, field),
             _ => None,
         }
         && let Some(old) = find(state, &steps)
@@ -172,7 +187,11 @@ fn mend(state: &mut Value, error: &str) -> String {
             }
             (Some(Value::Array(items)), Step::Index(index)) if index < items.len() => {
                 let item = items.remove(index);
-                return match item.get("name").or(item.get("title")) {
+                return match item
+                    .get("name")
+                    .or(item.get("title"))
+                    .or(item.get("subject"))
+                {
                     Some(Value::String(name)) => format!("Removed \"{name}\"."),
                     _ => "Removed this entry.".to_owned(),
                 };
@@ -260,11 +279,28 @@ pub fn repair_printer(data: &[u8]) -> (FileList, Vec<String>) {
     (list, changes)
 }
 
-/// Repair `tickets.json` in memory. The second value has one line for each change.
+/// Repair `mail.json` in memory. The second value has one line for each change.
 /// `is_stored` tells if the printer has a file.
+pub fn repair_mail(data: &[u8], is_stored: impl Fn(FileId) -> bool) -> (MailList, Vec<String>) {
+    let mut changes = Vec::new();
+    let complete = |fields: &mut Map<String, Value>| {
+        fields.entry(VERSION_FIELD).or_insert(json!(mail::VERSION));
+        fields.entry(MAILS).or_insert(json!([]));
+        let used = ids(fields.get(MAILS));
+        raise(fields, LAST_ID, used.into_iter());
+    };
+    let empty = "so there are no mails";
+    let parse = |data: &[u8]| MailList::parse(data, &is_stored);
+    let list = mend_all(data, &mut changes, empty, complete, parse);
+    (list, changes)
+}
+
+/// Repair `tickets.json` in memory. The second value has one line for each change.
+/// `is_stored` tells if the printer has a file, and `is_mail` if there is a mail.
 pub fn repair_tickets(
     data: &[u8],
     is_stored: impl Fn(FileId) -> bool,
+    is_mail: impl Fn(MailId) -> bool,
 ) -> (TicketList, Vec<String>) {
     let mut changes = Vec::new();
     let complete = |fields: &mut Map<String, Value>| {
@@ -276,7 +312,7 @@ pub fn repair_tickets(
         raise(fields, LAST_ID, used.into_iter());
     };
     let empty = "so there are no tickets";
-    let parse = |data: &[u8]| TicketList::parse(data, &is_stored);
+    let parse = |data: &[u8]| TicketList::parse(data, &is_stored, &is_mail);
     let list = mend_all(data, &mut changes, empty, complete, parse);
     (list, changes)
 }
@@ -429,15 +465,45 @@ mod tests {
         for (path, value, left, change) in cases {
             let mut file: Value = serde_json::from_slice(&list.to_json()).unwrap();
             *file.pointer_mut(path).unwrap() = value;
-            let (repaired, changes) = repair_tickets(file.to_string().as_bytes(), is_stored);
+            let (repaired, changes) =
+                repair_tickets(file.to_string().as_bytes(), is_stored, |_| true);
             assert_eq!(repaired.len(), left, "{path}: {changes:?}");
             assert!(changes.last().unwrap().ends_with(change), "{changes:?}");
         }
-        let (same, changes) = repair_tickets(&list.to_json(), is_stored);
+        let (same, changes) = repair_tickets(&list.to_json(), is_stored, |_| true);
         assert_eq!((same, changes), (list, vec![]));
-        let (empty, changes) = repair_tickets(b"[", is_stored);
+        let (empty, changes) = repair_tickets(b"[", is_stored, |_| true);
         assert!(empty.is_empty() && changes[0].contains("so there are no tickets"));
     }
+    #[test]
+    fn damaged_mails_keep_the_other_ones() {
+        let list = crate::mail::tests::list();
+        let good: Value = serde_json::from_slice(&list.to_json()).unwrap();
+        for (path, value, left, change) in [
+            ("/mails/0/subject", json!(4), 2, "The new value is"),
+            (
+                "/mails/0/messages/0/attachments/0/file",
+                json!(9),
+                2,
+                "Removed \"shot.png\".",
+            ),
+            ("/mails/0/messages", json!([]), 1, "Removed \"Which?\"."),
+            ("/mails/1/id", json!(1), 1, "Removed \"News\"."),
+            ("/mails", json!(4), 0, "Removed \"mails\"."),
+            ("/reported", json!("x"), 2, "Removed \"reported\"."),
+        ] {
+            let mut file = good.clone();
+            *file.pointer_mut(path).unwrap() = value;
+            let stored = |file| file == FileId::FIRST;
+            let (repaired, changes) = repair_mail(file.to_string().as_bytes(), stored);
+            assert_eq!(repaired.len(), left, "{path}: {changes:?}");
+            let has = |line: &String| line.contains(change);
+            assert!(changes.iter().any(has), "{path}: {changes:?}");
+        }
+        let (same, changes) = repair_mail(&list.to_json(), |_| true);
+        assert_eq!((same, changes.len()), (list, 0));
+    }
+
     #[test]
     fn a_damaged_printer_keeps_the_other_entries() {
         let list = crate::printer::tests::list();

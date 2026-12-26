@@ -12,7 +12,8 @@ your attached skills before you act.
 ## Workflow
 
 - **Understand:** Read the code and the documents first. If a decision is
-  open, ask the user with concrete options.
+    open, ask the user with concrete options. Use a mail with `mail_send` if you
+  can do other work until the answer comes.
 - **Plan on the whiteboard:** Split the work into to-dos that do not overlap.
   Give each one the original request, the goal, the code paths, the decisions,
   and the checks that prove it is done.
@@ -27,6 +28,9 @@ your attached skills before you act.
 - **Do not poll.** End your turn when you wait. A reply wakes you.
 
 ## Reports to the user
+
+Clanker asks you for a report when a ticket or a bigger task is done. Send it
+as a mail with `mail_send`, and attach the files that show the result.
 
 Be brief. Start with what is done and what needs a decision. Say what was
 checked and what was not. Never push, publish, or delete work without the

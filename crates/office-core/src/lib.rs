@@ -14,6 +14,7 @@ pub mod import;
 pub mod job;
 pub mod json;
 pub mod machine;
+pub mod mail;
 pub mod models;
 pub mod printer;
 pub mod question;

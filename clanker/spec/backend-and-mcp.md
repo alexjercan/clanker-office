@@ -397,6 +397,8 @@ Every schema is an object with `"additionalProperties":false`. `!` means require
 | status | `{"enum":["pending","in_progress","completed","blocked","cancelled"]}` |
 | harness | `{"enum":["claude","pi","agy","codex","copilot"]}` |
 | paths | array of text, 1 to 16 items |
+| ids | array of id, 1 or more items |
+| ticket status | `{"enum":["new","planning","planned","done","declined","needs_you"]}` |
 | argv | array of strings, 1 to 64 items, `maxLength` 4096 each |
 | timeout | integer, 1 to 21600 |
 | questions | array of 1 to 3 question objects (below) |
@@ -413,6 +415,14 @@ RO = `readOnlyHint:true`. D = `destructiveHint:true`.
 | `preview_file` | `path`! text | |
 | `printer_list` | none | RO |
 | `printer_get` | `id`! id | RO |
+| `ticket_list` | `status` ticket status | RO |
+| `ticket_get` | `id`! id | RO |
+| `ticket_plan` | `id`! id, `todo_ids`! ids | |
+| `ticket_decline` | `id`! id, `reason`! text | |
+| `mail_send` | `subject`! title, `body`! text, `needs_answer` boolean, `ticket_id` id, `todo_id` id, `paths` paths, `file_ids` ids | |
+| `mail_list` | `ticket_id` id | RO |
+| `mail_get` | `id`! id | RO |
+| `mail_reply` | `id`! id, `body`! text, `needs_answer` boolean, `paths` paths, `file_ids` ids | |
 
 | `background_start` | `argv`! argv, `timeout_seconds` timeout (default 3600) | |
 | `background_list` | none | RO |
@@ -445,8 +455,11 @@ app and are not part of the Office.
 | `send_message` | `{message_id, state:"queued"}` |
 | `edit_agent` | `{agent_id, state:"edited"}` |
 | `attach_files`, `preview_file` | `{state:"presented", files:[{id, name, path}]}` |
-| `printer_list` | `{files:[{id, name, path, size, source, added_at, agent_id?, agent_name?, ticket_ids?}]}`, the newest first. `source` is `user`, `browser` or `agent` |
+| `printer_list` | `{files:[{id, name, path, size, source, added_at, agent_id?, agent_name?, ticket_ids?, mail_ids?}]}`, the newest first. `source` is `user`, `browser` or `agent` |
 | `printer_get` | one entry of the list, plus `original_path?`, `kept` and `expires_at?` |
+| `mail_send`, `mail_reply` | `{id, subject, updated_at, ticket_id?, todo_id?, agent_id, agent_name, needs_answer}` |
+| `mail_list` | `{mails:[the same entry]}`, the newest first |
+| `mail_get` | the entry, plus `messages:[{from, at, body, agent_id?, agent_name?, attachments?, needs_answer?}]`, the oldest first |
 | `background_start`, `background_stop` | `{job_id, command, state, exit_code?, error?}` |
 | `background_output` | the same, plus `output` and `truncated` |
 | `background_list` | `{jobs:[...]}` |
@@ -543,6 +556,17 @@ empty", "the text has control characters". N and M start at 1.
 
 - New in v2. All files of the printer, also those of the user, the browser and the
   other agents. An unknown ID gives an error.
+
+**mail_send, mail_reply, mail_list, mail_get**
+
+- New in v2. The rules are in section 3.6 of v2-architecture.md.
+- A mail tool returns when the mail is on the disk. It does not end the turn, and it does
+  not wait for an answer.
+- `mail_send` takes `ticket_id` or `todo_id`, but not both: "Use only one of ticket_id and
+  todo_id."
+- Each agent can write a mail, read all mails and reply in each of them.
+- `paths` and `file_ids` are the attachments, with the rules of `attach_files`.
+
 
 
 **background_***

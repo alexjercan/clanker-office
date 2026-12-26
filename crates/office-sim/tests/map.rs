@@ -258,24 +258,28 @@ fn the_fixed_machines_say_the_same_spots() {
         .map(office_machines::OfficeMachine::view)
         .collect();
     let (own, declared) = (RoomMap::office(&[]), RoomMap::office(&machines));
+    let fixed = [Bay::TICKETS, Bay::MAIL];
     for zone in Zone::all() {
-        if zone == Zone::Bay(Bay::TICKETS) {
+        if fixed.map(Zone::Bay).contains(&zone) {
             continue;
         }
         assert_eq!(own.spots(zone), declared.spots(zone), "{zone:?}");
     }
-    // The tickets are the only machine that the map does not know.
-    let (tickets, others): (Vec<Prop>, _) = declared
+    // The map does not know the machines in the bays.
+    let (bays, others): (Vec<Prop>, _) = declared
         .props()
         .iter()
         .cloned()
         .partition(|prop| matches!(prop.kind, PropKind::Machine(..)));
     assert_eq!(own.props(), others);
-    let id: MachineId = office_machines::builtin::id::TICKETS.parse().unwrap();
-    assert_eq!(tickets.len(), 1);
-    assert_eq!(tickets[0].kind, PropKind::Machine(id, Bay::TICKETS));
-    assert_eq!(
-        declared.spots(Zone::Bay(Bay::TICKETS)),
-        Bay::TICKETS.spots()
-    );
+    let ids = [
+        office_machines::builtin::id::TICKETS,
+        office_machines::builtin::id::MAIL,
+    ];
+    assert_eq!(bays.len(), ids.len());
+    for (id, bay) in ids.into_iter().zip(fixed) {
+        let kind = PropKind::Machine(id.parse::<MachineId>().unwrap(), bay);
+        assert!(bays.iter().any(|prop| prop.kind == kind), "{id}");
+        assert_eq!(declared.spots(Zone::Bay(bay)), bay.spots());
+    }
 }

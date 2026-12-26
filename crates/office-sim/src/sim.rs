@@ -4,7 +4,7 @@
 
 use office_core::agent::{AgentSummary, ProcessState};
 use office_core::event::{Activity, AgentEvent};
-use office_core::ids::{AgentId, MachineId};
+use office_core::ids::{AgentId, MachineId, MailId};
 use office_core::machine::{Bay, Facing, Spot};
 
 use crate::elevator::Elevator;
@@ -118,6 +118,8 @@ pub struct Errand {
     pub age: f32,
     /// What the worker says when it arrives.
     pub text: Option<String>,
+    /// The mails that it brings to the mailbox. They are empty after the arrival.
+    pub letters: Vec<MailId>,
 }
 
 impl Errand {
@@ -130,6 +132,7 @@ impl Errand {
             left,
             age: 0.0,
             text: None,
+            letters: Vec::new(),
         }
     }
 }
@@ -255,6 +258,12 @@ impl Worker {
     /// It answers in a meeting.
     pub fn speaks_at_table(&self) -> bool {
         self.arrived && self.place == Place::CoffeeTable && self.busy()
+    }
+
+    /// It walks to the mailbox with a letter.
+    pub fn carries_letter(&self) -> bool {
+        let errand = self.errands.first();
+        !self.carrying_box && errand.is_some_and(|errand| !errand.letters.is_empty())
     }
 
     /// It only looks at a running job.
@@ -416,6 +425,15 @@ impl Worker {
             errand.text = Some(text);
         }
     }
+
+    fn bring(&mut self, mail: MailId) {
+        self.visit(Place::Machine(Bay::MAIL), None);
+        if let Some(errand) = self.errands.last_mut()
+            && !errand.letters.contains(&mail)
+        {
+            errand.letters.push(mail);
+        }
+    }
 }
 
 /// A fired employee. Its agent is gone already. It packs its things and leaves with the elevator.
@@ -530,6 +548,8 @@ pub struct Sim {
     pub elevator: Elevator,
     /// Later agents are new employees. They bring a box out of the elevator.
     opened: bool,
+    /// The letters that went into the mailbox since the last call of `take_letters`.
+    letters: Vec<MailId>,
 }
 
 fn entrance(map: &RoomMap, desk: u8) -> Tile {
@@ -550,6 +570,7 @@ impl Sim {
             leavers: Vec::new(),
             elevator: Elevator::default(),
             opened: false,
+            letters: Vec::new(),
         }
     }
 
@@ -608,6 +629,16 @@ impl Sim {
         self.workers()
             .filter(|worker| !worker.is_away() && worker.area().contains_point(x, y))
             .max_by_key(|worker| worker.area().y)
+    }
+
+    /// The mails that are on their way to the mailbox.
+    pub fn carried_letters(&self) -> impl Iterator<Item = MailId> {
+        let errands = self.workers().flat_map(|worker| &worker.errands);
+        errands.flat_map(|errand| errand.letters.iter().copied())
+    }
+
+    pub fn take_letters(&mut self) -> Vec<MailId> {
+        std::mem::take(&mut self.letters)
     }
 
     pub fn anyone_uses(&self, place: Place) -> bool {
@@ -781,9 +812,11 @@ impl Sim {
         };
         let bay = match &event.activity {
             Activity::Machine { machine, .. } => self.bay(machine),
-            Activity::ReadTicket { .. } => self.map.ticket_bay(),
+            Activity::ReadTicket { .. } => Some(Bay::TICKETS),
+            Activity::SendMail { .. } => Some(Bay::MAIL),
             _ => None,
         };
+        let bay = bay.filter(|bay| self.map.machine_in(*bay).is_some());
         let Some(worker) = self.worker_mut(event.agent) else {
             return;
         };
@@ -818,6 +851,11 @@ impl Sim {
             Activity::ReadTicket { ticket } => {
                 if let Some(bay) = bay {
                     worker.read(bay, format!("Reading ticket #{ticket}"));
+                }
+            }
+            Activity::SendMail { mail, .. } => {
+                if bay.is_some() {
+                    worker.bring(*mail);
                 }
             }
             Activity::WorkTool { .. } => worker.desk_left = DESK_IDLE_SECONDS,
@@ -905,6 +943,7 @@ impl Sim {
                         held: false,
                     };
                 }
+                self.letters.append(&mut errand.letters);
                 if !(errand.visit == Visit::Meeting && busy) {
                     errand.left -= seconds;
                 }

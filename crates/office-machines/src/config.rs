@@ -5,7 +5,7 @@
 //!   "version": 1,
 //!   "machines": [
 //!     {
-//!       "id": "tests", "name": "Test runner", "bay": 2, "skin": "radar",
+//!       "id": "tests", "name": "Test runner", "bay": 3, "skin": "radar",
 //!       "command": "python3", "args": ["tools/tests.py"], "env": {"MODE": "fast"},
 //!       "secrets": ["SERVICE_TOKEN"]
 //!     }
@@ -225,9 +225,14 @@ pub fn parse(data: &[u8], project: &Path) -> Result<Vec<MachineConfig>, String> 
     }
     for (i, form) in &forms {
         if let Some(bay) = form.bay {
-            if bay == Bay::TICKETS {
+            let fixed = match bay {
+                Bay::TICKETS => Some("ticket machine"),
+                Bay::MAIL => Some("mail machine"),
+                _ => None,
+            };
+            if let Some(fixed) = fixed {
                 return Err(format!(
-                    "machines[{i}].bay: Bay {bay} has the fixed ticket machine. Use another bay."
+                    "machines[{i}].bay: Bay {bay} has the fixed {fixed}. Use another bay."
                 ));
             }
             let place = free.iter().position(|known| *known == bay).ok_or_else(|| {
@@ -378,7 +383,7 @@ mod tests {
     #[test]
     fn machines_fill_the_free_bays() {
         let list = machines(
-            r#"{"id": "a", "command": "x"}, {"id": "b", "name": "Bee", "bay": 2, "skin": "radar", "command": "y",
+            r#"{"id": "a", "command": "x"}, {"id": "b", "name": "Bee", "bay": 3, "skin": "radar", "command": "y",
                 "args": ["1"], "env": {"Z": "1", "A": "2"}, "secrets": ["S"]},
                {"id": "c", "command": "x", "enabled": false}, {"id": "d", "command": "x"}"#,
         )
@@ -393,7 +398,7 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(bays, [("a", "a", 3), ("b", "Bee", 2), ("d", "d", 4)]);
+        assert_eq!(bays, [("a", "a", 4), ("b", "Bee", 3), ("d", "d", 5)]);
         assert_eq!(list[1].sprite, Sprite::Skin(Skin::Radar));
         assert_eq!(list[1].env[0].0, "Z");
     }
@@ -421,6 +426,10 @@ mod tests {
             (
                 r#"{"id": "a", "command": "x", "bay": 1}"#,
                 "machines[0].bay: Bay 1 has the fixed ticket machine. Use another bay.",
+            ),
+            (
+                r#"{"id": "a", "command": "x", "bay": 2}"#,
+                "machines[0].bay: Bay 2 has the fixed mail machine. Use another bay.",
             ),
             (
                 r#"{"id": "tickets", "command": "x"}"#,
@@ -459,8 +468,8 @@ mod tests {
                 "machines[1].id: Another machine has the ID \"a\" already.",
             ),
             (
-                r#"{"id": "a", "command": "x", "bay": 2}, {"id": "b", "command": "x", "bay": 2}"#,
-                "machines[1].bay: Another machine uses bay 2 already.",
+                r#"{"id": "a", "command": "x", "bay": 3}, {"id": "b", "command": "x", "bay": 3}"#,
+                "machines[1].bay: Another machine uses bay 3 already.",
             ),
             (
                 r#"{"id": "printer", "command": "x"}"#,
@@ -483,7 +492,7 @@ mod tests {
             .collect();
         assert_eq!(
             error(&many.join(",")),
-            "machines: 6 machines are enabled. An office has 5 bays for them."
+            "machines: 6 machines are enabled. An office has 4 bays for them."
         );
         assert!(
             parse(br#"{"version": 2, "machines": []}"#, Path::new("/"))

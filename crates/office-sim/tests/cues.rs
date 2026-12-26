@@ -4,6 +4,7 @@ mod common;
 
 use common::{agent, id};
 use office_core::agent::{ProcessState, TurnState};
+use office_core::machine::Bay;
 use office_core::machine::Facing;
 use office_sim::cues::{Cue, OpenWindows, Pointer, RoomCues, WindowCues};
 use office_sim::map::{Area, RoomMap, Tile};
@@ -184,12 +185,13 @@ fn the_room_makes_a_sound_for_each_change() {
         room.edit(2).toast.left = left;
         room.expect(cues);
     }
-    let bay = office_core::machine::Bay::try_from(2).unwrap();
+    let bay = Bay::try_from(3).unwrap();
     for (place, cues) in [
         (Place::Whiteboard, &[Cue::WhiteboardWrite] as &[Cue]),
         (Place::Printer, &[Cue::PrinterPrint]),
         (Place::ServerRack, &[Cue::ServerBeep]),
         (Place::Machine(bay), &[Cue::ServerBeep]),
+        (Place::Machine(Bay::MAIL), &[]), // The letter makes the sound.
         (Place::CoffeeTable, &[]),
         (Place::Agent, &[]),
     ] {

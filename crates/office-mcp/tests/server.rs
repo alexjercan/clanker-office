@@ -10,12 +10,15 @@ use office_core::agent::AgentState;
 use office_core::content::Skill;
 use office_core::event::Activity;
 use office_core::harness::{Harness, Thinking};
-use office_core::host::{AgentEdit, AgentEntry, FloorHost, PresentKind, TicketResult};
+use office_core::host::{
+    AgentEdit, AgentEntry, FloorHost, MailDraft, MailTarget, PresentKind, TicketResult,
+};
 use office_core::ids::{
-    AgentId, FileId, FloorId, JobId, MachineId, MessageId, QuestionId, TicketId, TodoId,
+    AgentId, FileId, FloorId, JobId, MachineId, MailId, MessageId, QuestionId, TicketId, TodoId,
 };
 use office_core::job::{JobOutput, JobState, JobView};
 use office_core::machine::MachineStatus;
+use office_core::mail::{MailAuthor, MailForm, MailList};
 use office_core::printer::{FileList, FileOwner, FileView, PrinterView, StoredFile};
 use office_core::question::QuestionItem;
 use office_core::state::{Folders, sha256_hex};
@@ -44,6 +47,8 @@ struct FakeFloor {
     revoked: Mutex<bool>,
     todos: Mutex<TodoTree>,
     tickets: Mutex<TicketList>,
+    mails: Mutex<MailList>,
+
     calls: Mutex<Vec<String>>,
     activities: Mutex<Vec<Activity>>,
     output: Mutex<String>,
@@ -149,7 +154,12 @@ impl FloorHost for FakeFloor {
             dangling_since: None,
         });
         let tickets = self.tickets();
-        Arc::new(PrinterView::new(&files, &tickets, Path::new("/files")))
+        Arc::new(PrinterView::new(
+            &files,
+            &tickets,
+            &self.mails(),
+            Path::new("/files"),
+        ))
     }
     fn ask_user(&self, _: AgentId, items: Vec<QuestionItem>) -> Result<QuestionId, String> {
         self.record(format!("ask {}", items.len()));
@@ -181,10 +191,40 @@ impl FloorHost for FakeFloor {
         let mut tickets = self.tickets.lock().unwrap();
         match result {
             TicketResult::Plan(linked) => tickets.plan(ticket, agent, linked, &todos, 3),
-            TicketResult::Decline(reason) => tickets.decline(ticket, agent, reason, 3),
+            TicketResult::Decline(reason) => tickets.decline(ticket, agent, reason, None, 3),
         }
         .map_err(|error| error.to_string())?;
         Ok(Arc::new(tickets.clone()))
+    }
+    fn mails(&self) -> Arc<MailList> {
+        Arc::new(self.mails.lock().unwrap().clone())
+    }
+    fn send_mail(
+        &self,
+        id: AgentId,
+        target: MailTarget,
+        draft: MailDraft,
+    ) -> Result<(Arc<MailList>, MailId), String> {
+        self.record(format!("mail {:?}", draft.paths));
+        let author = MailAuthor::Agent {
+            id,
+            name: "Ada".into(),
+        };
+        let file = |_| NewAttachment::from_file("/a.png".into(), &[]);
+        let form = MailForm {
+            body: draft.body,
+            attach: draft.files.iter().map(file).collect(),
+            needs_answer: draft.needs_answer,
+        };
+        let mut mails = self.mails.lock().unwrap();
+        let sent = match target {
+            MailTarget::New { subject, topic } => {
+                mails.send(subject, topic, form, draft.files, author, 4)
+            }
+            MailTarget::Reply(id) => mails.reply(id, form, draft.files, author, 5).map(|()| id),
+        };
+        let id = sent.map_err(|error| error.to_string())?;
+        Ok((Arc::new(mails.clone()), id))
     }
     fn start_job(&self, _: AgentId, argv: Vec<String>, timeout: u32) -> Result<JobView, String> {
         self.record(format!("job {argv:?} {timeout}"));
@@ -523,25 +563,32 @@ async fn the_c_office_has_the_same_texts() {
     let office = Office::new().await;
     let expected: Value = serde_json::from_str(include_str!("office_tools.json")).unwrap();
     let tools = office.rpc("tools/list", json!({})).await["result"]["tools"].clone();
-    let (tickets, tools): (Vec<Value>, Vec<Value>) = tools
-        .as_array()
-        .unwrap()
-        .iter()
-        .cloned()
-        .partition(|tool| tool["name"].as_str().unwrap().starts_with("ticket_"));
+    let (new, tools): (Vec<Value>, Vec<Value>) =
+        tools.as_array().unwrap().iter().cloned().partition(|tool| {
+            let name = tool["name"].as_str().unwrap();
+            name.starts_with("ticket_") || name.starts_with("mail_")
+        });
     let text = |value: &Value| serde_json::to_string_pretty(value).unwrap();
     assert_eq!(text(&json!(tools)), text(&expected["tools"]));
-    // The C version has no tickets.
-    let names: Vec<_> = tickets.iter().map(|tool| tool["name"].as_str()).collect();
+    // The C version has no tickets and no mails.
+    let names: Vec<_> = new.iter().map(|tool| tool["name"].as_str()).collect();
     let known = [
         builtin::TICKET_LIST,
         builtin::TICKET_GET,
         builtin::TICKET_PLAN,
         builtin::TICKET_DECLINE,
+        builtin::MAIL_SEND,
+        builtin::MAIL_LIST,
+        builtin::MAIL_GET,
+        builtin::MAIL_REPLY,
     ];
     assert_eq!(names, known.map(Some));
-    assert_eq!(tickets[0]["annotations"]["readOnlyHint"], true);
-    assert!(tickets[2]["annotations"]["readOnlyHint"].is_null());
+    for tool in &new {
+        let name = tool["name"].as_str().unwrap();
+        let reads = name.ends_with("_list") || name.ends_with("_get");
+        let read_only = &tool["annotations"]["readOnlyHint"];
+        assert_eq!(read_only == &json!(true), reads, "{name}");
+    }
     for (asked, version) in [("2025-03-26", "2025-03-26"), ("2030-01-01", "2025-11-25")] {
         let params = json!({"protocolVersion": asked, "capabilities": {}});
         let mut result = office.rpc("initialize", params).await["result"].clone();
@@ -697,6 +744,82 @@ async fn an_agent_can_plan_or_decline_only_its_ticket() {
 }
 
 #[tokio::test]
+async fn an_agent_writes_mails_and_reads_them() {
+    let office = Office::new().await;
+    for (tool, arguments, expected) in [
+        ("mail_send", json!({"body": "x"}), "Missing subject."),
+        ("mail_send", json!({"subject": "x"}), "Missing body."),
+        ("mail_send", json!({"subject": "x", "body": " "}), "body"),
+        (
+            "mail_send",
+            json!({"subject": "a\nb", "body": "x"}),
+            "Invalid subject",
+        ),
+        (
+            "mail_send",
+            json!({"subject": "x", "body": "x", "ticket_id": 1, "todo_id": 1}),
+            "Use only one of ticket_id and todo_id.",
+        ),
+        (
+            "mail_send",
+            json!({"subject": "x", "body": "x", "needs_answer": "yes"}),
+            "needs_answer",
+        ),
+        (
+            "mail_send",
+            json!({"subject": "x", "body": "x", "paths": [""]}),
+            "paths, item 1",
+        ),
+        (
+            "mail_reply",
+            json!({"id": 9, "body": "x"}),
+            "Mail not found in this project.",
+        ),
+        (
+            "mail_reply",
+            json!({"id": 1, "body": "x", "subject": "x"}),
+            "\"subject\"",
+        ),
+        ("mail_get", json!({"id": 9}), "Mail not found"),
+        ("mail_list", json!({"ticket_id": 0}), "ticket_id"),
+    ] {
+        let error = office.error(tool, arguments.clone()).await;
+        assert!(error.contains(expected), "{tool} {arguments}: {error}");
+    }
+    let mail = json!({"subject": "Which?", "body": "CSV or PDF?", "ticket_id": 1,
+        "needs_answer": true, "file_ids": [1], "paths": ["b.png"]});
+    let entry = json!({"id": 1, "subject": "Which?", "ticket_id": 1, "agent_id": 1,
+        "agent_name": "Ada", "updated_at": 4, "needs_answer": true});
+    assert_eq!(office.data("mail_send", mail).await, entry);
+    let calls = office.floor.calls.lock().unwrap().clone();
+    assert_eq!(calls.last().unwrap(), "mail [\"b.png\"]");
+    let list = office.data("mail_list", json!({"ticket_id": 1})).await;
+    assert_eq!(list, json!({"mails": [entry]}));
+    let none = office.data("mail_list", json!({"ticket_id": 2})).await;
+    assert_eq!(none, json!({"mails": []}));
+    let reply = json!({"id": 1, "body": "And this."});
+    let updated = office.data("mail_reply", reply).await;
+    assert_eq!(updated["updated_at"], 5);
+    let path = Path::new("/files").join("1-a.png");
+    let full = office.data("mail_get", json!({"id": 1})).await;
+    assert_eq!(
+        full["messages"],
+        json!([
+            {"from": "agent", "agent_id": 1, "agent_name": "Ada", "at": 4, "body": "CSV or PDF?",
+                "needs_answer": true,
+                "attachments": [{"name": "a.png", "file_id": 1, "path": path}]},
+            {"from": "agent", "agent_id": 1, "agent_name": "Ada", "at": 5, "body": "And this."},
+        ])
+    );
+    let file = office.data("printer_get", json!({"id": 1})).await;
+    assert_eq!(file["mail_ids"], json!([1]));
+    // The floor tells the room about a new mail.
+    let activities = office.floor.activities.lock().unwrap();
+    let is_read = |activity: &Activity| matches!(activity, Activity::Machine { .. });
+    assert!(activities.iter().all(is_read), "{activities:?}");
+}
+
+#[tokio::test]
 async fn wrong_arguments_name_the_field() {
     let office = Office::new().await;
     for (tool, arguments, expected) in [
@@ -826,7 +949,7 @@ async fn external_machines_are_in_the_list_and_a_client_hears_of_changes() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names[23..25], ["ask_user", "tests__echo"]);
+    assert_eq!(names[27..29], ["ask_user", "tests__echo"]);
     assert_eq!(names.iter().collect::<HashSet<_>>().len(), names.len());
     let result = office.call("tests__echo", json!({"a": 1})).await;
     assert_eq!(result["structuredContent"], json!({"a": 1}));

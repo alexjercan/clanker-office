@@ -11,9 +11,12 @@ use crate::content::{Prompt, Skill, SkillId};
 use crate::event::EventBatch;
 
 use crate::harness::{AgentConfig, Harness};
-use crate::ids::{AgentId, FileId, FloorId, JobId, MachineId, QuestionId, TicketId, TodoId};
+use crate::ids::{
+    AgentId, FileId, FloorId, JobId, MachineId, MailId, QuestionId, TicketId, TodoId,
+};
 use crate::job::{JobOutput, JobView};
 use crate::machine::{MachinesView, SecretValue};
+use crate::mail::{MailForm, MailsView};
 use crate::models::{Model, ModelCatalog};
 use crate::printer::{NewFile, PrinterView};
 use crate::question::{Answer, Question};
@@ -37,7 +40,7 @@ pub struct AgentView {
     pub has_unsent: bool,
 }
 
-/// All agents, to-dos, tickets and files of a floor at one time.
+/// All agents, to-dos, tickets, mails and files of a floor at one time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FloorView {
     pub floor: FloorId,
@@ -49,6 +52,7 @@ pub struct FloorView {
     pub agents: Vec<AgentView>,
     pub todos: Arc<TodoTree>,
     pub tickets: Arc<TicketsView>,
+    pub mails: Arc<MailsView>,
     pub printer: Arc<PrinterView>,
     pub presets: Vec<Prompt>,
     /// Why this app has no browser review.
@@ -138,6 +142,8 @@ pub enum Command {
     },
     Todo(TodoChange),
     Ticket(TicketChange),
+    Mail(MailChange),
+
     StopJob {
         agent: AgentId,
         job: JobId,
@@ -170,6 +176,15 @@ pub enum TicketChange {
         ticket: TicketId,
     },
     SetHandler(TicketHandler),
+}
+
+/// What the user does with a mail. `FloorApi::reply_mail` writes to an agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MailChange {
+    /// The user sees it now.
+    Read { mail: MailId },
+    /// A new message brings an archived mail back.
+    Archive { mail: MailId, archived: bool },
 }
 
 /// What the user does with the files of the printer. `FloorApi::add_files` makes them.
@@ -234,9 +249,14 @@ pub trait FloorApi: Send + Sync {
         form: TicketForm,
     ) -> Receiver<Result<TicketId, String>>;
 
+    /// Write to the agent of a mail. The engine copies the files and saves the message on another thread.
+    /// The result comes when the message is on the disk. After an error nothing changed, and the text is for the user.
+    fn reply_mail(&self, mail: MailId, form: MailForm) -> Receiver<Result<(), String>>;
+
     /// Copy files of the user to the printer on another thread. The result has their IDs in the same order.
     /// It comes when the files are on the disk. After an error nothing changed, and the text is for the user.
     fn add_files(&self, files: Vec<NewFile>) -> Receiver<Result<Vec<FileId>, String>>;
+
     /// The events since the last call.
     fn drain_events(&self) -> EventBatch;
 

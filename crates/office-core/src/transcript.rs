@@ -18,6 +18,8 @@ pub const COMPACT_CONTEXT: &str = "Compact context";
 pub const MESSAGE_DELIVERY: &str = "Message delivery";
 /// The name of the tool record for a ticket that an agent got.
 pub const TICKET_RECEIVED: &str = "Ticket";
+/// The name of the row of a mail that an agent got, or of a report that it must write.
+pub const MAIL_RECEIVED: &str = "Mail";
 pub const NO_TEXT: &str = "[No text]";
 pub const TURN_INTERRUPTED: &str = "\n[Turn interrupted]";
 pub const TURN_CANCELLED: &str = "[Turn cancelled]";

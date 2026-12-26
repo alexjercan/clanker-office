@@ -735,6 +735,76 @@ def ticket_pile(count):
     return c
 
 
+def mailbox(unread):
+    """The machine of the mails. The flag is up for unread mail. The room draws the number and the letters."""
+    c = Canvas(64, 64)
+    light, dark, inside = (116, 162, 232), (48, 84, 152), SHADOW[:3]
+    # The round top.
+    for area in ((18, 5, 24, 2), (14, 7, 32, 2), (12, 9, 36, 3), (11, 12, 38, 26)):
+        c.rect(*area, BLUE)
+    c.rect(18, 6, 22, 1, light)
+    c.rect(14, 8, 4, 1, light)
+    c.rect(46, 12, 3, 25, dark)
+    # The slot.
+    c.rect(15, 13, 29, 6, DARK)
+    c.rect(16, 14, 27, 4, inside)
+    c.rect(14, 19, 31, 2, light)
+    # The display and the sign with an envelope.
+    c.rect(15, 24, 17, 11, DARK)
+    c.rect(16, 25, 15, 9, DARKER)
+    c.rect(35, 25, 9, 7, WHITE)
+    for x, y in ((36, 26), (42, 26), (37, 27), (41, 27)):
+        c.dot(x, y, STEEL_DARK)
+    c.rect(38, 28, 3, 1, STEEL_DARK)
+    # The base has a window for the letters.
+    c.rounded(6, 37, 52, 23, BLUE)
+    c.rect(7, 37, 50, 2, light)
+    c.rect(6, 41, 52, 1, dark)
+    c.rect(55, 42, 2, 16, dark)
+    c.rect(14, 43, 36, 14, DARK)
+    c.rect(15, 44, 34, 13, inside)
+    c.rect(12, 57, 40, 2, dark)
+    if unread:
+        c.rect(50, 10, 2, 16, STEEL_DARK)
+        c.rect(50, 4, 10, 7, RED)
+        c.rect(50, 4, 10, 1, RED_LIGHT)
+        c.rect(50, 10, 10, 1, RED_DARK)
+    else:
+        c.rect(50, 24, 2, 4, STEEL_DARK)
+        c.rect(50, 25, 3, 7, RED_DARK)
+    c.outline()
+    c.under(5, 54, 54, 10)
+    return c
+
+
+def letter(width, height):
+    """A closed envelope with a red seal."""
+    c = Canvas(width + 2, height + 2)
+    c.rect(1, 1, width, height, WHITE)
+    c.rect(1, height, width, 1, STEEL)
+    for i in range(width // 2):
+        y = 2 + i * 3 // 5
+        c.dot(1 + i, y, STEEL)
+        c.dot(width - i, y, STEEL)
+    seal = 3 if height > 10 else 2
+    c.rect(width // 2, 1 + height // 2, seal, seal, RED)
+    c.outline()
+    return c
+
+
+def letter_pile(count):
+    """The letters behind the window of the mailbox."""
+    c = Canvas(32, 11)
+    for index in range(count):
+        x, y = 5 * index, 1 - index % 2
+        c.rect(x, y, 11, 10, PAPER if index % 2 else WHITE)
+        c.rect(x, y, 1, 10, STEEL)
+        c.rect(x + 3, y + 3, 6, 1, STEEL)
+        if index == count - 1:
+            c.rect(x + 7, y + 1, 2, 2, RED)
+    return c
+
+
 def server_rack(frame):
     c = Canvas(64, 64)
     c.rounded(4, 5, 56, 55, DARK)
@@ -1162,6 +1232,10 @@ def assets():
         "tickets.png": sheet([tickets(False, False), tickets(True, False), tickets(True, True)]),
         "ticket.png": ticket(),
         "ticket_pile.png": sheet([ticket_pile(count) for count in range(7)]),
+        "mailbox.png": sheet([mailbox(False), mailbox(True)]),
+        "letter.png": letter(22, 14),
+        "letter_small.png": letter(14, 10),
+        "letter_pile.png": sheet([letter_pile(count) for count in range(6)]),
         "server_rack.png": sheet([server_rack(frame) for frame in range(4)]),
         "printer.png": sheet([printer(frame) for frame in range(3)]),
         "water_dispenser.png": sheet([water_dispenser(frame) for frame in range(2)]),

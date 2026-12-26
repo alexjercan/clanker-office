@@ -42,6 +42,8 @@ impl State {
         }
         self.update_reporting();
         self.settle_tickets();
+        self.settle_reports();
+
         for id in &ids {
             self.send_next(*id);
             self.send_claim(*id);
@@ -49,7 +51,9 @@ impl State {
             self.deliver_message(*id);
             self.deliver_notices(*id);
             self.deliver_job_notice(*id);
+            self.deliver_mail(*id);
             self.remind_ticket(*id);
+            self.request_report(*id);
             self.dispatch_ticket(*id);
             self.dispatch_todo(*id);
             self.wake(*id);
@@ -92,7 +96,7 @@ impl State {
         }
     }
 
-    fn set_status(&mut self, id: AgentId, status: String) {
+    pub fn set_status(&mut self, id: AgentId, status: String) {
         if let Some(agent) = self.agent_mut(id) {
             agent.set_status(status);
         }
@@ -311,11 +315,16 @@ impl State {
             || compaction
             || agent.claim.is_some()
             || agent.ticket.is_some()
+            || self.has_mail_work(agent)
             || self.ticket_candidate(agent).is_some()
             || todo();
         if work {
             self.start(id);
         }
+    }
+
+    fn has_mail_work(&self, agent: &Agent) -> bool {
+        self.mail_candidate(agent).is_some() || self.report_candidate(agent).is_some()
     }
 
     /// Stop the process of an agent that had nothing to do for some time.
@@ -325,6 +334,7 @@ impl State {
             return;
         };
         let has_work = !agent.is_quiet()
+            || self.has_mail_work(agent)
             || self.ticket_candidate(agent).is_some()
             || self.todo_candidate(agent).is_some();
         let restart = agent.restart && !has_work;

@@ -7,11 +7,11 @@ use office_core::api::FloorView;
 use office_core::ids::TicketId;
 use office_core::machine::Bay;
 use office_core::ticket::TicketStatus;
-use office_sim::map::{PropKind, RoomMap, View};
+use office_sim::map::{RoomMap, View};
 
-use crate::ui::canvas::{Color, Rect, Shade, rgb};
-use crate::ui::paper::INK;
-use crate::ui::{MARGIN, PAD, Ui, columns};
+use crate::machine_sign::{self, Sign};
+use crate::ui::Ui;
+use crate::ui::canvas::{Color, rgb};
 
 /// The times of one ticket, in seconds from its start.
 const PRINT_END: f64 = 0.8;
@@ -19,16 +19,10 @@ const FALL_START: f64 = 0.95;
 const FALL_END: f64 = 1.25;
 /// The lamp blinks until this time.
 const BLINK_END: f64 = 1.5;
-const BUBBLE_END: f64 = 4.0;
+
 /// The next ticket does not wait for the whole time of the bubble.
 const NEXT_START: f64 = 1.8;
-const BUBBLE_FADE: f64 = 0.4;
-const BUBBLE_RISE_SECONDS: f64 = 1.0 / 3.0;
-/// In room pixels.
-const BUBBLE_RISE: f64 = 8.0;
-/// The left side of the bubble, from the machine, in room pixels.
-const BUBBLE_LEFT: i32 = 12;
-const BUBBLE_COLUMNS: i32 = 44;
+
 const BLINK_RATE: f64 = 6.0;
 const NUMBER_COLOR: Color = rgb(184, 50, 50);
 
@@ -82,7 +76,7 @@ impl TicketPrinter {
     /// Returns true if a new ticket starts now.
     pub fn update(&mut self, floor: &FloorView, elapsed: f64) -> bool {
         let end = if self.queue.is_empty() {
-            BUBBLE_END
+            machine_sign::END
         } else {
             NEXT_START
         };
@@ -137,32 +131,13 @@ impl TicketPrinter {
     /// Show the number and the title of the new ticket above the machine.
     pub fn draw(&self, ui: &mut Ui, view: View, map: &RoomMap) {
         let Some(print) = &self.current else { return };
-        let mut props = map.props().iter();
-        let is_machine =
-            |kind: &PropKind| matches!(kind, PropKind::Machine(_, bay) if *bay == Bay::TICKETS);
-        let Some(machine) = props.find(|prop| is_machine(&prop.kind)) else {
-            return;
+        let sign = Sign {
+            bay: Bay::TICKETS,
+            label: &format!("+ #{}", print.ticket),
+            color: NUMBER_COLOR,
+            text: &print.title,
+            age: ui.clock.elapsed - print.start,
         };
-        let age = ui.clock.elapsed - print.start;
-        let rise = (age / BUBBLE_RISE_SECONDS).clamp(0.0, 1.0) * BUBBLE_RISE;
-        let alpha = ((BUBBLE_END - age) / BUBBLE_FADE).clamp(0.0, 1.0) as f32;
-        let mut area = machine.sprite.pixels();
-        area.y -= rise as i32;
-        let anchor = Rect::from(view.screen(area));
-        let number = format!("+ #{}", print.ticket);
-        let block = ui.paper_block();
-        let (side, pad) = (PAD + block, PAD / 2 + block);
-        let limit = (ui.width - 2 * (MARGIN + side)) / ui.cell;
-        let title = columns(&print.title).min(BUBBLE_COLUMNS.min(limit) - columns(&number) - 1);
-        let text = columns(&number) + 1 + title;
-        let (width, height) = (text * ui.cell + 2 * side, ui.line + 2 * pad);
-        let mut place = ui.paper_place(anchor, width, height);
-        let left = anchor.x as i32 + BUBBLE_LEFT * view.scale;
-        place.x = left.min(ui.width - MARGIN - width).max(MARGIN) as f32;
-        ui.paper(place, anchor, alpha);
-        let (x, y) = (place.x as i32 + side, place.y as i32 + pad);
-        ui.text(&number, x, y, columns(&number), NUMBER_COLOR.fade(alpha));
-        let x = x + (columns(&number) + 1) * ui.cell;
-        ui.text(&print.title, x, y, title, INK.fade(alpha));
+        sign.draw(ui, view, map);
     }
 }

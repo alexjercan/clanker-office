@@ -2,7 +2,7 @@
 
 use office_core::agent::{AgentSummary, Avatar};
 use office_core::api::FloorView;
-use office_core::machine::{Facing, Sprite};
+use office_core::machine::{Bay, Facing, Sprite};
 use office_core::theme::Rgba;
 use office_sim::light::{Light, hour_angle, light_at, minute_angle};
 use office_sim::map::{
@@ -12,6 +12,7 @@ use office_sim::map::{
 use office_sim::sim::{Badge, Leaver, LeaverStage, Place, Sim, Worker};
 
 use crate::assets::Sheet;
+use crate::mailbox::MailLook;
 use crate::ticket_printer::{Look, Paper};
 use crate::ui::canvas::{Color, Draw, Lamp, LightLayer, Picture, Point, Rect, Shade, WHITE, rgb};
 use crate::ui::tooltip::return_text;
@@ -77,17 +78,25 @@ const DIGITS: [[u8; 5]; 10] = [
     [7, 5, 7, 1, 7],
 ];
 const FLOOR_LETTER: [u8; 5] = [7, 4, 6, 4, 4];
-/// The display of the ticket machine, in pixels of its sheet. Its pixels are larger.
+/// The display of the ticket machine and of the mailbox, in pixels of its sheet. Its pixels are larger.
 const COUNTER: Area = Area::new(18, 18, 14, 10);
 const COUNTER_PIXEL: i32 = 2;
 const COUNTER_DIGITS: usize = 2;
 const COUNTER_LIMIT: usize = 99;
 const COUNTER_WAITING: Color = rgb(248, 208, 88);
 const COUNTER_EMPTY: Color = rgb(124, 198, 96);
+const COUNTER_MAIL: Color = rgb(244, 244, 236);
 /// The ticket in the slot, the tray and the way between them, in pixels of the sheet.
 const TICKET_SLOT: (i32, i32) = (20, 32);
 const TICKET_FALL: f32 = 12.0;
 const TICKET_TRAY: (i32, i32) = (18, 44);
+/// The display of the mailbox is lower than the one of the ticket machine.
+const MAIL_COUNTER: (i32, i32) = (17, 25);
+/// The lower side of the letter in the slot, and the letters behind the window, in pixels of the sheet.
+const LETTER_SLOT: (i32, i32) = (18, 16);
+const LETTER_PILE: (i32, i32) = (17, 46);
+/// A letter in the hands of an employee, from its image.
+const LETTER_HAND: (i32, i32) = (17, 7);
 
 /// The frames of the room sheet.
 #[derive(Clone, Copy)]
@@ -105,6 +114,13 @@ enum TicketFrame {
     Waiting,
     /// Its lamp is on.
     Lit,
+}
+
+/// The frames of the mailbox. The flag is up for unread mail.
+#[derive(Clone, Copy)]
+enum MailFrame {
+    FlagDown,
+    FlagUp,
 }
 
 /// The rows of an employee sheet. A pose with a direction has one row for each direction.
@@ -127,6 +143,14 @@ impl Pose {
     }
 }
 
+/// The head in the picture of an employee.
+const FACE: Rect = Rect {
+    x: 6.0,
+    y: 4.0,
+    width: 20.0,
+    height: 18.0,
+};
+
 /// The part of the room under the pointer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
@@ -145,6 +169,7 @@ pub struct Room<'a> {
     pub sim: &'a Sim,
     /// The ticket machine.
     pub tickets: Look,
+    pub mails: MailLook,
 }
 
 fn employee(avatar: Avatar, row: i32, frame: i32) -> (Sheet, Rect) {
@@ -159,6 +184,21 @@ impl Ui {
         self.canvas.commands.push(Draw::Image {
             picture: Picture::Sheet(sheet),
             source,
+            target,
+            tint: WHITE,
+        });
+    }
+
+    /// Only the head, for a small box.
+    pub fn face(&mut self, avatar: Avatar, target: Rect) {
+        let (sheet, row) = employee(avatar, Pose::Idle(Facing::Down).row(), 0);
+        self.canvas.commands.push(Draw::Image {
+            picture: Picture::Sheet(sheet),
+            source: Rect {
+                x: row.x + FACE.x,
+                y: row.y + FACE.y,
+                ..FACE
+            },
             target,
             tint: WHITE,
         });
@@ -353,6 +393,7 @@ impl Room<'_> {
                         return;
                     }
                     Some(Sprite::Tickets) => return self.ticket_machine(x, y),
+                    Some(Sprite::Mail) => return self.mailbox(x, y),
                     Some(Sprite::Skin(skin)) => Sheet::from(*skin),
                     // The fixed machines are no bay machines, and the room can be older than the list.
                     _ => return,
@@ -405,15 +446,8 @@ impl Room<'_> {
         } else {
             COUNTER_EMPTY
         };
-        let number = look.waiting.min(COUNTER_LIMIT);
-        let number = format!("{number:COUNTER_DIGITS$}");
-        for (i, digit) in (0..).zip(number.bytes()) {
-            if digit.is_ascii_digit() {
-                let left = x + COUNTER.x + i * COUNTER.width / COUNTER_DIGITS as i32;
-                let glyph = DIGITS[usize::from(digit - b'0')];
-                self.digit(&glyph, (left, y + COUNTER.y), COUNTER_PIXEL, color);
-            }
-        }
+        self.counter(look.waiting, (x + COUNTER.x, y + COUNTER.y), color);
+
         let full = Sheet::TicketPile.info().frames - 1;
         let tray = (x + TICKET_TRAY.0, y + TICKET_TRAY.1);
         self.sprite(
@@ -436,6 +470,60 @@ impl Room<'_> {
                 self.sprite(Sheet::Ticket, 0, x, y + way);
             }
             None => {}
+        }
+    }
+
+    fn mailbox(&mut self, x: i32, y: i32) {
+        let look = self.mails;
+        // The flag goes up when the letter is in the box.
+        let frame = if look.unread > 0 && look.letter.is_none() {
+            MailFrame::FlagUp
+        } else {
+            MailFrame::FlagDown
+        };
+        self.sprite(Sheet::Mailbox, frame as i32, x, y);
+        let color = if look.unread > 0 {
+            COUNTER_MAIL
+        } else {
+            COUNTER_EMPTY
+        };
+        let place = (x + MAIL_COUNTER.0, y + MAIL_COUNTER.1);
+        self.counter(look.unread, place, color);
+        let full = Sheet::LetterPile.info().frames - 1;
+        let letters = look
+            .unread
+            .saturating_sub(usize::from(look.letter.is_some()));
+        self.sprite(
+            Sheet::LetterPile,
+            full.min(letters as i32),
+            x + LETTER_PILE.0,
+            y + LETTER_PILE.1,
+        );
+    }
+
+    /// The part of the letter above the slot.
+    fn falling_letter(&mut self, prop: &Prop) {
+        let Some(part) = self.mails.letter else {
+            return;
+        };
+        let Area { x, y, .. } = prop.sprite.pixels();
+        let info = Sheet::Letter.info();
+        let height = (((1.0 - part) * info.height as f32).round() as i32).max(1);
+        let source = Rect::at(0, 0, info.width, height);
+        let (x, y) = (x + LETTER_SLOT.0, y + LETTER_SLOT.1 - height);
+        self.part(Sheet::Letter, source, x, y, WHITE);
+    }
+
+    /// A number on the display of a machine.
+    fn counter(&mut self, number: usize, (x, y): (i32, i32), color: Color) {
+        let number = number.min(COUNTER_LIMIT);
+        let number = format!("{number:COUNTER_DIGITS$}");
+        for (i, digit) in (0..).zip(number.bytes()) {
+            if digit.is_ascii_digit() {
+                let left = x + i * COUNTER.width / COUNTER_DIGITS as i32;
+                let glyph = DIGITS[usize::from(digit - b'0')];
+                self.digit(&glyph, (left, y), COUNTER_PIXEL, color);
+            }
         }
     }
 
@@ -520,7 +608,17 @@ impl Room<'_> {
         };
         let desk = desk_index(worker.info.desk);
         let frame = self.frame(rate, desk as i32, EMPLOYEE_FRAMES);
+        let letter = worker.carries_letter().then(|| {
+            let area = worker.area();
+            (area.x + LETTER_HAND.0, area.y + LETTER_HAND.1)
+        });
+        if let Some((x, y)) = letter.filter(|_| facing == Facing::Up) {
+            self.sprite(Sheet::SmallLetter, 0, x, y);
+        }
         self.employee(worker, pose, frame, WHITE);
+        if let Some((x, y)) = letter.filter(|_| facing != Facing::Up) {
+            self.sprite(Sheet::SmallLetter, 0, x, y);
+        }
         if worker.is_seated() {
             self.chair(desk);
         }
@@ -549,6 +647,8 @@ impl Room<'_> {
             Prop(&'a Prop),
             /// A row of a machine, from 0. An employee at the machine is between its rows.
             MachineRow(&'a Prop, i32),
+            /// It is before the employee that drops it.
+            Letter(&'a Prop),
             Chair(usize),
             Worker(&'a Worker),
             Leaver(&'a Leaver),
@@ -556,7 +656,10 @@ impl Room<'_> {
         let sim = self.sim;
         let mut items = Vec::new();
         for prop in sim.map().props() {
-            if matches!(prop.kind, PropKind::Machine(..)) {
+            if let PropKind::Machine(_, bay) = &prop.kind {
+                if *bay == Bay::MAIL {
+                    items.push((prop.sprite.bottom() * TILE - 1, Item::Letter(prop)));
+                }
                 items.extend((0..prop.sprite.height).map(|row| {
                     let bottom = (prop.sprite.y + row + 1) * TILE;
                     (bottom, Item::MachineRow(prop, row))
@@ -588,6 +691,7 @@ impl Room<'_> {
                     self.prop(prop, light);
                     self.ui.canvas.end_clip();
                 }
+                Item::Letter(prop) => self.falling_letter(prop),
                 Item::Chair(desk) => self.chair(desk),
                 Item::Worker(worker) => self.worker(worker),
                 Item::Leaver(leaver) => self.leaver(leaver),

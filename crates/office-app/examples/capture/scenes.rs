@@ -45,6 +45,10 @@ pub enum Pose {
     Sofa,
     /// It uses the machine in this bay, at this spot.
     Bay(u8, usize),
+    /// On the way to the mailbox with a letter.
+    Brings,
+    /// It puts a letter into the mailbox.
+    Drops,
     /// It writes at a spot of the whiteboard.
     Board(usize),
     /// At a spot of the coffee table.

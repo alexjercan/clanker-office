@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use office_core::floor::{FLOOR_FILE, transcript_file};
 use office_core::ids::{AgentId, FileId};
+use office_core::mail::{MAIL_FILE, MailList};
 use office_core::printer::{FileList, PRINTER_FILE};
 use office_core::state::StateFolder;
 use office_core::ticket::{TICKETS_FILE, TicketList};
@@ -29,6 +30,7 @@ pub(crate) struct Saver {
 pub(crate) struct OnDisk {
     pub floor: Vec<u8>,
     pub files: Arc<FileList>,
+    pub mails: Arc<MailList>,
     pub tickets: Arc<TicketList>,
     /// The small files by name.
     pub texts: BTreeMap<String, String>,
@@ -84,7 +86,7 @@ impl Saver {
             }
             self.disk.floor = floor;
         }
-        // The printer comes first, because the tickets use its IDs.
+        // The printer comes first, because the mails and the tickets use its IDs. The tickets also use the mails.
         if snapshot.files != self.disk.files {
             let data = snapshot.files.to_json();
             if let Err(error) = self.folder.replace(PRINTER_FILE, &data) {
@@ -97,6 +99,14 @@ impl Saver {
                 .filter(|file| snapshot.files.get(file.id).is_none());
             self.old_copies
                 .extend(gone.map(|file| (file.id, file.copy_name())));
+        }
+        if snapshot.mails != self.disk.mails {
+            let data = snapshot.mails.to_json();
+            if let Err(error) = self.folder.replace(MAIL_FILE, &data) {
+                result.floor = Some(error.to_string());
+                return result;
+            }
+            self.disk.mails = Arc::clone(&snapshot.mails);
         }
         if snapshot.tickets != self.disk.tickets {
             let data = snapshot.tickets.to_json();

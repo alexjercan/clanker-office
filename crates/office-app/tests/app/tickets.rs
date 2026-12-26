@@ -49,32 +49,38 @@ fn form(title: &str, body: &str) -> TicketForm {
     }
 }
 
-fn office() -> Arc<FakeFloor> {
-    let floor = floor(1, PROJECT, &["Ada", "Bob"]);
+/// The machines for tickets and mail.
+pub fn install_bays(floor: &FakeFloor) {
     let machines = builtin::machines();
-    let mut views = machines.iter().map(OfficeMachine::view);
-    let tickets = views.find(|view| view.id.as_str() == builtin::id::TICKETS);
+    let views = machines.iter().map(OfficeMachine::view);
+    let is_shown = |id: &str| [builtin::id::TICKETS, builtin::id::MAIL].contains(&id);
+    let shown = views.filter(|view| is_shown(view.id.as_str())).collect();
     floor.change(|view| {
         view.machines = Arc::new(MachinesView {
-            machines: vec![tickets.unwrap()],
+            machines: shown,
             problem: None,
         });
     });
+}
+
+pub fn office() -> Arc<FakeFloor> {
+    let floor = floor(1, PROJECT, &["Ada", "Bob"]);
+    install_bays(&floor);
     floor.change_tickets(|_| {});
     floor
 }
 
-fn add(floor: &FakeFloor, title: &str) -> TicketId {
+pub fn add(floor: &FakeFloor, title: &str) -> TicketId {
     floor
         .save(None, form(title, ""), TicketSource::User)
         .unwrap()
 }
 
-fn give(floor: &FakeFloor, ticket: u32) {
+pub fn give(floor: &FakeFloor, ticket: u32) {
     floor.change_tickets(|list| list.give(id(ticket), agent_id(1), NOON - 180).unwrap());
 }
 
-fn plan(floor: &FakeFloor, ticket: u32, linked: &[u32]) {
+pub fn plan(floor: &FakeFloor, ticket: u32, linked: &[u32]) {
     let tree = floor.view().todos.clone();
     let linked = linked.iter().map(|number| todo(*number)).collect();
     floor.change_tickets(|list| {
@@ -88,7 +94,7 @@ fn tool(at: i64, name: &str, preview: &str, state: &str) -> Value {
 }
 
 /// Drop files on the window.
-fn drop_files(desktop: &mut Desktop, files: &[&Path]) {
+pub fn drop_files(desktop: &mut Desktop, files: &[&Path]) {
     desktop.app.ui.input.add(Poll {
         mouse: FLOOR,
         files: files.iter().map(|file| file.to_path_buf()).collect(),
@@ -98,7 +104,7 @@ fn drop_files(desktop: &mut Desktop, files: &[&Path]) {
 }
 
 /// A folder with an image and two texts.
-fn files() -> (TempDir, [PathBuf; 3]) {
+pub fn files() -> (TempDir, [PathBuf; 3]) {
     let folder = tempfile::tempdir().unwrap();
     let paths = ["shot.png", "notes.md", "trace.txt"].map(|name| folder.path().join(name));
     fs::write(&paths[0], image().png).unwrap();
@@ -107,7 +113,7 @@ fn files() -> (TempDir, [PathBuf; 3]) {
     (folder, paths)
 }
 
-fn image() -> Pasted {
+pub fn image() -> Pasted {
     Pasted::new(40, 20, vec![0x60; 40 * 20 * 4]).unwrap()
 }
 
@@ -211,7 +217,7 @@ fn the_list_has_marks_and_hides_what_ended() {
     give(&floor, 2);
     floor.change_tickets(|list| {
         let ada = agent_id(1);
-        list.decline(id(2), ada, "It is `not` possible.".into(), NOON)
+        list.decline(id(2), ada, "It is `not` possible.".into(), None, NOON)
             .unwrap();
         list.give(id(3), ada, NOON).unwrap();
         list.end_planning(id(3), ada, Some("The agent gave no result.".into()), NOON)
@@ -854,7 +860,7 @@ fn a_ticket_starts_again_after_a_problem() {
     add(&floor, "One");
     give(&floor, 1);
     floor.change_tickets(|list| {
-        list.decline(id(1), agent_id(1), "No.".into(), NOON)
+        list.decline(id(1), agent_id(1), "No.".into(), None, NOON)
             .unwrap();
     });
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));

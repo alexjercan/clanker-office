@@ -152,7 +152,7 @@
     },
     {
       "name":"printer_get",
-      "description":"Get one file of the printer: the path of its copy, its origin, and the tickets that use it. A file goes away at expires_at. Without expires_at it stays.",
+      "description":"Get one file of the printer: the path of its copy, its origin, and the tickets and the mails that use it. A file goes away at expires_at. Without expires_at it stays.",
       "inputSchema":{
         "type":"object",
         "additionalProperties":false,
@@ -483,7 +483,7 @@
     },
     {
       "name":"ask_user",
-      "description":"Ask the user in Clanker. Ends your turn until the user answers. Keep each option short: the chat shows at most three rows of it. If list_agents shows a parent_id for your agent, send questions to that parent with send_message, then end the turn. Only agents without a parent_id can use ask_user.",
+      "description":"Ask the user in Clanker. Ends your turn until the user answers, and you can do nothing else until then. If you can do other work, use mail_send with needs_answer. Keep each option short: the chat shows at most three rows of it. If list_agents shows a parent_id for your agent, send questions to that parent with send_message, then end the turn. Only agents without a parent_id can use ask_user.",
       "inputSchema":{
         "type":"object",
         "additionalProperties":false,

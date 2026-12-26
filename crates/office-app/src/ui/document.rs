@@ -97,6 +97,8 @@ impl<'a> Paper<'a> {
 pub struct Document {
     source: Source,
     rows: Rows,
+    /// Above the first row.
+    top: i32,
     scroll: Scroll,
 }
 
@@ -129,15 +131,8 @@ fn embed(ui: &Ui, file: &File, width: f32) -> Embed {
 }
 
 impl Document {
-    /// Returns the index of the file that the user clicks.
-    pub fn draw(&mut self, ui: &mut Ui, area: Rect, paper: Paper) -> Option<usize> {
-        let Paper {
-            name,
-            text,
-            files,
-            head,
-        } = paper;
-        let width = ui.scroll_width(area);
+    /// Break the text into rows. Returns the height.
+    pub fn layout(&mut self, ui: &Ui, width: i32, text: &str, files: &[File]) -> i32 {
         let embeds = files.iter();
         let embeds = embeds.map(|file| (file.name.to_owned(), embed(ui, file, width as f32)));
         let source = Source {
@@ -160,18 +155,35 @@ impl Document {
         let mut boxes = rows.blocks.iter().filter(is_code);
         let top = i32::from(boxes.clone().any(|block| block.row == 0)) * CODE_PAD;
         let bottom = i32::from(boxes.any(|block| block.row + block.rows == rows.count)) * CODE_PAD;
+        self.top = top;
+        rows.count as i32 * ui.line + top + bottom
+    }
+
+    /// Returns the index of the file that the user clicks.
+    pub fn draw(&mut self, ui: &mut Ui, area: Rect, paper: Paper) -> Option<usize> {
+        let Paper {
+            name,
+            text,
+            files,
+            head,
+        } = paper;
         let above = head.as_ref().map_or(0, |(height, _)| *height);
-        let content = above + rows.count as i32 * ui.line + top + bottom;
+        let content = above + self.layout(ui, ui.scroll_width(area), text, files);
         let view = ui.scroll_area(name, area, content, false, &mut self.scroll);
-        let origin = (
-            view.x as i32,
-            view.y as i32 - self.scroll.offset + above + top,
-        );
+        let start = view.y as i32 - self.scroll.offset;
         if let Some((height, draw)) = head {
-            let y = (view.y as i32 - self.scroll.offset) as f32;
-            let height = height as f32;
+            let (y, height) = (start as f32, height as f32);
             draw(ui, Rect { y, height, ..view });
         }
+        let clicked = self.draw_rows(ui, view, start + above, files);
+        ui.end_scroll();
+        clicked
+    }
+
+    /// Draw the rows of the last layout from `y` on. Only the part in `view` is visible.
+    pub fn draw_rows(&self, ui: &mut Ui, view: Rect, y: i32, files: &[File]) -> Option<usize> {
+        let rows = &self.rows;
+        let origin = (view.x as i32, y + self.top);
         let mut clicked = None;
         for block in &rows.blocks {
             let place = Rect::at(
@@ -201,7 +213,6 @@ impl Document {
             rule: theme.border,
         };
         ui.rows(rows, &ink, view, origin, view.right() as i32);
-        ui.end_scroll();
         clicked
     }
 }
@@ -314,7 +325,34 @@ fn flow(widths: &[f32], width: f32) -> Vec<Slot> {
     slots
 }
 
+/// The widths of all chips and of the button.
+fn chip_widths(ui: &Ui, files: &[File], can_change: bool) -> Vec<f32> {
+    let mut widths: Vec<f32> = files
+        .iter()
+        .map(|file| (chip_columns(file, can_change) * ui.cell) as f32)
+        .collect();
+    if can_change {
+        widths.push(ui.button_width(ATTACH) as f32);
+    }
+    widths
+}
+
 impl Chips {
+    /// All rows are visible.
+    pub fn all() -> Self {
+        Self {
+            rows: usize::MAX,
+            ..Self::default()
+        }
+    }
+
+    /// The height of all rows, with the space above them. 0 without a file and a button.
+    pub fn height(ui: &Ui, width: f32, files: &[File], can_change: bool) -> i32 {
+        let slots = flow(&chip_widths(ui, files, can_change), width);
+        let rows = slots.last().map_or(0, |slot| slot.row as i32 + 1);
+        rows * (ui.button_height() + GAP)
+    }
+
     /// Draw the files at the bottom of a space, and take their rows from it. With `can_change`, each file
     /// has an `x`, and a button adds one more.
     pub fn update(
@@ -327,13 +365,9 @@ impl Chips {
         let limit = if self.rows == 0 { CHIP_ROWS } else { self.rows };
         // The button must not scroll away.
         let is_first = can_change && limit < CHIP_ROWS;
-        let mut widths: Vec<f32> = files
-            .iter()
-            .map(|file| (chip_columns(file, can_change) * ui.cell) as f32)
-            .collect();
-        if can_change {
-            let at = if is_first { 0 } else { widths.len() };
-            widths.insert(at, ui.button_width(ATTACH) as f32);
+        let mut widths = chip_widths(ui, files, can_change);
+        if is_first {
+            widths.rotate_right(1);
         }
         let mut slots = flow(&widths, space.width);
         let mut count = slots.last()?.row + 1;

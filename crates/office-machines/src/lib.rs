@@ -1,6 +1,6 @@
 //! The machines of an office floor. Each machine has a place in the room, tools for the agents, and a window.
 //!
-//! `builtin` has the four fixed machines. `external` runs the machines of `.office/machines.json`. `registry` has all
+//! `builtin` has the fixed machines. `external` runs the machines of `.office/machines.json`. `registry` has all
 //! machines of one floor.
 
 use std::future::Future;
@@ -50,7 +50,7 @@ pub trait OfficeMachine: Send + Sync {
     fn tools(&self) -> Arc<Vec<Tool>>;
     /// It sends the activity to the host, and runs in a tokio runtime.
     fn call(&self, call: Call) -> CallFuture;
-    /// What the room shows for a call of this tool.
-    fn activity(&self, tool: &str) -> Activity;
+    /// What the room shows for a call of this tool. `None`: the host sends it.
+    fn activity(&self, tool: &str) -> Option<Activity>;
     fn view(&self) -> MachineView;
 }

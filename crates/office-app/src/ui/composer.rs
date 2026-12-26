@@ -1,9 +1,10 @@
-//! The editor for a title and a Markdown text with attachments.
+//! The editor for a Markdown text with attachments: a ticket with a title, or a reply in a chain of messages.
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use office_core::ids::FileId;
+use office_core::mail::MailForm;
 use office_core::printer::{FileData, FileView, PrinterView};
 use office_core::ticket::{
     ATTACHMENT_LINK, AttachmentData, AttachmentView, NewAttachment, TicketForm, attachment_name,
@@ -18,16 +19,22 @@ use super::picker::{self, Picker};
 use super::todos::take_row;
 use super::{GAP, Ui, columns};
 use crate::assets::Sheet;
-use crate::input::Key;
+use crate::input::{HiddenPointer, Key};
 use crate::preview::{FileKind, Gallery, Pasted, size_text};
 
 /// In a lower area, the form uses fewer rows for the files and the labels.
 const LOW_ROWS: i32 = 14;
+/// The height of the text field of a reply, with its border.
+const REPLY_ROWS: i32 = 10;
+/// It gets lower if the chain has little space, but not lower than this.
+const REPLY_LEAST_ROWS: i32 = 3;
 const TITLE: &str = "Title";
 const DESCRIPTION: &str = "Description";
 const WRITE: &str = "Write";
 const PREVIEW: &str = "Preview";
 const CANCEL: &str = "Cancel";
+/// The text of a reply.
+pub const MESSAGE: &str = "Message";
 const ATTACH_ANOTHER: &str = "+ Attach another file...";
 /// The rows of the list that opens after an `@`.
 pub const MENTION: &str = "Mention";
@@ -105,6 +112,14 @@ pub enum Answer {
     Submit,
 }
 
+/// The input for the open list of the attachments.
+#[derive(Debug)]
+pub struct Held {
+    choice: Option<Choice>,
+    /// The list is in front of the controls below it.
+    pointer: Option<HiddenPointer>,
+}
+
 /// What the owner of the editor wants of it.
 #[derive(Clone, Copy, Debug)]
 pub struct Task<'a> {
@@ -122,13 +137,18 @@ pub struct Composer {
     body: String,
     title_edit: Editor,
     body_edit: Editor,
-    /// The next frame without a click gives the focus to the title.
-    focuses_title: bool,
+    /// The next frame without a click gives the focus to the title, or to the text of a reply.
+    takes_focus: bool,
+    /// The user changed the text since the last call of `take_change`.
+    changed: bool,
+    is_reply: bool,
     files: Vec<Attached>,
     /// The attachments of the saved text.
     saved: Vec<String>,
     mode: Mode,
     mention: Option<Mention>,
+    /// The place of the `@` in this frame.
+    sign: Option<Rect>,
     /// With the part of the text that the link of the file replaces. Without it, the text stays the same.
     picker: Option<(Picker, Option<Range<usize>>)>,
     /// Where the picker starts.
@@ -198,9 +218,17 @@ impl Composer {
     /// For a new text. `folder` is the place where the user looks for files first.
     pub fn new(folder: &Path) -> Self {
         Self {
-            focuses_title: true,
+            takes_focus: true,
             folder: folder.to_owned(),
             ..Self::default()
+        }
+    }
+
+    /// For a message without a title.
+    pub fn reply(folder: &Path) -> Self {
+        Self {
+            is_reply: true,
+            ..Self::new(folder)
         }
     }
 
@@ -234,13 +262,8 @@ impl Composer {
         self.title_edit.focused || self.body_edit.focused || self.picker.is_some()
     }
 
-    /// The content for the engine.
-    pub fn form(&self) -> TicketForm {
-        let is_kept = |name: &&String| {
-            self.files
-                .iter()
-                .any(|file| file.name == **name && matches!(file.source, Source::Kept(..)))
-        };
+    /// The new files for the engine.
+    fn new_files(&self) -> Vec<NewAttachment> {
         let attach = |file: &Attached| {
             let data = match &file.source {
                 Source::Kept(..) => return None,
@@ -251,10 +274,33 @@ impl Composer {
             let name = file.name.clone();
             Some(NewAttachment { name, data })
         };
+        self.files.iter().filter_map(attach).collect()
+    }
+
+    /// The content of a reply for the engine.
+    pub fn message(&self) -> MailForm {
+        MailForm {
+            body: self.body.clone(),
+            attach: self.new_files(),
+            needs_answer: false,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.body.trim().is_empty() && self.files.is_empty()
+    }
+
+    /// The content of a ticket for the engine.
+    pub fn form(&self) -> TicketForm {
+        let is_kept = |name: &&String| {
+            self.files
+                .iter()
+                .any(|file| file.name == **name && matches!(file.source, Source::Kept(..)))
+        };
         TicketForm {
             title: self.title.clone(),
             body: self.body.clone(),
-            attach: self.files.iter().filter_map(attach).collect(),
+            attach: self.new_files(),
             detach: self
                 .saved
                 .iter()
@@ -326,7 +372,8 @@ impl Composer {
         edit.replace(&mut self.body, &links.join("\n"));
         edit.focus(elapsed);
         self.title_edit.focused = false;
-        self.focuses_title = false;
+        self.takes_focus = false;
+        self.changed = true;
         self.mode = Mode::Write;
         self.mention = None;
     }
@@ -346,19 +393,24 @@ impl Composer {
             ui.accept = accept;
             return None;
         }
-        if self.picker.is_some() {
-            self.pick(ui, area, task.printer);
+        if self.pick(ui, area, task.printer) {
             return None;
         }
         self.draw(ui, area, task, &mut report)
     }
 
-    fn pick(&mut self, ui: &mut Ui, area: Rect, printer: &PrinterView) {
+    /// The file browser covers everything else. Returns false if it is not open.
+    pub fn pick(&mut self, ui: &mut Ui, area: Rect, printer: &PrinterView) -> bool {
         let Some((picker, _)) = &mut self.picker else {
-            return;
+            return false;
         };
-        let answer = picker.update(ui, area, printer);
-        let Some(answer) = answer else { return };
+        if let Some(answer) = picker.update(ui, area, printer) {
+            self.take_picked(ui, answer, printer);
+        }
+        true
+    }
+
+    fn take_picked(&mut self, ui: &Ui, answer: picker::Answer, printer: &PrinterView) {
         let part = self.picker.take().and_then(|(_, part)| part);
         self.body_edit.focus(ui.clock.elapsed);
         self.mode = Mode::Write;
@@ -387,13 +439,7 @@ impl Composer {
         task: Task,
         report: &mut impl FnMut(String),
     ) -> Option<Answer> {
-        let paths = self.files.iter().filter_map(Attached::path);
-        self.gallery.show(paths, ui.clock.elapsed);
-        let choice = self.take_mention_keys(ui);
-        // The list is in front of the controls below it.
-        let list = self.mention.as_ref().and_then(|mention| mention.area);
-        let is_over = list.is_some_and(|list| list.contains(ui.input.mouse()));
-        let pointer = is_over.then(|| ui.input.take_pointer());
+        let held = self.hold(ui);
 
         let (gap, button) = (GAP as f32, ui.button_height() as f32);
         let mut space = area;
@@ -413,13 +459,13 @@ impl Composer {
             ui.label(TITLE, row, muted);
             take_row(&mut space, field, gap)
         };
-        if !ui.input.clicked() && std::mem::take(&mut self.focuses_title) {
+        if !ui.input.clicked() && std::mem::take(&mut self.takes_focus) {
             self.title_edit.focus(ui.clock.elapsed);
         }
         let title = &mut self.title_edit;
         ui.line_field(TITLE, title, &mut self.title, row, "");
         let row = take_row(&mut space, button, gap);
-        let writes = self.draw_modes(ui, row);
+        let writes = self.draw_modes(ui, DESCRIPTION, row);
 
         let buttons = Rect {
             y: space.bottom() - button,
@@ -432,9 +478,8 @@ impl Composer {
         self.chips.rows = if is_low { 1 } else { CHIP_ROWS };
         let action = self.chips.update(ui, &mut space, &shown, can_change);
         drop(shown);
-        let mut caret = None;
         match self.mode {
-            Mode::Write => caret = self.write(ui, space),
+            Mode::Write => self.write(ui, DESCRIPTION, space),
             Mode::Preview => {
                 let shown = views(&self.files, &self.gallery);
                 let paper = Paper::new(PREVIEW, &self.body, &shown);
@@ -451,24 +496,123 @@ impl Composer {
             self.body_edit.focus(ui.clock.elapsed);
         }
         self.change_files(ui, action, report);
-        if let Some(image) = ui.pasted.take_if(|_| ui.accept) {
-            self.attach_image(image, ui.clock.elapsed);
-        }
-        if let Some(pointer) = pointer {
-            ui.input.give_pointer(pointer);
-        }
-        let clicked = self.draw_mention(ui, area, caret);
-        if let Some(choice) = choice.or(clicked) {
-            self.choose(ui, choice);
-        }
+        self.release(ui, area, held);
         answer
     }
 
+    /// Call it before the controls that the list of the attachments can cover. The list takes its input first.
+    pub fn hold(&mut self, ui: &mut Ui) -> Held {
+        let paths = self.files.iter().filter_map(Attached::path);
+        self.gallery.show(paths, ui.clock.elapsed);
+        self.sign = None;
+        let choice = self.take_mention_keys(ui);
+        let list = self.mention.as_ref().and_then(|mention| mention.area);
+        let is_over = list.is_some_and(|list| list.contains(ui.input.mouse()));
+        let pointer = is_over.then(|| ui.input.take_pointer());
+        Held { choice, pointer }
+    }
+
+    /// Call it after these controls. The list stays in `area`.
+    pub fn release(&mut self, ui: &mut Ui, area: Rect, held: Held) {
+        if let Some(image) = ui.pasted.take_if(|_| ui.accept) {
+            self.attach_image(image, ui.clock.elapsed);
+        }
+        if let Some(pointer) = held.pointer {
+            ui.input.give_pointer(pointer);
+        }
+        let clicked = self.draw_mention(ui, area);
+        if let Some(choice) = held.choice.or(clicked) {
+            self.choose(ui, choice);
+        }
+    }
+
+    /// The user changed the text since the last call.
+    pub fn take_change(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
+    /// The pointer is over the text of a reply, and the wheel moves this text.
+    pub fn takes_wheel(&self) -> bool {
+        self.mode == Mode::Write && self.body_edit.takes_wheel
+    }
+
+    /// The height of a reply. `room` is the visible height of the chain.
+    pub fn reply_height(&mut self, ui: &Ui, width: i32, room: i32) -> i32 {
+        let shown = views(&self.files, &self.gallery);
+        let button = ui.button_height() + GAP;
+        let chips = Chips::height(ui, width as f32, &shown, true);
+        let free = room - button - chips - 2 * GAP;
+        let least = REPLY_LEAST_ROWS * ui.line;
+        let mut field = (REPLY_ROWS * ui.line).min(free).max(least);
+        if self.mode == Mode::Preview {
+            let inset = 2 * (ui.border + GAP);
+            let text = self.document.layout(ui, width - inset, &self.body, &shown);
+            field = field.max(text + inset);
+        }
+        button + field + chips + GAP + ui.border + GAP
+    }
+
+    /// Draw a reply as a part of the chain. `area` has the height of `reply_height`. Call `hold` before, and
+    /// `release` after the chain.
+    pub fn draw_reply(
+        &mut self,
+        ui: &mut Ui,
+        area: Rect,
+        label: &str,
+        is_busy: bool,
+        report: &mut impl FnMut(String),
+    ) {
+        let accept = ui.accept;
+        ui.accept &= !is_busy;
+        let mut space = area;
+        let row = take_row(&mut space, ui.button_height() as f32, GAP as f32);
+        let writes = self.draw_modes(ui, label, row);
+        // Before the field, so that it gets the first keys.
+        if !ui.input.clicked() && std::mem::take(&mut self.takes_focus) {
+            self.body_edit.focus(ui.clock.elapsed);
+        }
+
+        let border = ui.border as f32;
+        space.height -= border + GAP as f32;
+        let color = ui.theme.heading;
+        let line = Rect {
+            y: space.bottom(),
+            height: border,
+            ..space
+        };
+        ui.fill(line, color);
+        space.height -= GAP as f32;
+        let shown = views(&self.files, &self.gallery);
+        self.chips.rows = Chips::all().rows;
+        let action = self.chips.update(ui, &mut space, &shown, true);
+        match self.mode {
+            Mode::Write => {
+                drop(shown);
+                self.write(ui, MESSAGE, space);
+            }
+            Mode::Preview => {
+                ui.sunken(space, false);
+                let inside = space.shrink((ui.border + GAP) as f32);
+                let y = inside.y as i32;
+                ui.begin_clip(inside);
+                let clicked = self.document.draw_rows(ui, inside, y, &shown);
+                ui.end_clip();
+                if let Some(path) = clicked.and_then(|index| shown[index].path) {
+                    ui.opened = Some(path.to_owned());
+                }
+            }
+        }
+        if writes {
+            self.body_edit.focus(ui.clock.elapsed);
+        }
+        self.change_files(ui, action, report);
+        ui.accept = accept;
+    }
+
     /// Returns true if the user wants to write now.
-    fn draw_modes(&mut self, ui: &mut Ui, row: Rect) -> bool {
+    fn draw_modes(&mut self, ui: &mut Ui, label: &str, row: Rect) -> bool {
         let mut writes = false;
         let muted = ui.theme.muted;
-        ui.label(DESCRIPTION, row, muted);
         let mut right = row.right();
         for (mode, name) in [(Mode::Preview, PREVIEW), (Mode::Write, WRITE)] {
             let kind = if self.mode == mode {
@@ -484,17 +628,18 @@ impl Composer {
                 writes = mode == Mode::Write;
             }
         }
+        let width = right - row.x;
+        ui.label(label, Rect { width, ..row }, muted);
         writes
     }
 
-    /// Returns the place of the `@`.
-    fn write(&mut self, ui: &mut Ui, area: Rect) -> Option<Rect> {
+    fn write(&mut self, ui: &mut Ui, name: &str, area: Rect) {
         let was_focused = self.body_edit.focused;
         let before = self.body.clone();
         let pastes = ui.input.wants_paste();
         let mention = &mut self.mention;
         let place = ui.marked_field(
-            DESCRIPTION,
+            name,
             &mut self.body_edit,
             &mut self.body,
             area,
@@ -524,11 +669,14 @@ impl Composer {
                 mention.as_ref().map(|mention| mention.start)
             },
         );
+        // The user can scroll it out of the view.
+        self.sign = place.filter(|sign| ui.is_visible(sign.center()));
         if self.body != before {
+            self.changed = true;
             self.select_first();
         }
         ui.takes_images |= ui.accept && self.body_edit.focused;
-        if ui.accept && ui.input.pressed(Key::KEY_TAB) {
+        if ui.accept && !self.is_reply && ui.input.pressed(Key::KEY_TAB) {
             let elapsed = ui.clock.elapsed;
             let (from, to) = if was_focused {
                 (&mut self.body_edit, &mut self.title_edit)
@@ -538,7 +686,6 @@ impl Composer {
             from.focused = false;
             to.focus(elapsed);
         }
-        place
     }
 
     /// The files that fit the text after the `@`, and one more choice at the end.
@@ -604,12 +751,11 @@ impl Composer {
         }
     }
 
-    /// Returns the choice of a click. `sign` is the place of the `@`.
-    fn draw_mention(&mut self, ui: &mut Ui, area: Rect, sign: Option<Rect>) -> Option<Choice> {
+    /// Returns the choice of a click.
+    fn draw_mention(&mut self, ui: &mut Ui, area: Rect) -> Option<Choice> {
         let start = self.mention.as_ref()?.start;
         let choices = self.choices(start);
-        let Some(sign) = sign else {
-            // The user scrolled it out of the view.
+        let Some(sign) = self.sign else {
             self.mention = None;
             return None;
         };

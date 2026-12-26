@@ -115,7 +115,7 @@ pub enum PropKind {
     Lamp,
     Window,
     Clock,
-    /// The tickets or an external machine, in a bay.
+    /// The tickets, the mail or an external machine, in a bay.
     Machine(MachineId, Bay),
 }
 
@@ -334,7 +334,9 @@ impl RoomMap {
                 Inspector::Printer => map.printer = machine.spots.clone(),
                 Inspector::ServerRack => map.server_rack = machine.spots.clone(),
                 Inspector::CoffeeTable => map.coffee = machine.spots.clone(),
-                Inspector::Tickets | Inspector::Generic => map.add_machine(machine),
+                Inspector::Tickets | Inspector::Mail | Inspector::Generic => {
+                    map.add_machine(machine)
+                }
             }
         }
         map.props.sort_by_key(|prop| prop.sprite.bottom());
@@ -373,10 +375,10 @@ impl RoomMap {
         found.map(|(_, bay, _)| *bay)
     }
 
-    /// The bay of the ticket machine, if the floor has it.
-    pub fn ticket_bay(&self) -> Option<Bay> {
-        let mut bays = self.bays.iter().map(|(_, bay, _)| *bay);
-        bays.find(|bay| *bay == Bay::TICKETS)
+    /// The machine in a bay, if the floor has it.
+    pub fn machine_in(&self, bay: Bay) -> Option<&Prop> {
+        let mut props = self.props.iter();
+        props.find(|prop| matches!(prop.kind, PropKind::Machine(_, known) if known == bay))
     }
 
     /// An empty bay has no spots.

@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use crate::ids::{AgentId, MachineId, TicketId};
+use crate::ids::{AgentId, MachineId, MailId, TicketId};
 use crate::ticket::TicketOrigin;
 
 pub const EVENT_LIMIT: usize = 256;
@@ -36,6 +36,11 @@ pub enum Activity {
     /// The agent got a ticket of the user.
     ReadTicket {
         ticket: TicketId,
+    },
+    /// The agent wrote to the user.
+    SendMail {
+        mail: MailId,
+        subject: String,
     },
     /// A tool of the harness starts.
     WorkTool {

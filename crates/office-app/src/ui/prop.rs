@@ -2,7 +2,7 @@
 
 use office_core::agent::AgentSummary;
 use office_core::api::{Command, Outcome};
-use office_core::ids::{AgentId, FileId, TicketId, TodoId};
+use office_core::ids::{AgentId, FileId, MailId, TicketId, TodoId};
 use office_sim::sim::Sim;
 
 use super::canvas::Rect;
@@ -12,6 +12,7 @@ use super::files::Files;
 use super::inspector::Inspector;
 use super::jobs::Jobs;
 use super::lounge::Lounge;
+use super::mails::Mails;
 use super::tickets::Tickets;
 use super::todos::{Board, UNSAVED};
 use super::{GAP, Ui};
@@ -27,6 +28,7 @@ const SERVER_RACK: &str = "SERVER RACK";
 const LOUNGE: &str = "OFFICE LOUNGE TERMINAL";
 const MACHINE: &str = "MACHINE";
 const TICKETS: &str = "TICKETS";
+const MAIL: &str = "MAIL";
 
 /// The line at the bottom of a window.
 #[derive(Clone, Debug, Default)]
@@ -103,6 +105,8 @@ pub struct Memory {
     pub board: Board,
     pub lounge: Lounge,
     pub tickets: Tickets,
+    pub mails: Mails,
+
     pub printer: Files,
 }
 
@@ -113,6 +117,7 @@ pub enum Page {
     ServerRack(Jobs),
     CoffeeTable,
     Tickets,
+    Mail,
     Machine(Box<Inspector>),
 }
 
@@ -124,6 +129,7 @@ impl Page {
             Self::ServerRack(_) => SERVER_RACK,
             Self::CoffeeTable => LOUNGE,
             Self::Tickets => TICKETS,
+            Self::Mail => MAIL,
             Self::Machine(_) => MACHINE,
         }
     }
@@ -135,6 +141,9 @@ pub enum Go {
     Chat(AgentId),
     Whiteboard(TodoId),
     Ticket(TicketId),
+    Mail(MailId),
+    /// The mail with the editor for a reply.
+    Reply(MailId),
     File(FileId),
 }
 
@@ -189,6 +198,7 @@ impl Prop {
         match &self.page {
             Page::Printer => memory.printer.is_loading(),
             Page::Tickets => memory.tickets.is_loading(),
+            Page::Mail => memory.mails.is_loading(),
             _ => false,
         }
     }
@@ -212,6 +222,7 @@ impl Prop {
             closes = match self.page {
                 Page::Whiteboard => !memory.board.keep(),
                 Page::Tickets => !memory.tickets.keep(),
+                Page::Mail => !memory.mails.keep(),
                 Page::Printer => !memory.printer.keep(),
 
                 _ => true,
@@ -252,6 +263,7 @@ impl Prop {
             Page::ServerRack(jobs) => jobs.update(ui, frame),
             Page::CoffeeTable => memory.lounge.update(ui, frame),
             Page::Tickets => memory.tickets.update(ui, frame),
+            Page::Mail => memory.mails.update(ui, frame),
             Page::Machine(inspector) => stays = inspector.update(ui, frame),
         }
         self.message.draw(ui, line);
@@ -274,6 +286,16 @@ impl Prop {
             Some(Go::Ticket(ticket)) => {
                 self.turn_to(Page::Tickets);
                 memory.tickets.show(ticket);
+                Next::Stay
+            }
+            Some(Go::Mail(mail)) => {
+                self.turn_to(Page::Mail);
+                memory.mails.show(mail);
+                Next::Stay
+            }
+            Some(Go::Reply(mail)) => {
+                self.turn_to(Page::Mail);
+                memory.mails.reply(place, mail);
                 Next::Stay
             }
             Some(Go::File(file)) => {

@@ -95,6 +95,8 @@ pub fn job_duration(job: &JobView, clock: &Clock) -> String {
         .unwrap_or_default()
 }
 
+const MAIL: &str = "Mail";
+
 pub fn prop_name(kind: &PropKind) -> &'static str {
     match kind {
         PropKind::Desk(_) => "Desk",
@@ -220,6 +222,10 @@ impl Tooltip {
             PropKind::ServerRack => tooltip.server_rack(facts),
             PropKind::Machine(_, bay) if *bay == Bay::TICKETS => {
                 tooltip.tickets(facts);
+                return tooltip;
+            }
+            PropKind::Machine(_, bay) if *bay == Bay::MAIL => {
+                tooltip.line(theme.heading, MAIL.to_owned());
                 return tooltip;
             }
             PropKind::Machine(id, _) => tooltip.machine(facts, id),

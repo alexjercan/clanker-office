@@ -121,6 +121,12 @@ SOUNDS = {
         *repeat([(0.12, 1, 0.8), (0.2, 1.05, 0.8), (0.28, 1.1, 0.8), (0.36, 1.15, 0.8)],
                 noise(0.05, attack=0.01, decay=2, band=(1500, 2300), resonance=2)),
         noise(0.03, at=1.2, low=900, gain=0.7)]),
+        # Paper through a slot, its fall on metal, and the flag that goes up.
+    "mail_drop": (0.1, [
+        noise(0.16, attack=0.03, decay=2, band=(1300, 2600), resonance=2),
+        noise(0.03, at=0.3, low=900, gain=0.9), tone("sine", (240, 180), 0.12, at=0.3, decay=5, gain=0.7),
+        tone("triangle", (620, 930), 0.07, at=0.66, decay=1.5, gain=0.35),
+        tone("sine", 1568, 0.25, at=0.72, decay=6, fm=(3, 0.4), gain=0.45)]),
     "server_beep": (0.075, [
         tone("sine", 1865, 0.05, decay=0.5), tone("sine", 1865, 0.05, at=0.09, decay=0.5),
         tone("sine", 2489, 0.09, at=0.18, decay=2)]),

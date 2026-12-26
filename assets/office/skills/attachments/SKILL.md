@@ -17,7 +17,7 @@ A file that you present is your proof of work. Your employee walks to the
 - `printer_list`: Lists all files in the printer, also those of the user and
   of the other agents. Each has an ID and the path of its copy.
 - `printer_get`: Shows one file with its `id`: the path, the origin, and the
-  tickets that use it.
+  tickets and mails that use it.
 
 ## Rules
 

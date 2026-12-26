@@ -43,6 +43,7 @@ Related documents:
 10. [Keyboard and mouse summary](#10-keyboard-and-mouse-summary)
 11. [Known gaps](#11-known-gaps)
 12. [Tickets](#12-tickets)
+13. [Mail](#13-mail)
 
 ## 1. Main room
 
@@ -168,7 +169,7 @@ An employee with a boss, and the line to the boss.
 | Whiteboard | "To-dos: a of b done", the open items with indentation, "+N more". Or "All work is done". Or "The board is empty". |
 | Server rack | "Background jobs", then "Name, state, duration: command" for each job. Or "No jobs". |
 | Clock, coffee table, door | Name and the click text shown above. |
-| Printer | Name. |
+| Printer, mailbox | Name. |
 
 State texts are "Idle", "Starting", "Working", "Cancelling", "Redirecting",
 "Compacting", "Has a question for you", "Waits for a background job",
@@ -857,8 +858,8 @@ The right side has the name, the facts, the preview and the buttons.
 | --- | --- |
 | From | Who, and the day and time: "Ada, today 12:02", "yesterday 16:05", "Dec 22, 16:05" |
 | Size | "131 B". An image has also its width and height. A long text adds "only the start is visible". "not readable" if the copy is gone |
-| Used in | Each ticket as `#id title`. A click on the number opens the ticket. More than 3 rows scroll |
-| Until | The end of the 24 hours. Only if no ticket uses the file and the user does not keep it |
+| Used in | Each ticket as `#id title`, and each mail as "Mail from <name>". A click opens it. More than 3 rows scroll |
+| Until | The end of the 24 hours. Only if no ticket or mail uses the file, and the user does not keep it |
 
 - Markdown shows as a document. Other text shows its source.
 - An image is scaled down to fit and centered.
@@ -867,9 +868,9 @@ The right side has the name, the facts, the preview and the buttons.
 
 | Button | Shows for | Action |
 | --- | --- | --- |
-| "Delete..." (danger) | A file that no ticket uses | The question "Delete <name>?" with Cancel and "Yes, delete". Escape is Cancel |
+| "Delete..." (danger) | A file that no ticket or mail uses | The question "Delete <name>?" with Cancel and "Yes, delete". Escape is Cancel |
 | "Copy path" | All | The path of the copy. "Copied the path." |
-| Keep | A file that no ticket uses | The file stays. The button is then in the active look. One more click ends it, and 24 hours start |
+| Keep | A file that no ticket or mail uses | The file stays. The button is then in the active look. One more click ends it, and 24 hours start |
 | Open (primary) | All | The default application |
 
 Messages and errors show in the line at the bottom. If the file goes away while the
@@ -1361,9 +1362,9 @@ Loader status bar.
 | Lists | Up, Down, wheel | Move the selection, scroll |
 | Forms | Tab | Next field |
 | Whiteboard | Enter in the title | Save or add |
-| Ticket form | `@` after a space or at the start of a line | List of files |
+| Ticket form, reply | `@` after a space or at the start of a line | List of files |
 | List of files | Up, Down, Enter, Tab, Escape | Move, insert, close the list only |
-| Ticket form | Ctrl+V with an image, or a drop of files | Attach the files and insert them |
+| Ticket form, reply | Ctrl+V with an image, or a drop of files | Attach the files and insert them |
 | Directory | Tab, Right, Backspace, Enter | Change side, enter a folder, go up, open |
 | Text | Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V | Select all, copy, cut, paste |
 | Text | Left, Right, with Ctrl | Move by character, by word |
@@ -1438,8 +1439,13 @@ the ticket or gave no result, the last tab is Declined or "Needs you".
 | New | From, and for the browser also Page and Element. The text with its images. The attachments | Edit, only while the ticket is new |
 | Planning | Taken, "Working" or "Worked" for a time, and the steps with their times | "Open chat with <name>" |
 | Planned | When, a progress bar, and the to-dos as a tree with marks and agents | "Show on whiteboard" |
-| Done | When, and the same to-dos | "Show on whiteboard" |
-| Declined, "Needs you" | Who, when, and the reason | "Try again" |
+| Done | The report mail with its files. Without a mail: when, and the same to-dos | "Show on whiteboard", Reply |
+| "Needs you" | The mail with the question, with all messages. Without a mail: who, when, and the reason | Reply. Without a mail: "Try again" |
+| Declined | The mail with the reason. Without a mail: who, when, and the reason | "Try again", Reply |
+
+- The mail is the same as in the mail window, and it is then read. Reply opens the mail
+  window with the reply. See [13. Mail](#13-mail).
+
 
 - An image of the text shows in its place. Another file is a small button. A click on
   one of them opens the Printer at that file. A link to a file that is not there shows "Missing attachment: <name>".
@@ -1476,3 +1482,55 @@ the entries of the folder.
 - Enter takes the entry with this name, or the only one that fits.
 - Printer shows the files of the printer. The ticket then refers to that file, and
   there is no second copy.
+
+## 13. Mail
+
+New in v2, so it has no reference picture. Source: `ui/mails.rs`, `ui/chain.rs`,
+`ui/composer.rs`. Case label: "MAIL". Screen, theme colors and closing are the same as
+for the Tickets. The command of section 12 draws all states in the 3 themes as
+`target/captures/v2/v2-mail-*.png`.
+
+The window has no counts, filters, hints, chips or explanations.
+
+### 13.1 Room
+
+The tooltip has only "Mail". An employee brings each letter, and the flag and the number
+show unread mail. See [room-sim-assets.md](room-sim-assets.md#mailbox).
+
+### 13.2 List
+
+The toolbar has only "Show archived" or "Hide archived". The list at the left has 47% of
+the width. The mail with the newest message is at the top. A row has the face of the
+agent and two lines:
+
+- `#id subject` with the number of the ticket, and the time of the last message.
+- The name of the agent and the first line of the last message, with "You:" if the user
+  wrote it. An unread mail has the mark `[*]` in the `heading` color.
+
+The texts of read mails are `muted`. The window opens with the newest mail, and a mail
+that shows is read.
+
+Empty list: "No mail." If all are hidden: "All mail is archived."
+
+### 13.3 Chain
+
+The right side has the title, the messages and the buttons Archive or Unarchive, and
+Reply (primary). A click on the number in the title opens the ticket.
+
+The latest message is at the top. A message has the face, the name, "to <name>", the time
+("Today, 11:52"), the text as a document, and its files. The user has a box with "You". A
+click on a file opens the Printer at that file. All messages scroll together.
+
+### 13.4 Reply
+
+Reply opens a big field above the messages, and the user scrolls down to read them. It is
+the editor of section 12.4 without a title: "Reply to <name>", Write, Preview, the text,
+the files, "Attach...", Cancel and Send (primary).
+
+- `@`, a drop of files and a paste of an image work as in the ticket form. A drop without
+  an open reply opens it.
+- The wheel moves the text while the pointer is over a text that is too long for the field.
+  Else it moves the chain.
+- While Office copies the files, the reply is disabled. An error shows at the bottom of the
+  window, and the reply stays.
+- The draft of each mail stays in memory if the window closes.

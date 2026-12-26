@@ -185,9 +185,7 @@ fn rows(text: &str, columns: usize, embed: Option<&dyn Fn(&str) -> Embed>) -> Ro
         table_header: false,
         in_cell: false,
     };
-    let options =
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    for event in TextMergeStream::new(Parser::new_ext(text, options)) {
+    for event in TextMergeStream::new(Parser::new_ext(text, options())) {
         layout.event(event);
     }
     layout.flush(false);
@@ -196,6 +194,40 @@ fn rows(text: &str, columns: usize, embed: Option<&dyn Fn(&str) -> Embed>) -> Ro
         glyphs: layout.out,
         count: if empty { 0 } else { layout.row.max(1) },
         blocks: layout.blocks,
+    }
+}
+
+const fn options() -> Options {
+    Options::ENABLE_TABLES
+        .union(Options::ENABLE_STRIKETHROUGH)
+        .union(Options::ENABLE_TASKLISTS)
+}
+
+/// The text of the first line, without marks.
+pub fn first_line(text: &str) -> String {
+    let mut line = String::new();
+    for event in Parser::new_ext(text, options()) {
+        if let Event::Text(part) | Event::Code(part) = &event {
+            line.push_str(part);
+        } else if ends_line(&event) && !line.trim().is_empty() {
+            break;
+        }
+    }
+    line.trim().lines().next().unwrap_or_default().to_owned()
+}
+
+const fn ends_line(event: &Event) -> bool {
+    match event {
+        Event::SoftBreak | Event::HardBreak => true,
+        Event::End(tag) => !matches!(
+            tag,
+            TagEnd::Emphasis
+                | TagEnd::Strong
+                | TagEnd::Strikethrough
+                | TagEnd::Link
+                | TagEnd::Image
+        ),
+        _ => false,
     }
 }
 
@@ -901,5 +933,28 @@ mod tests {
         );
         // The chat shows the same text without blocks.
         assert!(layout("[the notes](attachment:b.md)", 40).blocks.is_empty());
+    }
+
+    #[test]
+    fn the_first_line_has_no_marks() {
+        for (text, line) in [
+            ("", ""),
+            ("One line", "One line"),
+            (
+                "\n\n# The **big** [link](https://example.com)\n\nMore",
+                "The big link",
+            ),
+            (
+                "- `docs/style.md`, section 2\n- Two",
+                "docs/style.md, section 2",
+            ),
+            ("Soft\nbreak", "Soft"),
+            ("```rust\nfn main() {}\nmore\n```", "fn main() {}"),
+            ("---\n\n> Quote", "Quote"),
+            ("| A | B |\n|---|---|\n| 1 | 2 |", "A"),
+            ("![shot.png](attachment:shot.png)\n\nSee it", "shot.png"),
+        ] {
+            assert_eq!(first_line(text), line, "{text:?}");
+        }
     }
 }

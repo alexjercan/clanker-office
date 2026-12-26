@@ -210,6 +210,8 @@ pub struct Editor {
     highlight: f32,
     blink_start: f64,
     scroll: Drag,
+    /// The pointer is over the field, and the wheel moves its text.
+    pub takes_wheel: bool,
 }
 
 impl Editor {
@@ -430,6 +432,7 @@ impl Editor {
             self.dragging = false;
         }
         let old_row = self.row(layout);
+        self.takes_wheel = hover && layout.last_top() > 0;
         let wheel = if hover && !layout.is_line {
             ui.input.wheel_steps()
         } else {

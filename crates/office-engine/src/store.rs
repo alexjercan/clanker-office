@@ -11,8 +11,10 @@ use office_core::floor::{
 };
 use office_core::ids::{AgentId, FileId};
 use office_core::import;
+use office_core::mail::{MAIL_FILE, MailList};
+
 use office_core::printer::{FILES_FOLDER, FileList, PRINTER_FILE};
-use office_core::repair::{repair, repair_printer, repair_tickets};
+use office_core::repair::{repair, repair_mail, repair_printer, repair_tickets};
 use office_core::settings::{FloorSettings, SOUNDS_FILE, THEME_FILE};
 use office_core::state::{Folders, StateFolder, StateLock};
 use office_core::ticket::{TICKETS_FILE, TicketList};
@@ -221,7 +223,10 @@ pub(crate) fn open(
     let mut printer = Printer::read(&folder)?;
     errors.extend(printer.error.clone());
     changes.extend(std::mem::take(&mut printer.changes));
-    let mut store = Tickets::read(&folder, &printer)?;
+    let mut mails = Mails::read(&folder, &printer)?;
+    errors.extend(mails.error.clone());
+    changes.extend(std::mem::take(&mut mails.changes));
+    let mut store = Tickets::read(&folder, &printer, &mails.list)?;
     errors.extend(store.error.clone());
     changes.extend(std::mem::take(&mut store.changes));
 
@@ -286,13 +291,17 @@ pub(crate) fn open(
     import.presented(&mut file.agents)?;
     notices.append(&mut import.problems);
     let mut files = Arc::new(printer.list);
-    files.settle(&store.list, time::now());
-    // The index comes first, because the tickets use its IDs. The old data goes at the end.
+    if mails.data.is_none() {
+        mails.list = MailList::start(&store.list, &todos);
+    }
+    files.settle(&store.list, &mails.list, time::now());
+    // The index comes first, because the mails and the tickets use its IDs. The old data goes at the end.
     if printer.data != files.to_json() {
         folder
             .replace(PRINTER_FILE, &files.to_json())
             .map_err(text)?;
     }
+    mails.save(&folder)?;
     store.save(&folder, lost_attachment)?;
     if had_files {
         let mut new = file.clone();
@@ -331,6 +340,7 @@ pub(crate) fn open(
         loaded: Loaded {
             file,
             todos,
+            mails: mails.list.clone(),
             tickets,
             files: Arc::clone(&files),
             files_folder: printer.copies.path().to_owned(),
@@ -345,6 +355,7 @@ pub(crate) fn open(
             OnDisk {
                 floor: saved,
                 files,
+                mails: Arc::new(mails.list),
                 tickets: Arc::new(saved_tickets),
                 texts,
             },
@@ -430,6 +441,51 @@ impl Printer {
     }
 }
 
+/// The mails as they are on the disk.
+struct Mails {
+    /// The content of the file. A new floor has none, and one from before the mail machine.
+    data: Option<Vec<u8>>,
+    list: MailList,
+    error: Option<String>,
+    changes: Vec<String>,
+}
+
+impl Mails {
+    fn read(folder: &StateFolder, printer: &Printer) -> Result<Self, String> {
+        let data = folder.read(MAIL_FILE).map_err(|error| error.to_string())?;
+        let is_stored = |file| printer.has(file);
+        let (mut error, mut changes) = (None, Vec::new());
+        let list = data.as_deref().map_or_else(MailList::default, |data| {
+            MailList::parse(data, is_stored).unwrap_or_else(|problem| {
+                let path = folder.file(MAIL_FILE);
+                error = Some(format!("{}: {problem}", path.display()));
+                let (repaired, problems) = repair_mail(data, is_stored);
+                changes = problems;
+                repaired
+            })
+        });
+        Ok(Self {
+            data,
+            list,
+            error,
+            changes,
+        })
+    }
+
+    /// Write the first file of a floor, or a repaired one.
+    fn save(&self, folder: &StateFolder) -> Result<(), String> {
+        if self.error.is_some() {
+            keep_copy(folder, MAIL_FILE, self.data.as_deref().unwrap_or_default())?;
+        }
+        if self.error.is_some() || self.data.is_none() {
+            folder
+                .replace(MAIL_FILE, &self.list.to_json())
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+}
+
 /// The tickets as they are on the disk.
 struct Tickets {
     /// The content of the file. A new floor has none.
@@ -443,7 +499,7 @@ struct Tickets {
 }
 
 impl Tickets {
-    fn read(folder: &StateFolder, printer: &Printer) -> Result<Self, String> {
+    fn read(folder: &StateFolder, printer: &Printer, mails: &MailList) -> Result<Self, String> {
         let data = folder
             .read(TICKETS_FILE)
             .map_err(|error| error.to_string())?;
@@ -453,14 +509,15 @@ impl Tickets {
         let is_old = new.is_some();
         let (new, old) = new.unzip();
         let old = old.unwrap_or_default();
+        let is_mail = |mail| mails.get(mail).is_some();
         let is_stored = |file| printer.has(file) || old.iter().any(|old| old.id == file);
         let (mut error, mut changes) = (None, Vec::new());
         let list = match new.as_ref().or(data.as_ref()) {
             None => TicketList::default(),
-            Some(data) => TicketList::parse(data, is_stored).unwrap_or_else(|problem| {
+            Some(data) => TicketList::parse(data, is_stored, is_mail).unwrap_or_else(|problem| {
                 let path = folder.file(TICKETS_FILE);
                 error = Some(format!("{}: {problem}", path.display()));
-                let (repaired, problems) = repair_tickets(data, is_stored);
+                let (repaired, problems) = repair_tickets(data, is_stored, is_mail);
                 changes = problems;
                 repaired
             }),

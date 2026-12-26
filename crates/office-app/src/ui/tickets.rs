@@ -6,6 +6,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use office_core::api::{Command, TicketChange};
 use office_core::ids::{AgentId, TicketId, TodoId};
+use office_core::mail::MailView;
 use office_core::ticket::{
     StatusChange, Ticket, TicketHandler, TicketStatus, TicketView, TicketsView,
 };
@@ -13,11 +14,13 @@ use office_core::todo::{Todo, TodoTree};
 use office_core::transcript::{Record, RecordBody, TICKET_RECEIVED, ToolState};
 
 use super::canvas::{Color, Rect};
+use super::chain::Chain;
 use super::clock::TimeFormat;
 use super::composer::{Answer, Composer, Task};
 use super::computer::Place;
 use super::controls::{ButtonKind, ListState, Scroll};
 use super::document::{ChipAction, Chips, Document, File, Paper};
+use super::mails::{self, REPLY};
 
 use super::menu::Menu;
 use super::prop::{Frame, Go, Message, agent_name, agents_by_desk};
@@ -106,7 +109,7 @@ struct Draft {
 }
 
 /// What a ticket changes outside of its part of the window.
-struct Reply<'a> {
+struct Effects<'a> {
     message: &'a mut Message,
     go: &'a mut Option<Go>,
 }
@@ -155,6 +158,9 @@ pub struct Tickets {
     /// The last frame showed the files of the gallery, so they still load.
     shows_files: bool,
     steps: Steps,
+    /// The mail with the question, the reason or the report.
+    chain: Chain,
+    shows_mail: bool,
     todos_scroll: Scroll,
 }
 
@@ -392,6 +398,7 @@ impl Tickets {
         let is_open = |id: &Option<TicketId>| self.subject == Some(Subject::Draft(*id));
         let mut drafts = self.drafts.iter();
         (self.shows_files && self.gallery.is_loading())
+            || (self.shows_mail && self.chain.is_loading())
             || drafts.any(|(id, draft)| is_open(id) && draft.composer.is_loading())
     }
 
@@ -405,6 +412,7 @@ impl Tickets {
             ..
         } = frame;
         self.shows_files = false;
+        self.shows_mail = false;
         self.finish_saves(message);
         // A save can be newer than the view of this frame.
         let floor = place.floor.view();
@@ -430,7 +438,7 @@ impl Tickets {
         match self.subject {
             Some(Subject::Ticket(id)) => {
                 if let Some(view) = tickets.get(id) {
-                    self.draw_ticket(ui, place, view, pane, &mut Reply { message, go });
+                    self.draw_ticket(ui, place, view, pane, &mut Effects { message, go });
                 }
             }
             Some(Subject::Draft(id)) => self.draw_draft(ui, place, id, pane, message),
@@ -686,7 +694,7 @@ impl Tickets {
         place: &Place,
         view: &TicketView,
         area: Rect,
-        reply: &mut Reply,
+        effects: &mut Effects,
     ) {
         let gap = GAP as f32;
         let mut space = area;
@@ -700,8 +708,12 @@ impl Tickets {
             ..area
         };
         space.height -= button + gap;
+        // It belongs to the current status.
+        let mail = view.mail.filter(|_| stage == view.status);
+        let mail = mail.and_then(|mail| place.view.mails.get(mail));
         match stage {
-            TicketStatus::New => self.draw_new(ui, view, space, reply.go),
+            _ if let Some(mail) = mail => self.draw_mail(ui, place, mail, space, effects),
+            TicketStatus::New => self.draw_new(ui, view, space, effects.go),
             TicketStatus::Planning => self.draw_planning(ui, place, view, space),
             TicketStatus::Planned | TicketStatus::Done => {
                 self.draw_todos(ui, place, view, stage, space);
@@ -711,7 +723,7 @@ impl Tickets {
             }
         }
         if self.confirms_delete {
-            self.ask_delete(ui, place, view, buttons, reply.message);
+            self.ask_delete(ui, place, view, buttons, effects.message);
             return;
         }
         let place_of = Rect {
@@ -721,24 +733,54 @@ impl Tickets {
         if ui.button(todos::DELETE, "", place_of, true, ButtonKind::Danger) {
             self.confirms_delete = true;
         }
-        self.draw_action(ui, place, view, stage, buttons, reply);
+        self.draw_actions(ui, place, view, (stage, mail), buttons, effects);
     }
 
-    /// The button at the right end.
-    fn draw_action(
+    /// The user can answer a mail only in its own window.
+    fn draw_mail(
+        &mut self,
+        ui: &mut Ui,
+        place: &Place,
+        mail: &MailView,
+        space: Rect,
+        effects: &mut Effects,
+    ) {
+        if ui.accept {
+            mails::mark_read(place, mail, effects.message);
+        }
+        self.shows_mail = true;
+        if let Some(file) = self.chain.draw(ui, place.view, mail, space, None) {
+            *effects.go = Some(Go::File(file));
+        }
+    }
+
+    /// The buttons at the right end.
+    fn draw_actions(
         &mut self,
         ui: &mut Ui,
         place: &Place,
         view: &TicketView,
-        stage: TicketStatus,
+        (stage, mail): (TicketStatus, Option<&MailView>),
         row: Rect,
-        reply: &mut Reply,
+        effects: &mut Effects,
     ) {
         let ticket = &view.ticket;
+        let mut right = row.right();
         let mut button = |label: &str, kind| {
-            let area = ui.from_right(&mut row.right(), row.y, label);
+            let area = ui.from_right(&mut right, row.y, label);
             ui.button(label, "", area, true, kind)
         };
+        // The next button is less important than the reply.
+        let kind = if mail.is_some() {
+            ButtonKind::Plain
+        } else {
+            ButtonKind::Primary
+        };
+        if let Some(mail) = mail
+            && button(REPLY, ButtonKind::Primary)
+        {
+            *effects.go = Some(Go::Reply(mail.mail.id));
+        }
         match stage {
             TicketStatus::New => {
                 if view.status == TicketStatus::New && button(EDIT, ButtonKind::Plain) {
@@ -753,7 +795,7 @@ impl Tickets {
                         saving: None,
                     });
                     self.select(Subject::Draft(id));
-                    reply.message.clear();
+                    effects.message.clear();
                 }
             }
             TicketStatus::Planning => {
@@ -762,21 +804,23 @@ impl Tickets {
                     && let Some(name) = agent_name(place, agent)
                     && button(&format!("Open chat with {name}"), ButtonKind::Primary)
                 {
-                    *reply.go = Some(Go::Chat(agent));
+                    *effects.go = Some(Go::Chat(agent));
                 }
             }
             TicketStatus::Planned | TicketStatus::Done => {
                 let mut todos = ticket.todos().iter().copied();
                 if let Some(todo) = todos.find(|todo| place.view.todos.get(*todo).is_some())
-                    && button(SHOW_ON_WHITEBOARD, ButtonKind::Primary)
+                    && button(SHOW_ON_WHITEBOARD, kind)
                 {
-                    *reply.go = Some(Go::Whiteboard(todo));
+                    *effects.go = Some(Go::Whiteboard(todo));
                 }
             }
+            // The answer to the question starts the work again.
+            TicketStatus::NeedsYou if mail.is_some() => {}
             TicketStatus::Declined | TicketStatus::NeedsYou => {
-                if button(TRY_AGAIN, ButtonKind::Primary) {
+                if button(TRY_AGAIN, kind) {
                     let change = TicketChange::Retry { ticket: ticket.id };
-                    reply.message.execute(place, Command::Ticket(change));
+                    effects.message.execute(place, Command::Ticket(change));
                     self.stage = None;
                 }
             }

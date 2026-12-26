@@ -11,15 +11,16 @@ use office_core::account::AccountView;
 use office_core::agent::{AgentSummary, Avatar, Desk, ProcessState, TurnState};
 use office_core::api::{
     AgentView, CloseResult, Command, DictationEvent, DictationState, FileChange, FloorApi,
-    FloorEntry, FloorView, FloorWork, FolderContents, OfficeApi, OpenAnswer, OpenId, OpenState,
-    Outcome, SettingsApi, TicketChange, VoiceCheck, VoiceView,
+    FloorEntry, FloorView, FloorWork, FolderContents, MailChange, OfficeApi, OpenAnswer, OpenId,
+    OpenState, Outcome, SettingsApi, TicketChange, VoiceCheck, VoiceView,
 };
 use office_core::content::{Prompt, Skill};
 use office_core::event::{Activity, AgentEvent, EventBatch, TicketEvent};
 use office_core::harness::{AgentConfig, ContextUsage, Harness, Thinking};
-use office_core::ids::{AgentId, FileId, FloorId, JobId, TicketId, TodoId};
+use office_core::ids::{AgentId, FileId, FloorId, JobId, MailId, TicketId, TodoId};
 use office_core::job::{JobOutput, JobState};
 use office_core::machine::{Bay, Inspector, MachineStatus, MachineView, MachinesView, Sprite};
+use office_core::mail::{MailAuthor, MailError, MailForm, MailList, MailsView, Topic, ended_work};
 use office_core::models::{Model, ModelCatalog};
 use office_core::printer::{
     FileData, FileError, FileList, FileOwner, NewFile, PrinterView, StoredFile,
@@ -27,7 +28,8 @@ use office_core::printer::{
 use office_core::settings::{FloorSettings, VoiceSettings};
 use office_core::state::sha256_hex;
 use office_core::ticket::{
-    AttachmentData, TicketError, TicketForm, TicketHandler, TicketList, TicketSource, TicketsView,
+    AttachmentData, NewAttachment, TicketError, TicketForm, TicketHandler, TicketList,
+    TicketSource, TicketsView,
 };
 use office_core::todo::{TodoChange, TodoFile, TodoRecord, TodoStatus, TodoTree};
 use office_core::transcript::{Record, RecordBody, TranscriptView};
@@ -163,6 +165,7 @@ struct FloorState {
 
     answers: Option<Answers>,
     tickets: TicketList,
+    mails: MailList,
     ticket_events: Vec<TicketEvent>,
     files: Arc<FileList>,
     /// It has the copies of the printer.
@@ -170,12 +173,14 @@ struct FloorState {
 
     /// The time of the next change of a ticket. Without it, it is noon.
     ticket_time: Option<i64>,
-    /// A test ends the saves of tickets by itself.
+    /// A test ends the saves of tickets and replies by itself.
     holds_saves: bool,
     held_save: Option<(Option<TicketId>, TicketForm, Sender<Saved>)>,
+    held_reply: Option<(MailId, MailForm, Sender<Replied>)>,
 }
 
 type Saved = Result<TicketId, String>;
+type Replied = Result<(), String>;
 
 /// The answer of an agent to a prompt: its name, the number of the turn and the prompt. The turn runs on
 /// without an answer.
@@ -200,6 +205,7 @@ impl FakeFloor {
                 agents: Vec::new(),
                 todos: Arc::new(TodoTree::default()),
                 tickets: Arc::new(TicketsView::default()),
+                mails: Arc::new(MailsView::default()),
                 printer: Arc::new(PrinterView::default()),
                 presets: Vec::new(),
                 browser_issue: None,
@@ -351,7 +357,7 @@ impl FakeFloor {
         let list = Arc::make_mut(&mut state.files);
         let result = match change {
             FileChange::Delete { file } => match printer.get(file) {
-                Some(view) if !view.tickets.is_empty() => Err(FileError::InUse),
+                Some(view) if view.is_used() => Err(FileError::InUse),
                 _ => list.delete(file),
             },
             FileChange::Keep { file, kept } => list.keep(file, kept, now),
@@ -416,21 +422,29 @@ impl FakeFloor {
 
     /// Change the tickets, and show the result.
     pub fn change_tickets(&self, change: impl FnOnce(&mut TicketList)) {
+        self.change_office(|tickets, _| change(tickets));
+    }
+
+    /// Change the tickets and the mails, and show the result.
+    pub fn change_office(&self, change: impl FnOnce(&mut TicketList, &mut MailList)) {
         let todos = self.view().todos.clone();
-        let mut state = lock(&self.state);
-        change(&mut state.tickets);
+        let mut guard = lock(&self.state);
+        let state = &mut *guard;
+        change(&mut state.tickets, &mut state.mails);
         let time = state.ticket_time.unwrap_or(NOON);
         state.tickets.log(&todos, time);
         let list = state.tickets.clone();
+        let mails = state.mails.clone();
+
         let newest = state.files.iter().map(|file| file.at).max();
         let time = time.max(newest.unwrap_or_default());
-        state.files.settle(&list, time);
+        state.files.settle(&list, &mails, time);
         let folder = state
             .folder
             .get_or_insert_with(|| tempfile::tempdir().unwrap());
         let folder = folder.path().to_owned();
-        let printer = PrinterView::new(&state.files, &list, &folder);
-        drop(state);
+        let printer = PrinterView::new(&state.files, &list, &mails, &folder);
+        drop(guard);
         self.change(|view| {
             // The lead is the agent at the lowest desk.
             let lead = view.agents.iter().min_by_key(|agent| agent.summary.desk);
@@ -440,7 +454,8 @@ impl FakeFloor {
                 TicketHandler::TeamLead => lead,
                 TicketHandler::Agent(agent) => Some(agent),
             };
-            let tickets = TicketsView::new(&list, &view.todos, &printer, handler, lead);
+            let tickets = TicketsView::new(&list, &view.todos, &mails, &printer, handler, lead);
+            view.mails = Arc::new(MailsView::new(&mails, &printer));
             view.tickets = Arc::new(tickets);
             view.printer = Arc::new(printer);
         });
@@ -460,19 +475,7 @@ impl FakeFloor {
         let id = id.map_err(text)?;
         let time = state.ticket_time.unwrap_or(NOON);
         drop(state);
-        let mut files = Vec::new();
-        for file in &form.attach {
-            files.push(match &file.data {
-                AttachmentData::Printer(id) => *id,
-                AttachmentData::New(data) => {
-                    let new = NewFile {
-                        name: file.name.clone(),
-                        data: data.clone(),
-                    };
-                    self.store(&new, source.owner(), time)?
-                }
-            });
-        }
+        let files = self.attach(&form.attach, &source.owner(), time)?;
         let origin = source.origin();
         self.change_tickets(|list| {
             match ticket {
@@ -488,7 +491,131 @@ impl FakeFloor {
         Ok(id)
     }
 
-    /// Keep the next save until `finish_save`.
+    fn attach(
+        &self,
+        files: &[NewAttachment],
+        owner: &FileOwner,
+        at: i64,
+    ) -> Result<Vec<FileId>, String> {
+        let store = |file: &NewAttachment| match &file.data {
+            AttachmentData::Printer(id) => Ok(*id),
+            AttachmentData::New(data) => {
+                let new = NewFile {
+                    name: file.name.clone(),
+                    data: data.clone(),
+                };
+                self.store(&new, owner.clone(), at)
+            }
+        };
+        files.iter().map(store).collect()
+    }
+
+    fn author(&self, agent: u32) -> MailAuthor {
+        let id = agent_id(agent);
+        let name = self.view().agent(id).unwrap().summary.name.clone();
+        MailAuthor::Agent { id, name }
+    }
+
+    /// An agent starts a mail. A question about a ticket stops the ticket. Another mail about ended work is
+    /// its report.
+    pub fn mail(
+        &self,
+        agent: u32,
+        ticket: Option<u32>,
+        subject: &str,
+        form: MailForm,
+        at: i64,
+    ) -> MailId {
+        let author = self.author(agent);
+        let owner = FileOwner::Agent {
+            id: agent_id(agent),
+            name: author.label().into(),
+        };
+        let files = self.attach(&form.attach, &owner, at).unwrap();
+        let ticket = ticket.map(|ticket| TicketId::new(ticket).unwrap());
+        let topic = ticket.map(Topic::Ticket);
+        let todos = self.view().todos.clone();
+        let mut sent = None;
+        self.change_office(|tickets, mails| {
+            let asks = form.needs_answer;
+            let id = mails
+                .send(subject.into(), topic, form, files, author, at)
+                .unwrap();
+            sent = Some(id);
+            let mut ended = ended_work(tickets, &todos).into_iter();
+            let ended = ended.find(|work| Some(work.topic) == topic);
+            if let Some(ticket) = ticket.filter(|_| asks) {
+                let agent = agent_id(agent);
+                tickets.ask(ticket, agent, id, subject, at).unwrap();
+            } else if let Some(work) = ended {
+                mails.end_report(&work, Some(id));
+            }
+        });
+        sent.unwrap()
+    }
+
+    /// An agent refuses its ticket. The reason is a mail.
+    pub fn decline(&self, agent: u32, ticket: u32, reason: &str, at: i64) -> MailId {
+        let id = TicketId::new(ticket).unwrap();
+        let title = self.view().tickets.get(id).unwrap().ticket.title.clone();
+        let form = MailForm {
+            body: reason.into(),
+            ..MailForm::default()
+        };
+        let mail = self.mail(agent, Some(ticket), &title, form, at);
+        self.change_tickets(|list| {
+            list.decline(id, agent_id(agent), reason.into(), Some(mail), at)
+                .unwrap();
+        });
+        mail
+    }
+
+    /// An agent writes in a mail again.
+    pub fn add_message(&self, agent: u32, mail: MailId, form: MailForm, at: i64) {
+        let author = self.author(agent);
+        self.change_office(|tickets, mails| {
+            let asks = form.needs_answer;
+            mails.reply(mail, form, Vec::new(), author, at).unwrap();
+            let mail = mails.get(mail).unwrap();
+            if let Some(ticket) = mail.ticket().filter(|_| asks) {
+                let agent = agent_id(agent);
+                tickets
+                    .ask(ticket, agent, mail.id, &mail.subject, at)
+                    .unwrap();
+            }
+        });
+    }
+
+    /// The user answers.
+    pub fn answer(&self, mail: MailId, form: MailForm, at: i64) -> Result<(), String> {
+        let text = |error: MailError| error.to_string();
+        form.check().map_err(text)?;
+        let files = self.attach(&form.attach, &FileOwner::User, at)?;
+        let mut result = Ok(());
+        self.change_office(|tickets, mails| {
+            result = mails.reply(mail, form, files, MailAuthor::User, at);
+            let ticket = mails.get(mail).and_then(|mail| mail.ticket());
+            if let Some(ticket) = ticket.filter(|ticket| tickets.get(*ticket).is_some()) {
+                tickets.answer(ticket, mail, None, at).unwrap();
+            }
+        });
+        result.map_err(text)
+    }
+
+    pub fn finish_reply(&self, error: Option<&str>) {
+        let mut state = lock(&self.state);
+        state.holds_saves = false;
+        let (mail, form, sender) = state.held_reply.take().expect("a reply is on its way");
+        let time = state.ticket_time.unwrap_or(NOON);
+        drop(state);
+        let result = match error {
+            Some(error) => Err(error.to_owned()),
+            None => self.answer(mail, form, time),
+        };
+        sender.send(result).unwrap();
+    }
+
+    /// Keep the next save or reply until `finish_save` or `finish_reply`.
     pub fn hold_saves(&self) {
         lock(&self.state).holds_saves = true;
     }
@@ -520,6 +647,16 @@ impl FakeFloor {
                 }
             }),
             Command::Prompt { agent, text } => self.prompt(agent, &text)?,
+            Command::Mail(change) => {
+                let mut result = Ok(());
+                self.change_office(|_, mails| {
+                    result = match change {
+                        MailChange::Read { mail } => mails.read(mail),
+                        MailChange::Archive { mail, archived } => mails.archive(mail, archived),
+                    };
+                });
+                result.map_err(|error| error.to_string())?;
+            }
             Command::Ticket(change) => {
                 let todos = self.view().todos.clone();
                 let time = lock(&self.state).ticket_time.unwrap_or(NOON);
@@ -594,6 +731,21 @@ impl FloorApi for FakeFloor {
             let error = state.error.take();
             drop(state);
             let result = error.map_or_else(|| self.save(ticket, form, TicketSource::User), Err);
+            sender.send(result).unwrap();
+        }
+        receiver
+    }
+
+    fn reply_mail(&self, mail: MailId, form: MailForm) -> Receiver<Result<(), String>> {
+        let (sender, receiver) = channel();
+        let mut state = lock(&self.state);
+        if state.holds_saves {
+            state.held_reply = Some((mail, form, sender));
+        } else {
+            let time = state.ticket_time.unwrap_or(NOON);
+            let error = state.error.take();
+            drop(state);
+            let result = error.map_or_else(|| self.answer(mail, form, time), Err);
             sender.send(result).unwrap();
         }
         receiver

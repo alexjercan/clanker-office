@@ -2,6 +2,8 @@
 //! No function does I/O or waits while it holds the lock.
 
 use std::collections::BTreeMap;
+use std::fmt::Display;
+
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
@@ -15,17 +17,23 @@ use office_core::content::{Content, Skill, SkillId};
 use office_core::event::{Activity, EventBatch};
 use office_core::floor::job_log_file;
 use office_core::harness::Harness;
-use office_core::host::{AgentEdit, AgentEntry, FloorHost, PresentKind, TicketResult};
-use office_core::ids::{AgentId, FileId, FloorId, JobId, MessageId, QuestionId, TicketId, TodoId};
+use office_core::host::{
+    AgentEdit, AgentEntry, FloorHost, MailDraft, MailTarget, PresentKind, TicketResult,
+};
+use office_core::ids::{
+    AgentId, FileId, FloorId, JobId, MailId, MessageId, QuestionId, TicketId, TodoId,
+};
 use office_core::job::{JobOutput, JobView};
 use office_core::machine::MachinesView;
-use office_core::printer::{FileData, FileOwner, FileView, NewFile, PrinterView};
+use office_core::mail::{MailForm, MailList};
+use office_core::printer::{FileData, FileError, FileOwner, FileView, NewFile, PrinterView};
 use office_core::question::QuestionItem;
 use office_core::resources::Resources;
 use office_core::settings::FloorSettings;
 use office_core::state::{Folders, StateFolder, StateLock, resolve};
 use office_core::ticket::{
     AttachmentData, NewAttachment, TicketError, TicketForm, TicketList, TicketSource,
+    attachment_name,
 };
 use office_core::time;
 use office_core::todo::{TodoChange, TodoTree};
@@ -591,7 +599,7 @@ impl Shared {
             let nonce = &source.page()?.nonce;
             state.tickets.of_comment(nonce).map(|ticket| ticket.id)
         };
-        let reserved = self.change_ticket(|state| match known(state) {
+        let reserved = self.change_open(|state| match known(state) {
             Some(known) => Ok(Err((known, state.new_mark()))),
             None => state.reserve_ticket(&form).map(Ok),
         })?;
@@ -604,16 +612,16 @@ impl Shared {
         };
         let mut copies = Vec::new();
         let result = self
-            .attach(&form, &source.owner(), &mut copies)
+            .attach(&form.attach, &source.owner(), &mut copies)
             .and_then(|()| {
-                self.change_ticket(|state| {
+                self.change_open(|state| {
                     // The same comment can arrive two times at the same moment.
                     let ticket = known(state).unwrap_or(id);
                     if ticket == id {
-                        let files = attached(state, &form, &copies);
+                        let files = attached(state, &form.attach, &copies);
                         state.create_ticket(id, form, files, source.clone())?;
                     }
-                    Ok((ticket, state.new_mark()))
+                    Ok::<_, TicketError>((ticket, state.new_mark()))
                 })
             })
             .and_then(|(ticket, mark)| {
@@ -628,15 +636,15 @@ impl Shared {
 
     /// Change a new ticket, and wait until the change is on the disk.
     fn edit_ticket(&self, id: TicketId, form: TicketForm) -> Result<TicketId, String> {
-        self.change_ticket(|state| state.tickets.check(Some(id), &form))?;
+        self.change_open(|state| state.tickets.check(Some(id), &form))?;
         let mut copies = Vec::new();
         let result = self
-            .attach(&form, &FileOwner::User, &mut copies)
+            .attach(&form.attach, &FileOwner::User, &mut copies)
             .and_then(|()| {
-                self.change_ticket(|state| {
-                    let files = attached(state, &form, &copies);
+                self.change_open(|state| {
+                    let files = attached(state, &form.attach, &copies);
                     state.edit_ticket(id, form, files)?;
-                    Ok(state.new_mark())
+                    Ok::<_, TicketError>(state.new_mark())
                 })
             })
             .and_then(|mark| self.wait_saved(mark, text::TICKETS_NOT_SAVED));
@@ -644,14 +652,64 @@ impl Shared {
         result.map(|()| id)
     }
 
-    /// Copy the new files of a ticket to the printer.
+    /// The user or an agent writes a message. Wait until it is on the disk.
+    /// `check` runs before the files go to the printer, and `write` after that.
+    fn write_mail<E: Display, T>(
+        &self,
+        form: MailForm,
+        owner: &FileOwner,
+        check: impl FnOnce(&State, &MailForm) -> Result<(), E>,
+        write: impl FnOnce(&mut State, MailForm, Vec<FileId>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.change_open(|state| check(state, &form))?;
+        let mut copies = Vec::new();
+        let result = self
+            .attach(&form.attach, owner, &mut copies)
+            .and_then(|()| {
+                self.change_open(|state| {
+                    let files = attached(state, &form.attach, &copies);
+                    Ok::<_, String>((write(state, form, files)?, state.new_mark()))
+                })
+            })
+            .and_then(|(value, mark)| {
+                self.wait_saved(mark, text::MAILS_NOT_SAVED)?;
+                Ok(value)
+            });
+        self.drop_unused(&copies);
+        result
+    }
+
+    /// The files of a message of an agent, with names that work in a link.
+    fn mail_files(&self, draft: &MailDraft) -> Result<Vec<NewAttachment>, String> {
+        let mut files: Vec<NewAttachment> = Vec::new();
+        for path in &draft.paths {
+            let path = resolve(&self.project.join(path));
+            let path = path.map_err(|_| text::FILE_PATH)?;
+            let taken: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
+            let file = NewAttachment::from_file(path, &taken);
+            files.push(file);
+        }
+        let printer = self.lock().view_printer();
+        for id in &draft.files {
+            let file = printer.get(*id).ok_or(FileError::NotFound);
+            let file = file.map_err(|error| error.to_string())?;
+            let is_free = |name: &str| files.iter().all(|file| file.name != name);
+            files.push(NewAttachment {
+                name: attachment_name(&file.file.name, is_free),
+                data: AttachmentData::Printer(*id),
+            });
+        }
+        Ok(files)
+    }
+
+    /// Copy the new files of a ticket or a mail to the printer.
     fn attach(
         &self,
-        form: &TicketForm,
+        new: &[NewAttachment],
         owner: &FileOwner,
         copies: &mut Vec<Copied>,
     ) -> Result<(), String> {
-        for file in &form.attach {
+        for file in new {
             if let AttachmentData::New(data) = &file.data {
                 let copied = self.copy_file(&file.name, data, owner);
                 copies.push(copied.map_err(|error| text::not_attached(&file.name, &error))?);
@@ -709,9 +767,10 @@ impl Shared {
         self.lock().closing
     }
 
-    fn change_ticket<T>(
+    /// Change a ticket or a mail. The error is for the user or for the model.
+    fn change_open<T, E: Display>(
         &self,
-        change: impl FnOnce(&mut State) -> Result<T, TicketError>,
+        change: impl FnOnce(&mut State) -> Result<T, E>,
     ) -> Result<T, String> {
         self.with(|state| {
             // The last save is over or runs now, so nobody would wait for this change.
@@ -720,7 +779,7 @@ impl Shared {
             }
             let files = Arc::clone(&state.files);
             change(state).map_err(|error| {
-                // The files of a refused ticket do not stay.
+                // The files of a refused text do not stay.
                 state.files = files;
                 error.to_string()
             })
@@ -759,14 +818,14 @@ impl Shared {
     }
 }
 
-/// Put the new files of a ticket into the index. The result has the file of each new attachment.
-fn attached(state: &mut State, form: &TicketForm, copies: &[Copied]) -> Vec<FileId> {
-    let mut new = state.add_files(copies).into_iter();
+/// Put the copies of new attachments into the index. The result has the file of each attachment.
+fn attached(state: &mut State, new: &[NewAttachment], copies: &[Copied]) -> Vec<FileId> {
+    let mut added = state.add_files(copies).into_iter();
     let file = |file: &NewAttachment| match file.data {
         AttachmentData::Printer(id) => Some(id),
-        AttachmentData::New(_) => new.next(),
+        AttachmentData::New(_) => added.next(),
     };
-    form.attach.iter().filter_map(file).collect()
+    new.iter().filter_map(file).collect()
 }
 
 impl FloorApi for Shared {
@@ -825,6 +884,10 @@ impl FloorApi for Shared {
                 .with(|state| state.change_tickets(change))
                 .map(|()| Outcome::Done)
                 .map_err(|error| error.to_string()),
+            Command::Mail(change) => self
+                .with(|state| state.change_mails(change))
+                .map(|()| Outcome::Done)
+                .map_err(|error| error.to_string()),
             Command::StopJob { agent, job } => self
                 .with(|state| state.stop_job(agent, job))
                 .map(|_| Outcome::Done),
@@ -860,6 +923,20 @@ impl FloorApi for Shared {
         self.answer_later(move |floor| match ticket {
             None => floor.create_ticket(form, TicketSource::User),
             Some(ticket) => floor.edit_ticket(ticket, form),
+        })
+    }
+
+    fn reply_mail(&self, mail: MailId, form: MailForm) -> Receiver<Result<(), String>> {
+        self.answer_later(move |floor| {
+            floor.write_mail(
+                form,
+                &FileOwner::User,
+                |state, form| state.check_mail(&MailTarget::Reply(mail), form),
+                |state, form, files| {
+                    let written = state.reply_mail(mail, form, files);
+                    written.map_err(|error| error.to_string())
+                },
+            )
         })
     }
 
@@ -1053,6 +1130,33 @@ impl FloorHost for Shared {
         })?;
         self.wait_saved(mark, text::TICKETS_NOT_SAVED)?;
         Ok(tickets)
+    }
+
+    fn mails(&self) -> Arc<MailList> {
+        Arc::clone(&self.lock().mails)
+    }
+
+    fn send_mail(
+        &self,
+        agent: AgentId,
+        target: MailTarget,
+        draft: MailDraft,
+    ) -> Result<(Arc<MailList>, MailId), String> {
+        let name = self.lock().name_of(agent).ok_or(text::UNKNOWN_AGENT)?;
+        let form = MailForm {
+            attach: self.mail_files(&draft)?,
+            body: draft.body,
+            needs_answer: draft.needs_answer,
+        };
+        self.write_mail(
+            form,
+            &FileOwner::Agent { id: agent, name },
+            |state, form| state.check_mail(&target, form),
+            |state, form, files| {
+                let id = state.send_mail(agent, target.clone(), form, files)?;
+                Ok((Arc::clone(&state.mails), id))
+            },
+        )
     }
 
     fn start_job(

@@ -33,6 +33,8 @@ const PREVIEW: (u32, u32) = (794, 125);
 /// The buttons at the bottom.
 pub const LEFT_BUTTON: (u32, u32) = (500, 421);
 pub const RIGHT_BUTTON: (u32, u32) = (803, 421);
+/// Beside the reply.
+pub const TRY_AGAIN: (u32, u32) = (740, 421);
 const KEEP: (u32, u32) = (720, 421);
 /// The first chip, and the button after one chip.
 pub const FIRST_CHIP: (u32, u32) = (520, 390);
@@ -47,7 +49,7 @@ pub fn list(world: &World) -> TicketList {
     let data = fs::read(world.state(&world.project()).join(TICKETS_FILE));
     data.map_or_else(
         |_| TicketList::default(),
-        |data| TicketList::parse(&data, |_| true).unwrap(),
+        |data| TicketList::parse(&data, |_| true, |_| true).unwrap(),
     )
 }
 
@@ -357,7 +359,7 @@ fn the_user_changes_repeats_and_deletes_tickets() {
     sleep(MOMENT);
     screen.click((FIRST_HANDLER.0, FIRST_HANDLER.1 + 2 * HANDLER_STEP));
     handler(TicketHandler::Nobody);
-    screen.click(RIGHT_BUTTON);
+    screen.click(TRY_AGAIN);
     wait_ticket(&world, 1, "the ticket is new again", |ticket| {
         status(ticket) == TicketStatus::New
     });

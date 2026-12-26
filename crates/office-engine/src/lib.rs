@@ -6,6 +6,7 @@ mod command;
 mod files;
 mod floor;
 mod jobs;
+mod mails;
 mod office;
 mod saver;
 mod settings;

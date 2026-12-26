@@ -56,7 +56,7 @@ fn open(screen: &Screen) {
     sleep(MOMENT);
 }
 
-fn restart(world: &World, screen: &mut Screen, app: &mut Running) {
+pub fn restart(world: &World, screen: &mut Screen, app: &mut Running) {
     end(world, app);
     *app = start(world, screen);
     screen.find_window(TITLE);

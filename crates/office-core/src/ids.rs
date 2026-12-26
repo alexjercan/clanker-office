@@ -69,6 +69,10 @@ number_id!(
     FileId
 );
 number_id!(
+    /// A mail of one floor. IDs are never used again.
+    MailId
+);
+number_id!(
     /// A background job of one agent.
     JobId
 );

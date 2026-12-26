@@ -9,8 +9,11 @@ use crate::agent::{AgentState, AgentSummary};
 use crate::content::Skill;
 use crate::event::Activity;
 use crate::harness::{Harness, Thinking};
-use crate::ids::{AgentId, FloorId, JobId, MessageId, QuestionId, TicketId, TodoId};
+use crate::ids::{
+    AgentId, FileId, FloorId, JobId, MailId, MessageId, QuestionId, TicketId, TodoId,
+};
 use crate::job::{JobOutput, JobView};
+use crate::mail::{MailList, Topic};
 use crate::printer::{FileView, PrinterView};
 use crate::question::QuestionItem;
 use crate::ticket::TicketList;
@@ -84,6 +87,28 @@ pub enum TicketResult {
     Decline(String),
 }
 
+/// Where a message to the user goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MailTarget {
+    New {
+        subject: String,
+        topic: Option<Topic>,
+    },
+    Reply(MailId),
+}
+
+/// A message of an agent to the user.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MailDraft {
+    /// Markdown.
+    pub body: String,
+    /// Files that go to the printer. Relative paths start at the project folder.
+    pub paths: Vec<PathBuf>,
+    /// Files that are in the printer already.
+    pub files: Vec<FileId>,
+    pub needs_answer: bool,
+}
+
 /// The project of one floor, as the tools of its agents see it.
 ///
 /// All calls come from threads of the async runtime. An implementation must not hold a lock during I/O.
@@ -142,6 +167,17 @@ pub trait FloorHost: Send + Sync {
         ticket: TicketId,
         result: TicketResult,
     ) -> Result<Arc<TicketList>, String>;
+
+    /// A copy of the mails at this time.
+    fn mails(&self) -> Arc<MailList>;
+    /// Write to the user, and wait until the message is on the disk. It does not wait for an answer.
+    /// The result has the mails after the change.
+    fn send_mail(
+        &self,
+        agent: AgentId,
+        target: MailTarget,
+        draft: MailDraft,
+    ) -> Result<(Arc<MailList>, MailId), String>;
 
     fn start_job(
         &self,

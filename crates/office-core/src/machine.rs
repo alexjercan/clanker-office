@@ -57,9 +57,12 @@ impl Bay {
         (1..).take(BAY_COUNT).map(Self)
     }
 
+    /// The bay of the mail machine. No external machine can use it.
+    pub const MAIL: Self = Self(2);
+
     /// The bays for the external machines.
     pub fn external() -> impl Iterator<Item = Self> {
-        Self::all().filter(|bay| *bay != Self::TICKETS)
+        Self::all().filter(|bay| !matches!(*bay, Self::TICKETS | Self::MAIL))
     }
 
     pub const fn get(self) -> u8 {
@@ -81,8 +84,8 @@ impl Bay {
             Spot::new(x, BAY_ROW - 1, Facing::Down),
             Spot::new(x + 1, BAY_ROW - 1, Facing::Down),
         ];
-        // An employee at the left place covers the number of the ticket machine.
-        if self.0 == Self::TICKETS.0 {
+        // An employee at the left place covers the number of the machine.
+        if self.0 == Self::TICKETS.0 || self.0 == Self::MAIL.0 {
             [spots[1], spots[0]]
         } else {
             spots
@@ -133,6 +136,7 @@ pub enum Sprite {
     ServerRack,
     CoffeeTable,
     Tickets,
+    Mail,
     Skin(Skin),
     /// A PNG file of the project.
     Picture(PathBuf),
@@ -146,6 +150,7 @@ pub enum Inspector {
     ServerRack,
     CoffeeTable,
     Tickets,
+    Mail,
     Generic,
 }
 

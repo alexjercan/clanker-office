@@ -192,7 +192,7 @@ fn a_file_of_a_ticket_stays_as_long_as_the_ticket() {
     let delete = Command::File(FileChange::Delete { file: id });
     assert_eq!(
         floor.error(delete.clone()),
-        "A ticket uses this file, so it stays."
+        "A ticket or a mail uses this file, so it stays."
     );
 
     // A second ticket uses the same file and makes no second copy.

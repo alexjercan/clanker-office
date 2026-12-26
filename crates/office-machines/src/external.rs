@@ -530,18 +530,20 @@ impl OfficeMachine for External {
         let shared = Arc::clone(&self.shared);
         let activity = self.activity(&call.tool);
         Box::pin(async move {
-            call.host.activity(call.agent, activity);
+            if let Some(activity) = activity {
+                call.host.activity(call.agent, activity);
+            }
             shared
                 .call(Some(call.agent), call.tool, call.arguments)
                 .await
         })
     }
 
-    fn activity(&self, tool: &str) -> Activity {
-        Activity::Machine {
+    fn activity(&self, tool: &str) -> Option<Activity> {
+        Some(Activity::Machine {
             machine: self.id().clone(),
             tool: tool.to_owned(),
-        }
+        })
     }
 
     fn view(&self) -> MachineView {

@@ -39,7 +39,7 @@ impl Stage {
         self.floor.present(agent, &path, NOON + minutes * MINUTE)
     }
 
-    fn open_printer(&mut self) {
+    pub fn open_printer(&mut self) {
         self.open_prop(PRINTER);
     }
 }

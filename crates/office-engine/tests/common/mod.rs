@@ -13,15 +13,16 @@ use std::time::{Duration, Instant};
 use office_core::agent::{AgentState, Avatar, ProcessState};
 use office_core::api::{
     AgentForm, AgentView, Command, FloorApi, FloorView, OfficeApi, OpenAnswer, OpenId, OpenState,
-    Outcome,
+    Outcome, TicketChange,
 };
 use office_core::harness::{AgentConfig, Harness};
-use office_core::ids::{AgentId, FloorId, TodoId};
+use office_core::ids::{AgentId, FloorId, TicketId, TodoId};
 use office_core::printer::FILES_FOLDER;
 use office_core::resources::Resources;
 use office_core::state::{Folders, StateFolder};
-use office_core::todo::{TodoChange, TodoFields};
-use office_core::transcript::{Record, RecordBody, ToolState};
+use office_core::ticket::{TicketForm, TicketHandler, TicketStatus, TicketView};
+use office_core::todo::{TodoChange, TodoFields, TodoStatus};
+use office_core::transcript::{Record, RecordBody, TICKET_RECEIVED, ToolState};
 use office_engine::{Office, OfficeOptions};
 use office_harnesses::environment::Environment;
 use office_mcp::browser::install::BrowserFolders;
@@ -488,4 +489,117 @@ impl Mcp {
         assert_eq!(result["isError"], true, "{tool}: {result}");
         result["content"][0]["text"].as_str().unwrap().to_owned()
     }
+}
+
+/// All fakes work until the test removes the file.
+pub struct Hold<'a>(&'a World);
+
+impl<'a> Hold<'a> {
+    pub fn new(world: &'a World) -> Self {
+        Self::on(world, "")
+    }
+
+    /// Only the prompts with this text wait.
+    pub fn on(world: &'a World, text: &str) -> Self {
+        let hold = Self(world);
+        hold.only(text);
+        hold
+    }
+
+    pub fn only(&self, text: &str) {
+        // The fakes read the file all the time, so the change is one step.
+        let part = self.0.path("fake/hold.part");
+        fs::write(&part, text).unwrap();
+        fs::rename(part, self.0.path("fake/hold")).unwrap();
+    }
+}
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        fs::remove_file(self.0.path("fake/hold")).unwrap();
+    }
+}
+
+pub fn number(id: u32) -> TicketId {
+    TicketId::new(id).unwrap()
+}
+
+pub fn change(floor: &Floor<'_>, change: TicketChange) {
+    floor.run(Command::Ticket(change));
+}
+
+pub fn ticket_form(title: &str) -> TicketForm {
+    TicketForm {
+        title: title.into(),
+        body: format!("About {title}"),
+        ..TicketForm::default()
+    }
+}
+
+/// The result comes after the ticket is on the disk.
+pub fn save(
+    floor: &Floor<'_>,
+    ticket: Option<TicketId>,
+    form: TicketForm,
+) -> Result<TicketId, String> {
+    let result = floor.api.save_ticket(ticket, form);
+    result.recv_timeout(LIMIT).unwrap()
+}
+
+pub fn create(floor: &Floor<'_>, title: &str) -> TicketId {
+    save(floor, None, ticket_form(title)).unwrap()
+}
+
+pub fn set_handler(floor: &Floor<'_>, handler: TicketHandler) {
+    change(floor, TicketChange::SetHandler(handler));
+}
+
+pub fn ticket(floor: &Floor<'_>, id: TicketId) -> TicketView {
+    let view = floor.view().tickets.clone();
+    let found = view.tickets.iter().find(|view| view.ticket.id == id);
+    found.expect("the ticket exists").clone()
+}
+
+pub fn wait_status(floor: &Floor<'_>, id: TicketId, status: TicketStatus) -> TicketView {
+    until(&format!("ticket #{id} is {status}"), || {
+        Some(ticket(floor, id)).filter(|view| view.status == status)
+    })
+}
+
+/// The rows of the transcript for tickets.
+pub fn rows(floor: &Floor<'_>, agent: AgentId) -> Vec<String> {
+    named_rows(floor, agent, TICKET_RECEIVED)
+}
+
+/// The previews of all rows with this name.
+pub fn named_rows(floor: &Floor<'_>, agent: AgentId, name: &str) -> Vec<String> {
+    floor.texts(agent, |body| match body {
+        RecordBody::Tool(call) if call.name == name => Some(call.preview.clone()),
+        _ => None,
+    })
+}
+
+pub fn wait_row(floor: &Floor<'_>, agent: AgentId, row: &str) {
+    until(&format!("the agent has {row:?}"), || {
+        rows(floor, agent)
+            .iter()
+            .any(|text| text == row)
+            .then_some(())
+    });
+}
+
+/// The texts that a fake got.
+pub fn inputs(world: &World, harness: Harness) -> Vec<String> {
+    let records = world.records(harness, "input");
+    records.iter().map(Value::to_string).collect()
+}
+
+pub fn set_todo(floor: &Floor<'_>, id: u32, status: TodoStatus) {
+    floor.run(Command::Todo(TodoChange::Update {
+        id: TodoId::new(id).unwrap(),
+        fields: TodoFields {
+            status: Some(status),
+            ..TodoFields::default()
+        },
+    }));
 }

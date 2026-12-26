@@ -45,6 +45,13 @@ pub enum Sheet {
     Ticket,
     /// The tickets in the tray. The frame is their number.
     TicketPile,
+    Mailbox,
+    /// The letter that falls into the mailbox.
+    Letter,
+    /// An employee carries it.
+    SmallLetter,
+    /// The letters behind the window of the mailbox. The frame is their number.
+    LetterPile,
     Employee(Avatar),
 }
 
@@ -69,7 +76,7 @@ const EMPLOYEES: [&str; AVATAR_COUNT as usize] = [
 ];
 
 impl Sheet {
-    const PROPS: [Self; 31] = [
+    const PROPS: [Self; 35] = [
         Self::Room,
         Self::RugWork,
         Self::RugLounge,
@@ -101,6 +108,10 @@ impl Sheet {
         Self::Tickets,
         Self::Ticket,
         Self::TicketPile,
+        Self::Mailbox,
+        Self::Letter,
+        Self::SmallLetter,
+        Self::LetterPile,
     ];
 
     pub fn all() -> impl Iterator<Item = Self> {
@@ -142,6 +153,10 @@ impl Sheet {
             Self::Tickets => ("tickets.png", 64, 64, 3),
             Self::Ticket => ("ticket.png", 22, 13, 1),
             Self::TicketPile => ("ticket_pile.png", 28, 12, 7),
+            Self::Mailbox => ("mailbox.png", 64, 64, 2),
+            Self::Letter => ("letter.png", 24, 16, 1),
+            Self::SmallLetter => ("letter_small.png", 16, 12, 1),
+            Self::LetterPile => ("letter_pile.png", 32, 11, 6),
             Self::Employee(avatar) => (
                 EMPLOYEES[avatar.get() as usize - 1],
                 TILE,

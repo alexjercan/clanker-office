@@ -47,7 +47,7 @@ capabilities natively from day one:
 | `office-core` | Domain types (agents, to-dos, floors, recent list, themes, persisted JSON/JSONL state), zero UI dependencies. |
 | `office-harnesses` | Async subprocess adapters for all 5 harnesses (`claude`, `pi`, `codex`, `agy`, `copilot`), session resume, compaction, usage reporting, voice capture. |
 | `office-mcp` | Async HTTP MCP server (per-floor auth + dynamic `tools/list` / `tools/call` routing), browser review native host bridge. |
-| `office-machines` | `OfficeMachine` trait, built-in machine modules (Whiteboard, Tickets, Printer, Server Rack, Coffee Table), and generic external MCP-backed machine host. |
+| `office-machines` | `OfficeMachine` trait, built-in machine modules (Whiteboard, Tickets, Mail, Printer, Server Rack, Coffee Table), and generic external MCP-backed machine host. |
 | `office-sim` | 30x16 room map, BFS pathfinding with rotated neighbor order (matching `room-sim-assets.md`), employee state machine, elevator/hire/fire/sleep animations, day/night lighting, speech bubbles. |
 | `office-app` | Raylib window loop, multi-floor manager, UI windows/modals, CRT theme renderer, SFX playback. |
 
@@ -62,8 +62,8 @@ capabilities natively from day one:
   `browser.lock` are in the v2 state directory, so the Clanker extension and the
   C apps can be installed and run at the same time (decision of the user).
 - **On-disk layout:** Split mutable metadata (`floor.json`: agents, desks,
-  to-dos, settings) and `tickets.json` from per-agent append-only JSONL transcript files
-  (`transcripts/agent-<id>.jsonl`), so background turns never rewrite entire
+  to-dos, settings), `tickets.json`, `mail.json` and `printer.json` from per-agent
+  append-only JSONL transcript files (`transcripts/agent-<id>.jsonl`), so background turns never rewrite entire
   chat histories and sleeping floors can unload transcript buffers from RAM.
 - **One-time import (not a live compatibility shim):** On first open of a
   project that has C v1 state in `clanker-office/<key>/` and no v2 state yet,
@@ -219,8 +219,8 @@ along the bottom of the room:
 | Bottom corners | Lamp `(0,14)`, Plants `(20,14)` and `(29,14)` | Keep Lamp `(0,14)` and Plant `(29,14)`; remove `(20,14)` plant to clear Bay 5 |
 | **6 Bottom Machine Bays** | None | **6 bays at `y = 14`** (2-tile-wide sprites `y = 13..14`, blocking base `y = 14`), left tiles **`x = 2, 7, 12, 17, 22, 27`**. `y = 13` remains walkable as the standing row: each bay's two interaction spots are **`(x, 13)` and `(x+1, 13)` facing `OFFICE_DOWN`** (y-sorting draws the bay's lower console row in front of the employee's feet). |
 
-Bay 1 (`x = 2`) always has the built-in Tickets machine (see 3.4). The other 5 bays
-are for the machines of the project.
+Bay 1 (`x = 2`) always has the built-in Tickets machine (see 3.4), and Bay 2 (`x = 7`)
+the built-in Mail machine (see 3.6). Bays 3 to 6 are for the machines of the project.
 
 Unused bays on a floor render as clean open floor. Rug rectangles shift up to
 match the new lounge (`x = 22..28, y = 6..10`) and desk rows.
@@ -235,13 +235,13 @@ interactive machine implements one unified `OfficeMachine` contract:
    terminal/radar/cabinet, or project-local PNG), footprint, and its own
    declared `spots()` (tile coordinates + facing direction). Built-in core
    fixtures (Whiteboard, Printer, Server Rack, Coffee Table) declare their own
-   top-wall/lounge spots; the Tickets machine and the external machines use the
+   top-wall/lounge spots; the Tickets machine, the Mail machine and the external machines use the
    `(x, 13)` / `(x+1, 13)` `OFFICE_DOWN` spots of their bay.
 2. **Per-Floor Scoped MCP Tools & Namespacing:**
    - Built-in machines keep their exact v1 tool names (`todo_create`,
      `attach_files`, `background_start`, etc.) so the v1 `tools/list` parity
-     check covers these tools unchanged. Only the ticket tools,
-     `printer_list` and `printer_get` are new.
+     check covers these tools unchanged. Only the ticket tools, the mail
+     tools, `printer_list` and `printer_get` are new.
    - External/custom machine tools are exposed as `<machine_id>__<tool_name>`
      (validating `machine_id` as `[a-z0-9_-]+`, capping the combined
      `<machine_id>__<tool_name>` length at 48 ASCII bytes so harness prefixes
@@ -314,13 +314,14 @@ Title, body and attachments can change only while the ticket is `new`.
 | `planning` | An agent reads it. After a restart of the app it is `new` again. |
 | `planned` | It has linked to-dos, and some of them are open. |
 | `done` | All linked to-dos ended, and at least one is completed. |
-| `declined` | The agent refused it, with a reason. |
-| `needs_you` | The agent gave no result, or no linked to-do is left or was completed. It has a reason. |
+| `declined` | The agent refused it, with a reason. The reason is a mail. |
+| `needs_you` | An agent asked something by mail. Or the agent gave no result, or no linked to-do is left or was completed. Then it has a reason. |
 
 `planned` and `done` come from the to-dos at each look, so a ticket can go back to
 `planned`. A to-do with subtasks also ends with its last subtask. A deleted to-do
-does not count. The user can try a `declined` or `needs_you` ticket again. It is
-then `new`, and the user can change it.
+does not count. The user can try a `declined` ticket again, and a `needs_you` ticket
+without a mail. It is then `new`, and the user can change it. An answer by mail also
+starts the work again, see 3.6.
 
 **History.** One line for each change of the status: time, status, agent, reason and
 linked to-dos. A new try keeps the earlier lines.
@@ -360,16 +361,17 @@ goes back to the team lead, and the user sees a notice.
    it gets the ticket, and to the Whiteboard when it makes to-dos.
 4. If the turn ends without a result, the agent gets one reminder in the same
    session. After that, or after a failed or stopped turn, the ticket is `needs_you`.
-   A question keeps the ticket until its answer. The ticket has only the reason, and
-   no conversation.
+   A question with `ask_user` keeps the ticket until its answer. A question by mail
+   gives the ticket back at once, and the agent gets the next one. The ticket has no
+   conversation of its own: its mails have it.
 
 **Window.** The user writes, reads, changes, deletes and repeats tickets, and sets the
 handler. The window has only titles, labels, buttons, the ticket and errors. It has no
-counts and no explanations. The steps of the planning come live from the transcript of
+counts and no explanations. The tabs Needs you, Done and Declined show the mail. The steps of the planning come live from the transcript of
 the agent, between the history lines of the ticket. Office does not copy them.
 
 **Editor.** The part `Composer` has a title, a Markdown text and attachments. The
-ticket form uses it, and the mail window will use it too. It keeps the draft in
+ticket form uses it, and the reply in the mail window uses it without a title. It keeps the draft in
 memory while the window is closed. All disk work is on other threads: the list of a
 folder, the check of a file, the decoding of an image and the copy.
 
@@ -377,7 +379,7 @@ folder, the check of a file, the decoding of an image and the copy.
   function of Raylib blocks on X11 until the owner answers.
 - Office has its own file picker, because Raylib has no file dialog.
 - Raylib gives the files that the user drops on the window. Office takes them only
-  while a window can use them: in the Tickets and the Printer window.
+  while a window can use them: in the Tickets, the Mail and the Printer window.
 
 **Tools.** All agents can read. Only the agent that has the ticket can plan or
 decline it. There is no tool that makes a ticket.
@@ -415,7 +417,8 @@ thread and outside the lock of the floor.
   not readable.
 - If the index is damaged or gone, the repair makes an entry from "You" for each copy.
 
-**Retention.** A file that a ticket uses stays as long as the ticket. A dangling file
+**Retention.** A file that a ticket uses stays as long as the ticket. A file in a mail
+stays, because the user cannot delete a mail. A dangling file
 goes away 24 hours after it came, or 24 hours after its last use ended. Keep makes it
 stay. The time also counts while Office is closed. The files of an agent stay when it is
 fired or its conversation is reset.
@@ -424,6 +427,67 @@ fired or its conversation is reset.
 `tickets/<ID>/` into the printer. It can stop in the middle and start again without a
 loss. A notice names each file that is gone. If an attachment is not readable, the old
 folder stays as `tickets.damaged-<time>`.
+
+### 3.6 Mail
+
+A mail is a chain of messages between the agents and the user. It does not block an
+agent. The machine is built in: ID `mail`, name "Mail", always in Bay 2. A
+`.office/machines.json` that asks for this ID or for Bay 2 gives a problem text. Its
+picture and its times are in [room-sim-assets.md](room-sim-assets.md#mailbox), and its
+window is in [ui-catalog.md](ui-catalog.md#13-mail).
+
+**Mail.** ID, subject (the rules of a to-do title), topic (a ticket, a to-do or nothing),
+the messages, unread or not, archived or not, and if it is a report. An agent writes the
+first message. A message has its author, the time, a Markdown body without a length
+limit, attachments as in a ticket, and if it needs an answer. A new message of an agent
+makes the mail unread and brings it back from the archive.
+
+**Two ways to ask.** The agent chooses. `ask_user` in the chat blocks the agent: it is for
+a question that stops all its work. A mail with `needs_answer` returns at once, and the
+agent does other work.
+
+**Answer of the user.** It goes to the last agent that wrote in the mail, when the agent is
+free. It wakes a sleeping agent. An agent that is away gets it after its return. If the
+agent left, the team lead gets it with the full chain. Office saves the answer first, so a
+restart loses nothing.
+
+**Tickets.**
+
+- A question by mail about a ticket makes the ticket `needs_you`. The agent is free, and
+  the next ticket can start.
+- The answer puts the ticket back to `planning`. The agent gets it again when it is free,
+  with all mails about it. If the ticket had to-dos, it is `planned` again, and the agent
+  gets the answer as a message.
+- `ticket_decline` also writes the reason as a mail. If the user wrote the last message of the newest mail about the ticket, the reason goes
+  into this mail.
+- An answer to a declined ticket goes to the agent. The agent can plan the ticket again.
+- The ticket shows the same mail and not a copy. If there is no mail, it shows the reason
+  or the to-dos.
+
+**Reports.** Office asks for a report when the work of a ticket ends, and when a to-do with
+subtasks ends that belongs to no ticket. It does not ask for a single to-do.
+
+1. The agent that had the ticket writes the report. For a to-do, it is the assignee, else
+   the creator, else an assignee of a subtask. If the agent left, it is the team lead.
+2. The agent gets the request when it is free. There is one reminder. After that, or after
+   a stop of the user, there is no report.
+3. The first mail about this ticket or to-do is the report. If the work ends again with
+   new completed to-dos, the agent writes the next report into the same mail.
+4. An office from before the mails gets no reports for its old work.
+
+**Tools.** The arguments and results are in
+[backend-and-mcp.md](backend-and-mcp.md#24-tools).
+
+| Tool | Use |
+| --- | --- |
+| `mail_send` | A new mail |
+| `mail_reply` | A message in a mail |
+| `mail_list`, `mail_get` | Read |
+
+**State.** `mail.json` in the state folder of the floor. It has the rules of `floor.json`:
+atomic writes, strict reading, and a repair that keeps a copy. The files go into the
+printer first. The draft of a reply is only in memory, as in the ticket form.
+
 
 
 ---
@@ -435,6 +499,6 @@ folder stays as `tickets.damaged-<time>`.
 | 1 | Default idle sleep timeout | `10 minutes` (overridable via `OFFICE_IDLE_SLEEP_SECS` for tests) |
 | 2 | Maximum simultaneous live floors | Soft limit of `8` live floors (oldest fully-sleeping floor unloads cleanly if exceeded) |
 | 3 | Hire, `/new`, and config edits on a sleeping floor | Start/wake the agent immediately as in v1 |
-| 4 | Built-in Printer & Server Rack placement | Permanent core fixtures at `y = 2`; Bay 1 has the built-in Tickets machine, and Bays 2 to 6 (`y = 14`) are for optional per-floor machines |
+| 4 | Built-in Printer & Server Rack placement | Permanent core fixtures at `y = 2`; Bay 1 has the built-in Tickets machine, Bay 2 the built-in Mail machine, and Bays 3 to 6 (`y = 14`) are for optional per-floor machines |
 | 5 | CLI crash recovery | Keep manual Return-to-retry (matches v1) unless user enables auto-retry |
 | 6 | Restart persistence for queued messages / jobs | Defer to post-v2.0 unless trivial in `office-core` |

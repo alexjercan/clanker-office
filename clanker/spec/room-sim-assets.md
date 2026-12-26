@@ -138,6 +138,10 @@ no gap or margin. Dimensions are width x height.
 | `tickets.png` | 192 x 64 | 64 x 64 | 3 | New in v2. Ticket machine: no waiting ticket, waiting tickets with the lamp off, with the lamp on |
 | `ticket.png` | 22 x 13 | 22 x 13 | 1 | New in v2. The ticket that comes out of the slot and falls |
 | `ticket_pile.png` | 196 x 12 | 28 x 12 | 7 | New in v2. The tray with 0 to 6 tickets |
+| `mailbox.png` | 128 x 64 | 64 x 64 | 2 | New in v2. Mailbox: flag down, flag up for unread mail |
+| `letter.png` | 24 x 16 | 24 x 16 | 1 | New in v2. The letter in the hands of an employee |
+| `letter_small.png` | 16 x 12 | 16 x 12 | 1 | New in v2. The letter that goes into the slot |
+| `letter_pile.png` | 192 x 11 | 32 x 11 | 6 | New in v2. The box with 0 to 5 letters |
 | `water_dispenser.png` | 64 x 64 | 32 x 64 | 2 | Two bubble patterns |
 | `door.png` | 64 x 64 | 64 x 64 | 1 | Door |
 | `sofa.png` | 96 x 64 | 96 x 64 | 1 | Sofa |
@@ -419,6 +423,7 @@ heads to its desk. An idle one goes to the lounge.
 | Background job tool | Visit the Server Rack |
 | File attached for preview | Visit the Printer |
 | Ticket given to an agent (v2) | Visit the ticket machine, and show "Reading ticket #N" for 3 s after arrival |
+| Mail of an agent, also a declined ticket (v2) | Visit the mailbox with a letter in the hands, and drop it after arrival |
 | Peer message | Visit the recipient and show a popup prefixed with `-> <name>: ` when the recipient is in the room |
 | Work tool | Refresh desk duty to 60 s |
 | Reply | Show the reply popup for a direct turn, or for an agent with no effective parent |
@@ -499,6 +504,30 @@ Tickets that come at the same time wait in a queue. A ticket that the user delet
 before its start does not come out. A floor that the user does not see shows nothing
 and keeps no queue. The logic never waits for the picture. While the room is quiet,
 the machine needs no new frame.
+
+### Mailbox
+
+New in v2. The mailbox is a prop of Bay 2. The room draws the parts that change:
+
+- The display has the number of unread mails: green 0, else yellow, 99 at most.
+- The flag is up while a mail is unread.
+- The box shows one letter for each unread mail, 5 at most.
+
+A letter that an employee still carries does not count. Another message for a mail in
+the box changes nothing.
+
+Times of a new letter, in seconds from the arrival of the employee:
+
+| Time | What the user sees |
+| --- | --- |
+| 0 to 0.7 | The letter goes into the slot. The sound plays at 0 |
+| 0 to 4 | A bubble shows `Mail <subject>` |
+| 1.8 | The next letter of the queue starts, and its bubble replaces this one |
+
+The mail is in the window at once. The logic never waits for the employee. A floor that
+the user does not see shows nothing and keeps no queue. While the room is quiet, the
+mailbox needs no new frame.
+
 
 ## Day, night, and CRT themes
 
@@ -650,7 +679,7 @@ Sources: `modules/office/gen_sfx.py`, `office_sfx.{h,c}`,
 `office_cues.c`, `office_ui_clock.c`, `office.c`,
 `assets/office/sfx/`.
 
-Use the 23 shipped WAVs. The first 22 come from C. The generator emits RIFF PCM, mono, signed
+Use the 26 shipped WAVs. The first 22 come from C. The generator emits RIFF PCM, mono, signed
 16-bit little-endian at 44100 Hz. All cues are finite one-shots. The
 generator adds layers at sample-rounded offsets. It uses sine, triangle,
 square, saw, and seeded xorshift32 noise, exponential pitch and filter
@@ -689,6 +718,7 @@ of rounding difference across math libraries.
 | `agent_unpack.wav` | 5734 | 0.12 | 150 | Unpack timer changes from zero to active | Downward thump with low noise |
 | `agent_fire.wav` | 52921 | 0.16 | 150 | Desk loses its previous nonzero ID | Falling filtered saw tones with vibrato |
 | `ticket_print.wav` | 54244 | 0.11 | 150 | A new ticket starts to come out of the machine | Small bell, four steps of the paper and its fall |
+| `mail_drop.wav` | 42778 | 0.1 | 150 | A letter goes into the slot of the mailbox | Paper in a slot, its fall on metal, and the flag |
 
 Window sounds choose at most one cue per frame in this priority order:
 new error text, send, folder opened, clock opened, other panel opened
