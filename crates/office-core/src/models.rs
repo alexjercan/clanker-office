@@ -7,7 +7,7 @@ use thiserror::Error;
 
 use crate::harness::{ConfigError, Harness};
 use crate::json;
-use crate::settings::{Loaded, SeedTexts, seed};
+use crate::settings::Loaded;
 use crate::state::{Folders, StateFolder};
 use crate::text::has_line_control_characters;
 
@@ -142,7 +142,7 @@ impl ModelCatalog {
         result.map_err(|error| format!("Could not open the model catalog. {error}"))
     }
 
-    fn read(folders: &Folders, folder: &StateFolder) -> Result<Loaded<Self>, String> {
+    fn read(folder: &StateFolder) -> Result<Loaded<Self>, String> {
         if let Some(data) = folder
             .read(FILE)
             .map_err(|error| format!("Could not read models.json. {error}"))?
@@ -155,35 +155,18 @@ impl ModelCatalog {
                 warning: None,
             });
         }
-        const TEXTS: SeedTexts = SeedTexts {
-            subject: "model catalog",
-            verb: "is",
-            fallback: "Using default models.",
-        };
-        match seed(folders, folder, FILE, &TEXTS, Self::parse) {
-            Ok(Some(value)) => Ok(Loaded {
-                value,
-                warning: None,
-            }),
-            Ok(None) => {
-                let value = Self::defaults();
-                let warning = value
-                    .write(folder)
-                    .err()
-                    .map(|error| format!("Could not create models.json. {error}"));
-                Ok(Loaded { value, warning })
-            }
-            Err(warning) => Ok(Loaded {
-                value: Self::defaults(),
-                warning: Some(warning),
-            }),
-        }
+        let value = Self::defaults();
+        let warning = value
+            .write(folder)
+            .err()
+            .map(|error| format!("Could not create models.json. {error}"));
+        Ok(Loaded { value, warning })
     }
 
-    /// The first call copies the catalog of an older app, or saves the defaults.
+    /// The first call saves the defaults.
     pub fn load(folders: &Folders) -> Result<Loaded<Self>, String> {
         let (folder, _lock) = Self::open(folders)?;
-        Self::read(folders, &folder)
+        Self::read(&folder)
     }
 
     /// Read the file again, change it and save it. Another process can change it too.
@@ -192,7 +175,7 @@ impl ModelCatalog {
         change: impl FnOnce(&mut Self) -> Result<(), ModelError>,
     ) -> Result<Self, String> {
         let (folder, _lock) = Self::open(folders)?;
-        let mut catalog = Self::read(folders, &folder)?.value;
+        let mut catalog = Self::read(&folder)?.value;
         change(&mut catalog).map_err(|error| error.to_string())?;
         catalog
             .write(&folder)
@@ -294,22 +277,5 @@ mod tests {
             assert!(ModelCatalog::change(&folders, |_| Ok(())).is_err());
             assert_eq!(folder.read(FILE).unwrap().unwrap(), text.as_bytes());
         }
-    }
-
-    #[test]
-    fn the_catalog_of_the_c_version_comes_first() {
-        let root = tempfile::tempdir().unwrap();
-        let folders = Folders::new(root.path().join("s"), root.path().join("c"));
-        let write = |path, text: &str| {
-            StateFolder::create(path)
-                .unwrap()
-                .replace(FILE, text.as_bytes())
-                .unwrap();
-        };
-        write(folders.clanker(), r#"{"claude":[{"id":"from-clanker"}]}"#);
-        write(folders.old_app(), r#"{"claude":[{"id":"from-office"}]}"#);
-        let catalog = ModelCatalog::load(&folders).unwrap().value;
-        assert_eq!(catalog.models(Harness::Claude), [model("from-office", "")]);
-        assert!(catalog.models(Harness::Pi).is_empty());
     }
 }

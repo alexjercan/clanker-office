@@ -172,7 +172,7 @@ pub enum RecordBody {
     Attach {
         /// The originals.
         paths: Vec<String>,
-        /// The files in the printer, in the same order. Older records have none.
+        /// The files in the printer, in the same order. Empty if the printer does not have them.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<FileId>,
     },

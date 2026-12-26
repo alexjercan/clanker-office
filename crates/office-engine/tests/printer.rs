@@ -9,17 +9,15 @@ use std::path::{Path, PathBuf};
 use common::{Floor, World, until};
 use office_core::api::{Command, FileChange, OfficeApi, OpenAnswer, OpenState, TicketChange};
 use office_core::event::Activity;
-use office_core::floor::{FLOOR_FILE, FloorFile, PresentedFile};
 use office_core::harness::Harness;
 use office_core::ids::{FileId, TicketId};
 use office_core::printer::{
     FILES_FOLDER, FileData, FileList, FileOwner, FileView, NewFile, PRINTER_FILE, RETENTION_SECONDS,
 };
 use office_core::state::StateFolder;
-use office_core::ticket::{AttachmentData, NewAttachment, TICKETS_FILE, TicketForm, TicketHandler};
+use office_core::ticket::{AttachmentData, NewAttachment, TicketForm, TicketHandler};
 use office_core::time;
 use office_core::transcript::RecordBody;
-use office_core::upgrade::OLD_TICKETS_FOLDER;
 use serde_json::{Value, json};
 
 fn file_id(id: u32) -> FileId {
@@ -331,129 +329,6 @@ fn errors_of_the_disk_reach_the_user() {
     assert_ne!(new.file.id, lost.file.id);
     assert_eq!(fs::read(new.path).unwrap(), b"a");
     file(&floor, first);
-}
-
-/// The state of a project before the printer had its own files. Returns the folder.
-fn old_state(world: &mut World) -> PathBuf {
-    let original = world.project().canonicalize().unwrap().join("report.md");
-    fs::write(&original, "report").unwrap();
-    let floor = world.open();
-    let ada = floor.hire("Ada", Harness::Claude, None);
-    no_handler(&floor);
-    save(&floor, None, attach("One", vec![])).unwrap();
-    save(&floor, None, attach("Two", vec![])).unwrap();
-    let folder = floor.state_folder();
-    drop(floor);
-    world.shutdown();
-    let state = StateFolder::open(&folder).unwrap().unwrap();
-    let data = state.read(TICKETS_FILE).unwrap().unwrap();
-    let mut tickets: Value = serde_json::from_slice(&data).unwrap();
-    tickets["version"] = json!(1);
-    tickets["tickets"][1]["attachments"] = json!([
-        {"name": "shot.png", "file": "shot-2.png"},
-        {"name": "notes.txt", "file": "notes.txt"},
-    ]);
-    state
-        .replace(TICKETS_FILE, tickets.to_string().as_bytes())
-        .unwrap();
-    let old = StateFolder::create(folder.join(OLD_TICKETS_FOLDER).join("2")).unwrap();
-    old.replace("shot-2.png", b"shot").unwrap();
-    old.replace("notes.txt", b"notes").unwrap();
-
-    let (mut floor, todos) = FloorFile::parse(&state.read(FLOOR_FILE).unwrap().unwrap()).unwrap();
-    floor.todos = todos.save();
-    let record = floor
-        .agents
-        .iter_mut()
-        .find(|agent| agent.id == ada)
-        .unwrap();
-    let presented = |path: PathBuf, at| PresentedFile { path, at };
-    record.presented_files = vec![
-        presented(original.clone(), time::now() - 100),
-        presented(original.with_file_name("gone.md"), time::now() - 50),
-        presented(original.clone(), time::now() - RETENTION_SECONDS - 1),
-    ];
-    state.replace(FLOOR_FILE, &floor.to_json()).unwrap();
-    state.remove(PRINTER_FILE).unwrap();
-    folder
-}
-
-fn check_import(floor: &Floor<'_>) {
-    let view = floor.view();
-    let ticket = view.tickets.tickets[1].clone();
-    let contents: Vec<_> = ticket
-        .attachments
-        .iter()
-        .map(|file| (file.name.as_str(), fs::read_to_string(&file.path).unwrap()))
-        .collect();
-    let expected = [
-        ("shot.png", "shot".to_owned()),
-        ("notes.txt", "notes".to_owned()),
-    ];
-    assert_eq!(contents, expected);
-    let all = files(floor);
-    assert_eq!((all.len(), floor.copies().len()), (3, 3), "{all:#?}");
-    let report = all
-        .iter()
-        .find(|file| file.file.name == "report.md")
-        .unwrap();
-    assert_eq!(fs::read(&report.path).unwrap(), b"report");
-    assert_eq!(report.file.owner.label(), "Ada");
-    assert_eq!(report.file.dangling_since, Some(report.file.at));
-    assert!(!floor.state_folder().join(OLD_TICKETS_FOLDER).exists());
-}
-
-#[test]
-fn the_files_of_an_older_state_go_to_the_printer() {
-    let mut world = World::new();
-    let folder = old_state(&mut world);
-    world.start();
-    let floor = world.open();
-    check_import(&floor);
-    let notices = floor.api.drain_notices();
-    assert!(
-        notices.iter().any(|text| text.contains("gone.md")),
-        "{notices:?}"
-    );
-    drop(floor);
-    let (saved, _) = FloorFile::parse(&fs::read(folder.join(FLOOR_FILE)).unwrap()).unwrap();
-    assert!(saved.agents[0].presented_files.is_empty());
-    world.restart();
-    check_import(&world.open());
-}
-
-#[test]
-fn a_stop_in_the_middle_of_the_import_loses_nothing() {
-    let mut world = World::new();
-    let folder = old_state(&mut world);
-    let old = [FLOOR_FILE, TICKETS_FILE].map(|name| (name, fs::read(folder.join(name)).unwrap()));
-    // The copies are there, but the index is not.
-    let copies = StateFolder::create(folder.join(FILES_FOLDER)).unwrap();
-    copies.replace("1.part", b"sh").unwrap();
-    let empty = FileList::default().to_json();
-    let state = StateFolder::open(&folder).unwrap().unwrap();
-    state.replace(PRINTER_FILE, &empty).unwrap();
-    copies.replace("1-shot.png", b"shot").unwrap();
-    world.start();
-    check_import(&world.open());
-
-    // The index is there, but the tickets and the agents still have the old files.
-    world.shutdown();
-    for (name, data) in old {
-        state.replace(name, &data).unwrap();
-    }
-    let tickets = StateFolder::create(folder.join(OLD_TICKETS_FOLDER).join("2")).unwrap();
-    tickets.replace("shot-2.png", b"shot").unwrap();
-    tickets.replace("notes.txt", b"notes").unwrap();
-    world.start();
-    check_import(&world.open());
-
-    // Only the old folder is left.
-    world.shutdown();
-    let tickets = StateFolder::create(folder.join(OLD_TICKETS_FOLDER).join("2")).unwrap();
-    tickets.replace("notes.txt", b"notes").unwrap();
-    world.start();
-    check_import(&world.open());
 }
 
 #[test]

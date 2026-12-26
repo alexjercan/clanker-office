@@ -114,17 +114,6 @@ pub enum AwayReason {
 }
 
 impl AwayReason {
-    /// In the order of the numbers in the state files of the C version, from 1.
-    pub const ALL: [Self; 7] = [
-        Self::HarnessUnavailable,
-        Self::StartFailed,
-        Self::Exited,
-        Self::SignedOut,
-        Self::UsageLimit,
-        Self::FailedTurns,
-        Self::FailedAfterReturn,
-    ];
-
     pub const fn text(self) -> &'static str {
         match self {
             Self::HarnessUnavailable => "harness unavailable",

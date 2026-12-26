@@ -27,63 +27,6 @@ pub struct Loaded<T> {
     pub warning: Option<String>,
 }
 
-/// An older app whose settings can be copied.
-struct Source {
-    name: &'static str,
-    folder: std::path::PathBuf,
-}
-
-/// The texts for a copy that did not work.
-pub(crate) struct SeedTexts {
-    /// For example "model catalog".
-    pub subject: &'static str,
-    /// "is" or "are".
-    pub verb: &'static str,
-    /// For example "Using default models."
-    pub fallback: &'static str,
-}
-
-/// Read the same file of the C version, or else of the Clanker app. Copy it if it is valid.
-/// `Ok(None)` means that there is no older file.
-pub(crate) fn seed<T>(
-    folders: &Folders,
-    target: &StateFolder,
-    file: &str,
-    texts: &SeedTexts,
-    parse: impl Fn(&[u8]) -> Result<T, String>,
-) -> Result<Option<T>, String> {
-    let sources = [
-        Source {
-            name: "Clanker Office",
-            folder: folders.old_app(),
-        },
-        Source {
-            name: "Clanker",
-            folder: folders.clanker(),
-        },
-    ];
-    let SeedTexts {
-        subject,
-        verb,
-        fallback,
-    } = texts;
-    for Source { name, folder } in sources {
-        let data = StateFolder::open(folder)
-            .and_then(|folder| folder.map_or(Ok(None), |folder| folder.read(file)))
-            .map_err(|error| format!("Could not read the {name} {subject}. {fallback} {error}"))?;
-        let Some(data) = data else {
-            continue;
-        };
-        let value = parse(&data)
-            .map_err(|error| format!("The {name} {subject} {verb} invalid. {fallback} {error}"))?;
-        target
-            .replace(file, &data)
-            .map_err(|error| format!("Could not copy the {name} {subject}. {fallback} {error}"))?;
-        return Ok(Some(value));
-    }
-    Ok(None)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum VoiceError {
     #[error("Enter an HTTP or HTTPS endpoint URL without credentials.")]
@@ -164,7 +107,7 @@ impl VoiceSettings {
         Ok(settings)
     }
 
-    /// The first call copies the settings of an older app, or saves the defaults.
+    /// The first call saves the defaults.
     pub fn load(folders: &Folders) -> Result<Loaded<Self>, String> {
         let folder = StateFolder::create(folders.app()).map_err(|error| error.to_string())?;
         let _lock = folder.lock(VOICE_LOCK).map_err(|error| error.to_string())?;
@@ -176,28 +119,12 @@ impl VoiceSettings {
                 warning: None,
             });
         }
-        const TEXTS: SeedTexts = SeedTexts {
-            subject: "dictation settings",
-            verb: "are",
-            fallback: "Using the default endpoint.",
-        };
-        match seed(folders, &folder, VOICE_FILE, &TEXTS, Self::parse) {
-            Ok(Some(value)) => Ok(Loaded {
-                value,
-                warning: None,
-            }),
-            Ok(None) => {
-                let value = Self::default();
-                let warning = value.write(&folder).err().map(|error| {
-                    format!("Could not save the default Office dictation settings. {error}")
-                });
-                Ok(Loaded { value, warning })
-            }
-            Err(warning) => Ok(Loaded {
-                value: Self::default(),
-                warning: Some(warning),
-            }),
-        }
+        let value = Self::default();
+        let warning = value
+            .write(&folder)
+            .err()
+            .map(|error| format!("Could not save the default Office dictation settings. {error}"));
+        Ok(Loaded { value, warning })
     }
 
     fn write(&self, folder: &StateFolder) -> Result<(), String> {
@@ -312,49 +239,23 @@ mod tests {
     }
 
     #[test]
-    fn voice_settings_start_with_the_clanker_settings() {
+    fn voice_settings_are_saved() {
         let root = tempfile::tempdir().unwrap();
         let folders = folders(&root);
-        let clanker = StateFolder::create(folders.clanker()).unwrap();
-        clanker
-            .replace(
-                VOICE_FILE,
-                br#"{"url":"http://a/b","model":"m","keyEnv":""}"#,
-            )
-            .unwrap();
         let mut settings = VoiceSettings::load(&folders).unwrap();
-        assert_eq!(
-            (settings.value.url.as_str(), settings.warning),
-            ("http://a/b", None)
-        );
+        assert_eq!(settings.value, VoiceSettings::default());
+        assert_eq!(settings.warning, None);
         settings.value.model = "n".into();
         settings.value.save(&folders).unwrap();
-        assert_eq!(VoiceSettings::load(&folders).unwrap().value, settings.value);
+        assert_eq!(VoiceSettings::load(&folders).unwrap(), settings);
         assert_eq!(
             voice("x", "").save(&folders),
             Err(VoiceError::Url.to_string())
         );
-    }
-
-    #[test]
-    fn a_bad_source_gives_a_warning_and_a_bad_file_an_error() {
-        let root = tempfile::tempdir().unwrap();
-        let folders = folders(&root);
-        let clanker = StateFolder::create(folders.clanker()).unwrap();
-        clanker.replace(VOICE_FILE, b"{}").unwrap();
-        let loaded = VoiceSettings::load(&folders).unwrap();
-        assert_eq!(loaded.value, VoiceSettings::default());
-        let warning = loaded.warning.unwrap();
-        assert!(warning.starts_with(
-            "The Clanker dictation settings are invalid. Using the default endpoint."
-        ));
         let app = StateFolder::create(folders.app()).unwrap();
         app.replace(VOICE_FILE, b"[]").unwrap();
-        assert!(
-            VoiceSettings::load(&folders)
-                .unwrap_err()
-                .contains("voice.json: ")
-        );
+        let error = VoiceSettings::load(&folders).unwrap_err();
+        assert!(error.contains("voice.json: "), "{error}");
     }
 
     #[test]

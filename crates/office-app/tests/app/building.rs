@@ -130,11 +130,11 @@ fn the_folder_browser_opens_a_new_project() {
         assert_eq!(office.opened(), [Path::new(PROJECT)]);
     }
     desktop.fill("Path", "/projects/delta");
-    office.set_opening(OpenState::OffersImport);
+    office.set_opening(OpenState::TooManyFloors);
     desktop.key(Key::KEY_ENTER);
-    desktop.sees(&["Import the office of version 1?", "/projects/delta"]);
-    desktop.press("Import", "");
-    assert_eq!(office.answers(), [OpenAnswer::Import]);
+    desktop.sees(&["Too many floors are open", "/projects/delta"]);
+    desktop.press("Retry", "");
+    assert_eq!(office.answers(), [OpenAnswer::Retry]);
     office.add_floor(&floor(7, "/projects/delta", &["Dora"]));
     desktop.frame();
     assert_eq!(desktop.active_floor(), Some(7));
@@ -254,10 +254,6 @@ fn a_project_that_is_not_ready_says_why() {
     desktop.sees(&["Opening the office...", PROJECT]);
 
     let office = desktop.office.clone();
-    office.set_opening(OpenState::OffersImport);
-    desktop.frame();
-    desktop.press("Import", "");
-    desktop.press("Start empty", "");
     office.set_opening(OpenState::Damaged {
         error: "floor.json: line 3".into(),
         repair: vec!["Remove agent #4".into()],
@@ -277,8 +273,6 @@ fn a_project_that_is_not_ready_says_why() {
     assert_eq!(
         office.answers(),
         [
-            OpenAnswer::Import,
-            OpenAnswer::StartEmpty,
             OpenAnswer::Repair,
             OpenAnswer::Retry,
             OpenAnswer::Retry,

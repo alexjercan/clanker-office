@@ -37,13 +37,6 @@ impl Default for RecentFloors {
     }
 }
 
-/// The file of the C version.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OldRecent {
-    folders: Vec<PathBuf>,
-}
-
 impl RecentFloors {
     pub fn parse(data: &[u8]) -> Result<Self, String> {
         let list: Self = json::parse(data)?;
@@ -71,20 +64,6 @@ impl RecentFloors {
             return Err(format!("floors[{index}]: {problem}"));
         }
         Ok(())
-    }
-
-    /// The list of the C version. The oldest project gets the first floor.
-    fn import(data: &[u8]) -> Result<Self, String> {
-        let old: OldRecent = json::parse(data)?;
-        let mut list = Self::default();
-        for (index, path) in old.folders.iter().take(RECENT_LIMIT).enumerate().rev() {
-            if !path.is_absolute() {
-                return Err(format!("folders[{index}] is not an absolute path"));
-            }
-            list.visit(path, |_| false)
-                .ok_or("There are no more floor numbers.")?;
-        }
-        Ok(list)
     }
 
     pub fn floors(&self) -> &[RecentFloor] {
@@ -181,7 +160,7 @@ impl RecentFile {
                 let list = RecentFloors::parse(&data).map_err(name)?;
                 (Some(list.clone()), list)
             }
-            None => (None, self.import()?),
+            None => (None, RecentFloors::default()),
         };
         let result = change(&mut list)?;
         if old.as_ref() != Some(&list) {
@@ -191,18 +170,6 @@ impl RecentFile {
                 .map_err(|error| error.to_string())?;
         }
         Ok((list, result))
-    }
-
-    fn import(&self) -> Result<RecentFloors, String> {
-        let old = StateFolder::open(self.folders.old_app()).map_err(|error| error.to_string())?;
-        let Some(folder) = old else {
-            return Ok(RecentFloors::default());
-        };
-        match folder.read(FILE).map_err(|error| error.to_string())? {
-            Some(data) => RecentFloors::import(&data)
-                .map_err(|error| format!("{}: {error}", folder.file(FILE).display())),
-            None => Ok(RecentFloors::default()),
-        }
     }
 }
 
@@ -301,27 +268,5 @@ mod tests {
                 .contains("recent.json: ")
         );
         assert_eq!(folder.read(FILE).unwrap().unwrap(), b"{}");
-    }
-
-    #[cfg(unix)] // The paths are absolute only there.
-    #[test]
-    fn the_list_of_the_c_version_is_imported_once() {
-        let root = tempfile::tempdir().unwrap();
-        let folders = Folders::new(root.path().join("s"), root.path().join("c"));
-        let old = StateFolder::create(folders.old_app()).unwrap();
-        old.replace(FILE, br#"{"folders":["/new","/old"]}"#)
-            .unwrap();
-        let file = RecentFile::new(folders);
-        let list = file.load().unwrap();
-        assert_eq!(
-            list.floors()[0],
-            RecentFloor {
-                path: "/new".into(),
-                floor: FloorId::new(2).unwrap()
-            }
-        );
-        assert_eq!(numbers(&list), [2, 1]);
-        old.replace(FILE, br#"{"folders":[]}"#).unwrap();
-        assert_eq!(numbers(&file.load().unwrap()), [2, 1]);
     }
 }

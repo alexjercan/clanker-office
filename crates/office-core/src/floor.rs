@@ -1,7 +1,6 @@
 //! The saved state of one floor, `floor.json`. Transcripts have their own files.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -83,15 +82,6 @@ pub struct SavedSession {
     pub used: bool,
 }
 
-/// A file in the printer list of an older version.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PresentedFile {
-    pub path: PathBuf,
-    /// Unix time in seconds.
-    pub at: i64,
-}
-
 /// A message that waits for its recipient.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -151,9 +141,6 @@ pub struct AgentRecord {
     pub initial_prompt: Option<InitialPrompt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<SkillId>,
-    /// Oldest first. Only an older version has them. The printer takes them at the start of the floor.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub presented_files: Vec<PresentedFile>,
     /// `None` starts a new conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SavedSession>,
@@ -381,7 +368,6 @@ pub(crate) mod tests {
             return_retry: false,
             initial_prompt: None,
             skills: vec![],
-            presented_files: vec![],
             session: None,
             context: ContextUsage::default(),
             question: None,

@@ -49,21 +49,6 @@ fn page(state: &OpenState) -> Page {
             buttons: &[],
             answers: &[],
         },
-        OpenState::OffersImport => Page {
-            title: "Import the office of version 1?",
-            blocks: vec![
-                text(
-                    "The first version of Clanker Office has agents, conversations, to-dos and \
-                     settings of this project. Import a copy of them, or start with an empty office.",
-                ),
-                text("The files of version 1 do not change."),
-            ],
-            buttons: &[
-                ("Start empty", ButtonKind::Plain),
-                ("Import", ButtonKind::Primary),
-            ],
-            answers: &[OpenAnswer::StartEmpty, OpenAnswer::Import],
-        },
         OpenState::Damaged {
             error: problem,
             repair,

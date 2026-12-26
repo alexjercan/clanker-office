@@ -21,10 +21,6 @@ fn opening(stage: &mut Stage, state: OpenState) {
     stage.opens = Some(PROJECT.into());
 }
 
-fn import(stage: &mut Stage) {
-    opening(stage, OpenState::OffersImport);
-}
-
 fn repair(stage: &mut Stage) {
     let state = OpenState::Damaged {
         error: "floor.json: agents[2].desk: 9 is not a desk number (1 to 8)".into(),
@@ -117,7 +113,6 @@ fn live_evict(stage: &mut Stage) {
 const ADA: &[Stand] = &[lounge(1)];
 
 pub const DIALOG_SCENES: &[Scene] = &[
-    scene("v2-start-import", 1.0, import, &[]),
     scene("v2-start-repair", 1.0, repair, &[]),
     scene("v2-start-too-many", 1.0, too_many, &[]),
     scene("v2-start-failed", 1.0, failed, &[]),

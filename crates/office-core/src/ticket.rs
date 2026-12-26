@@ -19,7 +19,6 @@ use crate::time;
 use crate::todo::{TITLE_MAX, Todo, TodoError, TodoStatus, TodoTree, check_title};
 
 pub const TICKETS_FILE: &str = "tickets.json";
-/// In version 1, each ticket had its own folder with files.
 pub const VERSION: u32 = 2;
 /// The start of a link in the text of a ticket. The name of an attachment follows.
 pub const ATTACHMENT_LINK: &str = "attachment:";
@@ -764,17 +763,6 @@ impl TicketList {
     /// The mails with an open question or with the reason of a refusal.
     pub fn mails(&self) -> impl Iterator<Item = MailId> {
         self.iter().filter_map(|ticket| ticket.state.mail())
-    }
-
-    /// Change the file of each attachment. Without a file, the attachment goes away.
-    pub fn replace_files(&mut self, new: impl Fn(FileId) -> Option<FileId>) {
-        for ticket in &mut self.tickets {
-            Arc::make_mut(ticket).attachments.retain_mut(|attachment| {
-                let file = new(attachment.file);
-                attachment.file = file.unwrap_or(attachment.file);
-                file.is_some()
-            });
-        }
     }
 
     fn index(&self, id: TicketId) -> Result<usize, TicketError> {

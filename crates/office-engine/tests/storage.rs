@@ -1,7 +1,8 @@
-//! The state on the disk: repair, import, restarts, and the kill of the app during writes.
+//! The state on the disk: repair, restarts, and the kill of the app during writes.
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
@@ -15,7 +16,13 @@ use office_core::api::{Command, OfficeApi, OpenAnswer, OpenState, Outcome};
 use office_core::floor::FloorFile;
 use office_core::harness::Harness;
 use office_core::ids::AgentId;
-use office_core::state::{Folders, StateFolder};
+use office_core::mail::MAIL_FILE;
+use office_core::models::ModelCatalog;
+use office_core::printer::PRINTER_FILE;
+use office_core::recent::RecentFile;
+use office_core::settings::VoiceSettings;
+use office_core::state::{Folders, StateFolder, project_key};
+use office_core::ticket::{TICKETS_FILE, TicketList};
 use office_core::todo::{TodoChange, TodoFields};
 use office_core::transcript::{PeerMessage, RecordBody, Transcript};
 use office_engine::{Office, OfficeOptions};
@@ -146,103 +153,91 @@ fn a_damaged_transcript_keeps_its_good_records_and_a_copy() {
     );
 }
 
-/// The state of the C version, with one agent.
-fn old_state(world: &World) -> PathBuf {
+/// All files below a folder with their content.
+fn files(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files(&path));
+        } else {
+            found.insert(path.clone(), fs::read(path).unwrap());
+        }
+    }
+    found
+}
+
+#[test]
+fn the_state_of_the_c_version_is_never_read() {
+    let mut world = World::new();
     let project = world.project().canonicalize().unwrap();
-    let folder = StateFolder::create(world.folders().old_floor(&project)).unwrap();
-    let state = json!({
+    let app = StateFolder::create(world.path("state/clanker-office")).unwrap();
+    let floor = StateFolder::create(app.path().join(project_key(&project))).unwrap();
+    let clanker = StateFolder::create(world.path("state/clanker")).unwrap();
+    let agents = json!({
         "agents": [{
             "id": 1, "parentId": 0, "desk": 1, "avatar": 2, "collapsed": false, "name": "Old Ada",
             "provider": "claude", "model": "opus", "thinking": "high", "compactThreshold": 0,
-            "autoClaimTodos": false, "toolSerial": 0,
-            "transcript": "\u{1e}You: Hello\u{1f}1700000000\u{1e}Agent: Hi",
-            "initialPrompt": {"text": "Lead.", "revision": 1, "appliedRevision": 1},
-            "skills": [], "detachedFiles": {}, "presentedFiles": {}, "session": false,
+            "autoClaimTodos": false, "toolSerial": 0, "transcript": "\u{1e}You: Hello", "session": false,
         }],
         "version": 1, "selected": 1, "lastId": 1, "lastMessage": 0,
-        "todos": {"last_id": 0, "collapsed": false, "tasks": []}, "promptPresets": [],
+        "todos": {"last_id": 0, "collapsed": false, "tasks": []},
     });
-    let data = state.to_string();
-    folder.replace("agents.json", data.as_bytes()).unwrap();
-    folder.file("agents.json")
+    let write = |folder: &StateFolder, name: &str, data: &Value| {
+        folder.replace(name, data.to_string().as_bytes()).unwrap();
+    };
+    write(&floor, "agents.json", &agents);
+    write(&app, "recent.json", &json!({"folders": ["/old"]}));
+    for folder in [&app, &clanker] {
+        write(folder, "models.json", &json!({"claude": [{"id": "old"}]}));
+        let voice = json!({"url": "http://old", "model": "", "keyEnv": ""});
+        write(folder, "voice.json", &voice);
+    }
+    let old = || [&app, &clanker].map(|folder| files(folder.path()));
+    let before = old();
+
+    for _ in 0..2 {
+        assert!(world.open().view().agents.is_empty());
+        let recent = RecentFile::new(world.folders()).load().unwrap();
+        assert_eq!(recent.floors().len(), 1);
+        assert_eq!(recent.floors()[0].path, project);
+        let models = ModelCatalog::load(&world.folders()).unwrap().value;
+        assert_eq!(models, ModelCatalog::defaults());
+        let voice = VoiceSettings::load(&world.folders()).unwrap().value;
+        assert_eq!(voice, VoiceSettings::default());
+        world.restart();
+    }
+    assert_eq!(old(), before);
 }
 
 #[test]
-fn the_import_of_the_c_version_starts_only_after_the_answer() {
+fn another_version_is_an_error_without_a_repair() {
     let mut world = World::new();
-    let old = old_state(&world);
-    let before = fs::read(&old).unwrap();
-    let opening = world.office().open(&world.project());
-    assert_eq!(world.opened(opening), OpenState::OffersImport);
-    let state = world.state(&world.project());
-    assert!(!state.join(FLOOR).exists());
-    // No answer: the next open asks again.
-    let again = world.office().open(&world.project());
-    assert_eq!(world.opened(again), OpenState::OffersImport);
-
-    let OpenState::Ready(id) = world.answer(opening, OpenAnswer::Import) else {
-        panic!("the import failed");
-    };
-    let ada = AgentId::new(1).unwrap();
-    let floor = world.floor(id);
-    assert_eq!(floor.agent(ada).summary.name, "Old Ada");
-    assert_eq!(floor.prompts(ada), ["Hello"]);
-    assert_eq!(floor.agent(ada).summary.process, ProcessState::Sleeping);
-    assert_eq!(world.starts(Harness::Claude), 0);
-    floor.turn(ada, "new");
-    drop(floor);
-    world.restart();
-    assert_eq!(
-        world.open().prompts(ada),
-        ["Hello", "new"],
-        "it asks one time only"
-    );
-    assert_eq!(
-        fs::read(&old).unwrap(),
-        before,
-        "the old state does not change"
-    );
-}
-
-#[test]
-fn a_refused_import_starts_an_empty_floor() {
-    let mut world = World::new();
-    let old = old_state(&world);
-    let opening = world.office().open(&world.project());
-    assert_eq!(world.opened(opening), OpenState::OffersImport);
-    let OpenState::Ready(id) = world.answer(opening, OpenAnswer::StartEmpty) else {
-        panic!("the floor did not open");
-    };
-    assert!(world.floor(id).view().agents.is_empty());
-    world.restart();
-    assert!(
-        world.open().view().agents.is_empty(),
-        "it asks one time only"
-    );
-    assert!(old.exists());
-}
-
-#[test]
-fn an_import_that_did_not_end_starts_again() {
-    let mut world = World::new();
-    old_state(&world);
-    let opening = world.office().open(&world.project());
-    assert_eq!(world.opened(opening), OpenState::OffersImport);
-    world.answer(opening, OpenAnswer::Import);
-    world.shutdown();
-    // The state after a kill before the last file.
-    let folder = world.state(&world.project());
-    fs::remove_file(folder.join(FLOOR)).unwrap();
-    fs::write(folder.join("import-unfinished"), "").unwrap();
-    world.start();
-    let opening = world.office().open(&world.project());
-    assert_eq!(world.opened(opening), OpenState::OffersImport);
-    let OpenState::Ready(id) = world.answer(opening, OpenAnswer::Import) else {
-        panic!("the import failed");
-    };
-    let floor = world.floor(id);
-    assert_eq!(floor.prompts(AgentId::new(1).unwrap()), ["Hello"]);
-    assert!(!folder.join("import-unfinished").exists());
+    let (_, folder) = closed_project(&mut world);
+    let state = StateFolder::open(&folder).unwrap().unwrap();
+    let tickets = TicketList::default().to_json();
+    state.replace(TICKETS_FILE, &tickets).unwrap();
+    for name in [FLOOR, PRINTER_FILE, MAIL_FILE, TICKETS_FILE] {
+        let file = folder.join(name);
+        let good = fs::read(&file).unwrap();
+        let mut state: Value = serde_json::from_slice(&good).unwrap();
+        let known = state["version"].take();
+        for other in [0, 9] {
+            state["version"] = json!(other);
+            let text = state.to_string();
+            fs::write(&file, &text).unwrap();
+            let opening = world.office().open(&world.project());
+            let expected = format!(
+                "{}: version: {other} is not supported. Use {known}.",
+                file.display()
+            );
+            assert_eq!(world.opened(opening), OpenState::Failed(expected));
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        }
+        assert!(copies(&file).is_empty());
+        fs::write(&file, good).unwrap();
+    }
+    assert_eq!(world.open().view().agents.len(), 1);
 }
 
 #[test]

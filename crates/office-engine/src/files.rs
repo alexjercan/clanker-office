@@ -4,18 +4,12 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use office_core::floor::AgentRecord;
 use office_core::ids::FileId;
-use office_core::printer::{
-    FileData, FileList, FileOwner, NewFile, RETENTION_SECONDS, StoredFile, parse_copy_name,
-    part_name,
-};
+use office_core::printer::{FileData, FileList, FileOwner, StoredFile, parse_copy_name, part_name};
 use office_core::state::{Hasher, StateError, StateFolder};
-use office_core::ticket::TicketList;
 use office_core::time;
-use office_core::upgrade::{OLD_TICKETS_FOLDER, OldAttachment};
 use thiserror::Error;
 
 const COPY_SIZE: usize = 1 << 20;
@@ -201,113 +195,5 @@ fn read(input: &mut File) -> Result<(u64, String), CopyError> {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(CopyError::Original(error.to_string())),
         }
-    }
-}
-
-/// It moves the files of an older version to the printer. In that version each ticket had its own files, and the
-/// printer had only paths. The old files stay, so a stop at any time loses nothing.
-pub(crate) struct Import<'a> {
-    copies: &'a StateFolder,
-    list: &'a mut FileList,
-    /// Files that are not readable.
-    pub problems: Vec<String>,
-}
-
-impl<'a> Import<'a> {
-    pub fn new(copies: &'a StateFolder, list: &'a mut FileList) -> Self {
-        Self {
-            copies,
-            list,
-            problems: Vec::new(),
-        }
-    }
-
-    /// `floor` is the state folder of the floor. Without a readable file, the attachment goes away.
-    pub fn attachments(
-        &mut self,
-        floor: &StateFolder,
-        old: &[OldAttachment],
-        tickets: &mut TicketList,
-    ) -> Result<(), String> {
-        let mut ids = BTreeMap::new();
-        for old in old {
-            let folder = floor.path().join(OLD_TICKETS_FOLDER);
-            let path = folder.join(old.ticket.to_string()).join(&old.file);
-            let file = NewFile {
-                name: old.name.clone(),
-                data: FileData::Path(path),
-            };
-            let origin = Origin {
-                id: old.id,
-                owner: &old.owner,
-                at: old.at,
-            };
-            ids.insert(old.id, self.take(&file, origin, None)?);
-        }
-        tickets.replace_files(|file| ids.get(&file).copied().unwrap_or(Some(file)));
-        Ok(())
-    }
-
-    pub fn presented(&mut self, agents: &mut [AgentRecord]) -> Result<(), String> {
-        let end = time::now() - RETENTION_SECONDS;
-        for agent in agents {
-            let owner = FileOwner::Agent {
-                id: agent.id,
-                name: agent.name.clone(),
-            };
-            for old in std::mem::take(&mut agent.presented_files) {
-                // The older version forgot such a file too.
-                if old.at <= end {
-                    continue;
-                }
-                let id = self.list.next_id(None).map_err(|error| error.to_string())?;
-                let origin = Origin {
-                    id,
-                    owner: &owner,
-                    at: old.at,
-                };
-                let path = old.path.clone();
-                self.take(&NewFile::from_path(old.path), origin, Some(path))?;
-            }
-        }
-        Ok(())
-    }
-
-    fn take(
-        &mut self,
-        file: &NewFile,
-        origin: Origin,
-        path: Option<PathBuf>,
-    ) -> Result<Option<FileId>, String> {
-        let text = |error: &dyn std::fmt::Display| {
-            format!("The printer could not take {}: {error}", file.name)
-        };
-        let mut new = match copy(self.copies, &file.name, &file.data, origin, || false) {
-            Ok(new) => new,
-            Err(CopyError::Original(error)) => {
-                self.problems.push(text(&error));
-                return Ok(None);
-            }
-            Err(error) => return Err(text(&error)),
-        };
-        new.path = path;
-        // An earlier start can have stopped after it saved the index.
-        let known = self.list.iter().find(|known| {
-            let same = |file: &StoredFile| {
-                let StoredFile {
-                    name, hash, owner, ..
-                } = file.clone();
-                (name, hash, owner, file.path.clone(), file.at)
-            };
-            same(known) == same(&new)
-        });
-        let Some(known) = known.map(|known| known.id) else {
-            let id = new.id;
-            self.list.add(new);
-            return Ok(Some(id));
-        };
-        let removed = self.copies.remove(&new.copy_name());
-        removed.map_err(|error| text(&error))?;
-        Ok(Some(known))
     }
 }

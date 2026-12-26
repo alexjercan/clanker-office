@@ -424,15 +424,6 @@ pub struct MailList {
 }
 
 impl MailList {
-    /// The mails of a floor that had none before. Work that ended already gets no report.
-    pub fn start(tickets: &TicketList, todos: &TodoTree) -> Self {
-        let done = ended_work(tickets, todos).into_iter();
-        Self {
-            reported: done.flat_map(|work| work.completed).collect(),
-            ..Self::default()
-        }
-    }
-
     /// Read a file. The error names the mail and the field. `is_stored` tells if the printer has a file.
     pub fn parse(data: &[u8], is_stored: impl Fn(FileId) -> bool) -> Result<Self, String> {
         let file: MailFile = json::parse(data)?;
@@ -714,6 +705,12 @@ impl MailList {
         if let Some(index) = mail.and_then(|mail| self.index(mail).ok()) {
             Arc::make_mut(&mut self.mails[index]).report = true;
         }
+    }
+
+    /// The list was damaged, so it can miss the reports that it had. Work that ended gets no new one.
+    pub fn skip_reports(&mut self, tickets: &TicketList, todos: &TodoTree) {
+        let done = ended_work(tickets, todos).into_iter();
+        self.reported.extend(done.flat_map(|work| work.completed));
     }
 
     /// Forget to-dos that do not exist any more.
@@ -1002,8 +999,9 @@ pub(crate) mod tests {
         ];
         assert_eq!(ended, expected);
 
-        let old = MailList::start(&tickets, &todos);
-        assert!(ended.iter().all(|work| old.is_reported(work)));
+        let mut repaired = MailList::default();
+        repaired.skip_reports(&tickets, &todos);
+        assert!(ended.iter().all(|work| repaired.is_reported(work)));
         let mut list = list();
         assert!(!list.is_reported(&ended[0]));
         list.add_request(TICKET, AgentId::FIRST);

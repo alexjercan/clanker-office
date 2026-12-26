@@ -855,9 +855,8 @@ credentials, at most 2047 bytes. `keyEnv` is the name of a variable, never the k
 | codex | `gpt-6.2-sol` "GPT 6.2 Sol", `gpt-6-luna` "GPT 6 Luna" |
 | copilot | `auto` "Copilot Auto" |
 
-On the first start, the Office copies `models.json` and `voice.json` from the
-Clanker app (state folder `clanker`). If there is no such file, it uses the
-defaults. If the copy fails, it shows a warning and uses the defaults.
+Without `models.json` or `voice.json`, v2 writes the defaults. It copies nothing from
+another app.
 
 ### 4.5 Skills, prompts and themes
 
@@ -875,12 +874,11 @@ defaults. If the copy fails, it shows a warning and uses the defaults.
   most 16 themes. IDs: `retro-90s`, `phosphor-green`, `warm-amber` (default). The
   keys are in [room-sim-assets.md](room-sim-assets.md).
 
-## 5. Moving data from the C Office
+## 5. No data from the C Office
 
-v2 can read `agents.json` version 1 as it is. The session IDs stay valid if the
-project folder and the launch arguments stay the same. While the C app runs, it
-holds `agents.lock` (`flock`). v2 must take the same lock, or use its own state
-folder.
+Section 4 describes the files of the C Office. v2 has its own state folder and its own
+formats, and it never reads these files. See "Persistence & State Directory" in
+v2-architecture.md.
 
 ## 6. What v2 must fix
 
@@ -909,6 +907,6 @@ folder.
   resume, cancel, compaction, a failed turn, and an exit during a turn.
 - Compare the `tools/list` output of the C Office and v2 as JSON.
 - Test each row of the tables in 2.1 and 2.6.
-- Open a copy of a real `agents.json`, save it, and compare the values.
+- Open a copy of a real `floor.json`, save it, and compare the values.
 - Kill the app during a write. The old or the new file must be complete.
 - Check that the MCP token is in no transcript, log, or error.

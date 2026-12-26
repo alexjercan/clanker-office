@@ -18,7 +18,7 @@ use office_core::event::Activity;
 use office_core::harness::Harness;
 use office_core::ids::{AgentId, MailId};
 use office_core::mail::{MAIL_FILE, MailAuthor, MailForm, MailList, MailView};
-use office_core::printer::FileOwner;
+use office_core::printer::{FileOwner, PRINTER_FILE};
 use office_core::ticket::{
     AttachmentData, NewAttachment, TICKETS_FILE, TicketHandler, TicketStatus,
 };
@@ -647,7 +647,7 @@ fn a_deleted_mail_leaves_its_ticket_a_way_on() {
 }
 
 #[test]
-fn a_floor_from_before_the_mails_has_no_reports_for_old_work() {
+fn a_missing_file_is_damage_and_old_work_gets_no_report() {
     let mut world = World::new();
     let floor = world.open();
     // Nobody is here, so nobody writes a report.
@@ -671,13 +671,31 @@ fn a_floor_from_before_the_mails_has_no_reports_for_old_work() {
     let folder = floor.state_folder();
     drop(floor);
     world.shutdown();
-    fs::remove_file(folder.join(MAIL_FILE)).unwrap();
+    for name in [MAIL_FILE, PRINTER_FILE] {
+        fs::remove_file(folder.join(name)).unwrap();
+    }
     world.start();
-    let floor = world.open();
+    let opening = world.office().open(&world.project());
+    let OpenState::Damaged { error, repair } = world.opened(opening) else {
+        panic!("the damage was not found");
+    };
+    for name in [MAIL_FILE, PRINTER_FILE] {
+        let missing = format!("{name}: the file is missing, but this office is not new");
+        assert!(error.contains(&missing), "{error}");
+        assert!(!folder.join(name).exists());
+    }
+    assert_eq!(
+        repair,
+        ["The new printer is empty.", "The new file has no mails."]
+    );
+    let OpenState::Ready(id) = world.answer(opening, OpenAnswer::Repair) else {
+        panic!("the repair failed");
+    };
+    let floor = world.floor(id);
     let ada = floor.hire("Ada", Harness::Claude, None);
     std::thread::sleep(QUIET);
     assert!(mail_rows(&floor, ada).is_empty() && floor.view().mails.mails.is_empty());
-    assert!(folder.join(MAIL_FILE).exists());
+    assert!(folder.join(MAIL_FILE).exists() && folder.join(PRINTER_FILE).exists());
 }
 
 fn change_file(path: &Path, change: impl FnOnce(&mut Value)) -> String {

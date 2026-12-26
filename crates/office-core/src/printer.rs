@@ -319,10 +319,6 @@ impl FileList {
         self.index(id).ok().map(|index| &self.files[index])
     }
 
-    pub fn last_id(&self) -> Option<FileId> {
-        self.last_id
-    }
-
     /// The ID for the next file. `reserved` is the greatest ID of a file that is on its way.
     pub fn next_id(&self, reserved: Option<FileId>) -> Result<FileId, FileError> {
         FileId::after(self.last_id.max(reserved)).ok_or(FileError::Limit)

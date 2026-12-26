@@ -14,10 +14,8 @@ mod private;
 
 /// The state folder of this version.
 pub const APP_FOLDER: &str = "clanker-office-v2";
-/// The state folder of the C version, and the folder for the content of the user.
-pub const OFFICE_FOLDER: &str = "clanker-office";
-/// The state folder of the Clanker app.
-pub const CLANKER_FOLDER: &str = "clanker";
+/// The folder for the content of the user.
+const CONTENT_FOLDER: &str = "clanker-office";
 const TEMPORARY_SUFFIX: &str = ".tmp";
 /// Larger state files are not valid.
 const FILE_MAX: u64 = 1 << 30;
@@ -101,24 +99,9 @@ impl Folders {
         self.app().join(project_key(project))
     }
 
-    /// The state of the C version.
-    pub fn old_app(&self) -> PathBuf {
-        self.state.join(OFFICE_FOLDER)
-    }
-
-    /// The state of the C version for one project.
-    pub fn old_floor(&self, project: &Path) -> PathBuf {
-        self.old_app().join(project_key(project))
-    }
-
-    /// The state of the Clanker app. Both apps use its settings.
-    pub fn clanker(&self) -> PathBuf {
-        self.state.join(CLANKER_FOLDER)
-    }
-
     /// Skills and prompts of the user.
     pub fn user_content(&self) -> PathBuf {
-        self.config.join(OFFICE_FOLDER)
+        self.config.join(CONTENT_FOLDER)
     }
 }
 
@@ -333,17 +316,6 @@ impl StateFolder {
         }
     }
 
-    /// Remove a folder in this folder, with all files in it.
-    pub fn remove_folder(&self, name: &str) -> Result<()> {
-        let path = self.file(name);
-        match fs::remove_dir_all(&path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                Err(StateError::io(&path)(error))
-            }
-            _ => Ok(()),
-        }
-    }
-
     fn lock_file(&self, name: &str) -> Result<File> {
         // Do not cut the file: the lock is on the file, not on its data.
         self.create_or_open(name, OpenOptions::new().read(true).write(true))
@@ -354,22 +326,6 @@ impl StateFolder {
         let file = self.lock_file(name)?;
         match file.try_lock() {
             Ok(()) => Ok(Some(StateLock { file })),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(error)) => Err(StateError::io(&self.file(name))(error)),
-        }
-    }
-
-    /// Lock a file that exists, without a change of the folder. `Ok(None)`: another process holds the lock.
-    /// `Ok(Some(None))`: there is no lock file, so there is no owner.
-    pub fn try_lock_existing(&self, name: &str) -> Result<Option<Option<StateLock>>> {
-        let file = match self.open_file(name, OpenOptions::new().read(true)) {
-            Err(StateError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-                return Ok(Some(None));
-            }
-            file => file?,
-        };
-        match file.try_lock() {
-            Ok(()) => Ok(Some(Some(StateLock { file }))),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => Err(StateError::io(&self.file(name))(error)),
         }
@@ -464,11 +420,6 @@ mod tests {
         assert_eq!(names, ["copy", "x"]);
         folder.remove("copy").unwrap();
         assert_eq!(folder.names().unwrap(), ["x"]);
-        let inner = StateFolder::create(folder.path().join("inner")).unwrap();
-        inner.append("y", b"1").unwrap();
-        folder.remove_folder("inner").unwrap();
-        folder.remove_folder("inner").unwrap();
-        assert!(!inner.path().exists() && folder.file("x").exists());
     }
 
     #[test]
@@ -541,10 +492,6 @@ mod tests {
         assert_eq!(
             folders.floor(Path::new("/")),
             Path::new("/s/clanker-office-v2").join(key)
-        );
-        assert_eq!(
-            folders.old_floor(Path::new("/")),
-            Path::new("/s/clanker-office").join(key)
         );
         assert_eq!(folders.user_content(), Path::new("/c/clanker-office"));
     }

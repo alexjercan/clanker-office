@@ -289,8 +289,6 @@ pub struct OpenId(pub u64);
 pub enum OpenState {
     Opening,
     Ready(FloorId),
-    /// The C version of Clanker Office has state of this project. Answer with `Import` or `StartEmpty`.
-    OffersImport,
     /// The saved state is not usable. `Repair` keeps a copy of the damaged files first.
     Damaged {
         /// It names the file and the field.
@@ -305,8 +303,6 @@ pub enum OpenState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenAnswer {
-    Import,
-    StartEmpty,
     Repair,
     Retry,
 }

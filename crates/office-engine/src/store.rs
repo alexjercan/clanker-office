@@ -1,4 +1,4 @@
-//! Open the saved state of a project: read it, repair it, or import it from the C version.
+//! Open the saved state of a project: read it, or repair it.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -6,30 +6,30 @@ use std::sync::Arc;
 
 use office_core::api::OpenAnswer;
 use office_core::floor::{
-    AgentRecord, FLOOR_FILE, FLOOR_LOCK, FloorFile, TRANSCRIPT_FOLDER, draft_file, job_log_file,
-    transcript_file, unsent_file,
+    self, AgentRecord, FLOOR_FILE, FLOOR_LOCK, FloorFile, TRANSCRIPT_FOLDER, draft_file,
+    job_log_file, transcript_file, unsent_file,
 };
 use office_core::ids::{AgentId, FileId};
-use office_core::import;
-use office_core::mail::{MAIL_FILE, MailList};
-
-use office_core::printer::{FILES_FOLDER, FileList, PRINTER_FILE};
+use office_core::json;
+use office_core::mail::{self, MAIL_FILE, MailList};
+use office_core::printer::{self, FILES_FOLDER, FileList, PRINTER_FILE};
 use office_core::repair::{repair, repair_mail, repair_printer, repair_tickets};
 use office_core::settings::{FloorSettings, SOUNDS_FILE, THEME_FILE};
 use office_core::state::{Folders, StateFolder, StateLock};
-use office_core::ticket::{TICKETS_FILE, TicketList};
+use office_core::ticket::{self, TICKETS_FILE, TicketList};
 use office_core::time;
 use office_core::todo::TodoTree;
 use office_core::transcript::{LoadedTranscript, RecordBody, ToolState, Transcript};
-use office_core::upgrade::{self, OLD_TICKETS_FOLDER, OldAttachment};
 
 use crate::agent::{Agent, AgentTexts};
-use crate::files::{Import, Strays};
+use crate::files::Strays;
 use crate::jobs::Tail;
 use crate::saver::{OnDisk, Saver};
 use crate::state::Loaded;
 
 const IN_USE: &str = "Another Clanker Office has this project open.";
+const MISSING: &str = "the file is missing, but this office is not new";
+const MISSING_INDEX: &str = "the file is missing, but there are copies in the printer";
 
 pub(crate) struct Opened {
     pub loaded: Loaded,
@@ -51,7 +51,6 @@ pub(crate) fn settings_texts(settings: &FloorSettings) -> [(String, String); 2] 
 
 pub(crate) enum Found {
     Ready(Box<Opened>),
-    OffersImport,
     /// The repair makes these changes.
     Damaged {
         error: String,
@@ -82,14 +81,20 @@ fn last_agent(folder: &StateFolder) -> Result<Option<AgentId>, String> {
     Ok(last)
 }
 
-fn damaged_name(name: &str) -> String {
-    format!("{name}.damaged-{}", time::now())
-}
-
 fn keep_copy(folder: &StateFolder, name: &str, data: &[u8]) -> Result<(), String> {
     folder
-        .replace(&damaged_name(name), data)
+        .replace(&format!("{name}.damaged-{}", time::now()), data)
         .map_err(|error| error.to_string())
+}
+
+/// Read a file of the floor. Another version is an error, and not damage that a repair can change.
+fn read_file(folder: &StateFolder, name: &str, version: u32) -> Result<Option<Vec<u8>>, String> {
+    let data = folder.read(name).map_err(|error| error.to_string())?;
+    if let Some(data) = &data {
+        json::check_version(data, version)
+            .map_err(|error| format!("{}: {error}", folder.file(name).display()))?;
+    }
+    Ok(data)
 }
 
 /// The transcript of one agent, or its problems.
@@ -156,42 +161,16 @@ pub(crate) fn open(
     let folder = StateFolder::create(folders.floor(project)).map_err(text)?;
     let lock = folder.try_lock(FLOOR_LOCK).map_err(text)?.ok_or(IN_USE)?;
     let transcripts = StateFolder::create(folder.path().join(TRANSCRIPT_FOLDER)).map_err(text)?;
-    let mut data = folder.read(FLOOR_FILE).map_err(text)?;
+    let data = read_file(&folder, FLOOR_FILE, floor::VERSION)?;
     let last = last_agent(&transcripts)?;
+    // The first open writes the files of the printer and the mails before all others.
+    let is_new = data.is_none() && last.is_none() && !folder.file(TICKETS_FILE).exists();
     let repairs = answer == Some(OpenAnswer::Repair);
-
-    // An import that did not end left only files that a new import writes again.
-    let unfinished = folder.file(import::IMPORT_MARK).is_file();
-    let is_new = data.is_none() && (last.is_none() || unfinished);
-    if is_new && import::is_available(folders, project)? {
-        match answer {
-            Some(OpenAnswer::Import) => {
-                import::read(folders, project, time::now())?
-                    .ok_or("There is no state of the earlier version any more.")?
-                    .write(&folder)?;
-                data = folder.read(FLOOR_FILE).map_err(text)?;
-            }
-            // The empty file keeps the answer of the user.
-            Some(OpenAnswer::StartEmpty) => {
-                let empty = FloorFile {
-                    last_agent: last,
-                    ..FloorFile::default()
-                };
-                let empty = empty.to_json();
-                folder
-                    .replace(FLOOR_FILE, &empty)
-                    .and_then(|()| folder.remove(import::IMPORT_MARK))
-                    .map_err(text)?;
-                data = Some(empty);
-            }
-            _ => return Ok(Found::OffersImport),
-        }
-    }
 
     let mut changes = Vec::new();
     let mut errors = Vec::new();
     let path = folder.file(FLOOR_FILE);
-    let (mut file, todos) = match &data {
+    let (file, todos) = match &data {
         None if last.is_none() => (FloorFile::default(), TodoTree::default()),
         None => {
             errors.push(format!(
@@ -220,10 +199,10 @@ pub(crate) fn open(
     };
     let floor_damaged = !errors.is_empty();
 
-    let mut printer = Printer::read(&folder)?;
+    let mut printer = Printer::read(&folder, is_new)?;
     errors.extend(printer.error.clone());
     changes.extend(std::mem::take(&mut printer.changes));
-    let mut mails = Mails::read(&folder, &printer)?;
+    let mut mails = Mails::read(&folder, &printer, is_new)?;
     errors.extend(mails.error.clone());
     changes.extend(std::mem::take(&mut mails.changes));
     let mut store = Tickets::read(&folder, &printer, &mails.list)?;
@@ -281,34 +260,19 @@ pub(crate) fn open(
         folder.replace(FLOOR_FILE, &saved).map_err(text)?;
     }
     notices.extend(printer.mend(&folder)?);
-    let had_files = file
-        .agents
-        .iter()
-        .any(|agent| !agent.presented_files.is_empty());
-    let mut import = Import::new(&printer.copies, &mut printer.list);
-    import.attachments(&folder, &store.old, &mut store.list)?;
-    let lost_attachment = !import.problems.is_empty();
-    import.presented(&mut file.agents)?;
-    notices.append(&mut import.problems);
     let mut files = Arc::new(printer.list);
-    if mails.data.is_none() {
-        mails.list = MailList::start(&store.list, &todos);
+    if mails.error.is_some() {
+        mails.list.skip_reports(&store.list, &todos);
     }
     files.settle(&store.list, &mails.list, time::now());
-    // The index comes first, because the mails and the tickets use its IDs. The old data goes at the end.
+    // The index comes first, because the mails and the tickets use its IDs.
     if printer.data != files.to_json() {
         folder
             .replace(PRINTER_FILE, &files.to_json())
             .map_err(text)?;
     }
     mails.save(&folder)?;
-    store.save(&folder, lost_attachment)?;
-    if had_files {
-        let mut new = file.clone();
-        new.todos = todos.save();
-        saved = new.to_json();
-        folder.replace(FLOOR_FILE, &saved).map_err(text)?;
-    }
+    store.save(&folder)?;
     let mut tickets = store.list;
     let saved_tickets = tickets.clone();
     // The app ended while an agent had a ticket.
@@ -377,11 +341,11 @@ struct Printer {
 }
 
 impl Printer {
-    fn read(folder: &StateFolder) -> Result<Self, String> {
+    fn read(folder: &StateFolder, is_new: bool) -> Result<Self, String> {
         let text = |error: office_core::state::StateError| error.to_string();
         let copies = StateFolder::create(folder.path().join(FILES_FOLDER)).map_err(text)?;
-        let data = folder.read(PRINTER_FILE).map_err(text)?;
-        let (list, problem, mut changes) = match data.as_deref().map(FileList::parse) {
+        let data = read_file(folder, PRINTER_FILE, printer::VERSION)?;
+        let (list, mut problem, mut changes) = match data.as_deref().map(FileList::parse) {
             None => (FileList::default(), None, Vec::new()),
             Some(Ok(list)) => (list, None, Vec::new()),
             Some(Err(error)) => {
@@ -391,8 +355,12 @@ impl Printer {
         };
         let strays = Strays::find(&copies, &list).map_err(text)?;
         // The index of a new floor comes before its first copy.
-        let missing = "the file is missing, but there are copies in the printer".to_owned();
-        let problem = problem.or((data.is_none() && !strays.copies.is_empty()).then_some(missing));
+        if data.is_none() && !strays.copies.is_empty() {
+            problem = Some(MISSING_INDEX.to_owned());
+        } else if data.is_none() && !is_new {
+            problem = Some(MISSING.to_owned());
+            changes.push("The new printer is empty.".to_owned());
+        }
         if problem.is_some() {
             let kept =
                 |copy: &String| format!("{copy:?} stays in the printer, without its details.");
@@ -413,12 +381,6 @@ impl Printer {
     fn has(&self, file: FileId) -> bool {
         self.list.get(file).is_some()
             || self.error.is_some() && self.strays.copies.contains_key(&file)
-    }
-
-    /// The greatest used ID.
-    fn last_id(&self) -> Option<FileId> {
-        let last = self.strays.copies.last_key_value().map(|(id, _)| *id);
-        last.max(self.list.last_id())
     }
 
     /// Bring the index and the folder to the same state. Returns a problem that does not stop the open.
@@ -443,7 +405,7 @@ impl Printer {
 
 /// The mails as they are on the disk.
 struct Mails {
-    /// The content of the file. A new floor has none, and one from before the mail machine.
+    /// The content of the file. A new floor has none.
     data: Option<Vec<u8>>,
     list: MailList,
     error: Option<String>,
@@ -451,19 +413,25 @@ struct Mails {
 }
 
 impl Mails {
-    fn read(folder: &StateFolder, printer: &Printer) -> Result<Self, String> {
-        let data = folder.read(MAIL_FILE).map_err(|error| error.to_string())?;
+    fn read(folder: &StateFolder, printer: &Printer, is_new: bool) -> Result<Self, String> {
+        let data = read_file(folder, MAIL_FILE, mail::VERSION)?;
         let is_stored = |file| printer.has(file);
-        let (mut error, mut changes) = (None, Vec::new());
-        let list = data.as_deref().map_or_else(MailList::default, |data| {
-            MailList::parse(data, is_stored).unwrap_or_else(|problem| {
-                let path = folder.file(MAIL_FILE);
-                error = Some(format!("{}: {problem}", path.display()));
-                let (repaired, problems) = repair_mail(data, is_stored);
-                changes = problems;
-                repaired
-            })
-        });
+        let (list, problem, changes) = match &data {
+            None if is_new => (MailList::default(), None, Vec::new()),
+            None => {
+                let change = "The new file has no mails.".to_owned();
+                (MailList::default(), Some(MISSING.to_owned()), vec![change])
+            }
+            Some(data) => match MailList::parse(data, is_stored) {
+                Ok(list) => (list, None, Vec::new()),
+                Err(problem) => {
+                    let (list, changes) = repair_mail(data, is_stored);
+                    (list, Some(problem), changes)
+                }
+            },
+        };
+        let path = folder.file(MAIL_FILE);
+        let error = problem.map(|problem| format!("{}: {problem}", path.display()));
         Ok(Self {
             data,
             list,
@@ -474,8 +442,10 @@ impl Mails {
 
     /// Write the first file of a floor, or a repaired one.
     fn save(&self, folder: &StateFolder) -> Result<(), String> {
-        if self.error.is_some() {
-            keep_copy(folder, MAIL_FILE, self.data.as_deref().unwrap_or_default())?;
+        if self.error.is_some()
+            && let Some(data) = &self.data
+        {
+            keep_copy(folder, MAIL_FILE, data)?;
         }
         if self.error.is_some() || self.data.is_none() {
             folder
@@ -491,28 +461,17 @@ struct Tickets {
     /// The content of the file. A new floor has none.
     data: Vec<u8>,
     list: TicketList,
-    /// The files that are not in the printer yet.
-    old: Vec<OldAttachment>,
-    is_old: bool,
     error: Option<String>,
     changes: Vec<String>,
 }
 
 impl Tickets {
     fn read(folder: &StateFolder, printer: &Printer, mails: &MailList) -> Result<Self, String> {
-        let data = folder
-            .read(TICKETS_FILE)
-            .map_err(|error| error.to_string())?;
-        let new = data
-            .as_deref()
-            .and_then(|data| upgrade::tickets(data, printer.last_id()));
-        let is_old = new.is_some();
-        let (new, old) = new.unzip();
-        let old = old.unwrap_or_default();
+        let data = read_file(folder, TICKETS_FILE, ticket::VERSION)?;
         let is_mail = |mail| mails.get(mail).is_some();
-        let is_stored = |file| printer.has(file) || old.iter().any(|old| old.id == file);
+        let is_stored = |file| printer.has(file);
         let (mut error, mut changes) = (None, Vec::new());
-        let list = match new.as_ref().or(data.as_ref()) {
+        let list = match &data {
             None => TicketList::default(),
             Some(data) => TicketList::parse(data, is_stored, is_mail).unwrap_or_else(|problem| {
                 let path = folder.file(TICKETS_FILE);
@@ -525,31 +484,20 @@ impl Tickets {
         Ok(Self {
             data: data.unwrap_or_default(),
             list,
-            old,
-            is_old,
             error,
             changes,
         })
     }
 
-    /// Write the new form. After that, nothing needs the old folder. It stays under another name if a file in it
-    /// is not in the printer.
-    fn save(&self, folder: &StateFolder, lost_file: bool) -> Result<(), String> {
-        let text = |error: office_core::state::StateError| error.to_string();
-        if self.error.is_some() {
-            keep_copy(folder, TICKETS_FILE, &self.data)?;
+    /// Write a repaired file.
+    fn save(&self, folder: &StateFolder) -> Result<(), String> {
+        if self.error.is_none() {
+            return Ok(());
         }
-        if self.error.is_some() || self.is_old {
-            let data = self.list.to_json();
-            folder.replace(TICKETS_FILE, &data).map_err(text)?;
-        }
-        let old = folder.file(OLD_TICKETS_FOLDER);
-        if lost_file && old.is_dir() {
-            let kept = damaged_name(OLD_TICKETS_FOLDER);
-            return std::fs::rename(&old, folder.file(&kept))
-                .map_err(|error| format!("{}: {error}", old.display()));
-        }
-        folder.remove_folder(OLD_TICKETS_FOLDER).map_err(text)
+        keep_copy(folder, TICKETS_FILE, &self.data)?;
+        folder
+            .replace(TICKETS_FILE, &self.list.to_json())
+            .map_err(|error| error.to_string())
     }
 }
 

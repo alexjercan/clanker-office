@@ -303,7 +303,6 @@ impl Agent {
                 .filter(|text| !text.is_empty())
                 .map(InitialPrompt::new),
             skills: form.skills,
-            presented_files: Vec::new(),
             session: None,
             context: ContextUsage::default(),
             question: None,
@@ -333,7 +332,6 @@ impl Agent {
             return_retry: self.return_retry,
             initial_prompt: self.instructions.clone(),
             skills: self.skills.clone(),
-            presented_files: Vec::new(),
             session: self.session.clone(),
             context: self.context,
             question: self.question.clone(),

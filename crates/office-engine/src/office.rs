@@ -242,7 +242,6 @@ impl Inner {
         let path = project.clone();
         let opened = match blocking(move || store::open(&folders, &path, answer)).await? {
             Found::Ready(opened) => *opened,
-            Found::OffersImport => return Ok(OpenState::OffersImport),
             Found::Damaged { error, repair } => return Ok(OpenState::Damaged { error, repair }),
         };
         if !self.make_room().await {
@@ -464,10 +463,7 @@ impl OfficeApi for Office {
             };
             let fits = matches!(
                 (&opening.state, answer),
-                (
-                    OpenState::OffersImport,
-                    OpenAnswer::Import | OpenAnswer::StartEmpty
-                ) | (OpenState::Damaged { .. }, OpenAnswer::Repair)
+                (OpenState::Damaged { .. }, OpenAnswer::Repair)
                     | (
                         OpenState::TooManyFloors | OpenState::Failed(_) | OpenState::Damaged { .. },
                         OpenAnswer::Retry

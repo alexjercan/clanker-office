@@ -35,7 +35,7 @@ capabilities natively from day one:
   headless Xvfb/Mesa CI tests port 1:1 with zero visual drift.
 - **Core Conventions (carried over from `clanker/conventions.md`):**
   - No silent fallbacks: report errors explicitly.
-  - No backward-compatibility shims for dead code paths.
+  - No backward compatibility, never (see "Persistence & State Directory").
   - No magic strings: use typed enums and named constants for protocol keys,
     tool names, status values, and paths.
   - Every bug fix gets a regression test proven to fail before the fix.
@@ -51,7 +51,7 @@ capabilities natively from day one:
 | `office-sim` | 30x16 room map, BFS pathfinding with rotated neighbor order (matching `room-sim-assets.md`), employee state machine, elevator/hire/fire/sleep animations, day/night lighting, speech bubbles. |
 | `office-app` | Raylib window loop, multi-floor manager, UI windows/modals, CRT theme renderer, SFX playback. |
 
-### Persistence, State Directory & Migration Decision
+### Persistence & State Directory
 
 - **Dedicated v2 state directory:** Rust v2 uses its own state directory
   (`$XDG_STATE_HOME/clanker-office-v2` on Linux, `%LOCALAPPDATA%\clanker-office-v2`
@@ -65,9 +65,16 @@ capabilities natively from day one:
   to-dos, settings), `tickets.json`, `mail.json` and `printer.json` from per-agent
   append-only JSONL transcript files (`transcripts/agent-<id>.jsonl`), so background turns never rewrite entire
   chat histories and sleeping floors can unload transcript buffers from RAM.
-- **One-time import (not a live compatibility shim):** On first open of a
-  project that has C v1 state in `clanker-office/<key>/` and no v2 state yet,
-  offer a clean one-time read-only import into the v2 layout.
+- **No backward compatibility, never (decision of the user):** Office reads only its
+  current formats. It never reads, offers or converts the state of the C version, the
+  settings of the Clanker app, or an older v2 format. Migration is a manual script
+  outside the app.
+- **Unknown format:** Another `version` in a file is an error that names the file and the
+  version. It is no damage, so there is no repair, and the file does not change.
+- **Missing file:** A new office has no files, and its first open writes `printer.json`
+  and `mail.json`. If one of them is missing later, that is damage with the normal repair
+  question. After a repair of the mails, work that ended already gets no new report.
+  Without `recent.json`, `models.json` or `voice.json`, Office uses its defaults.
 
 ### C-Era Limitations Eliminated by Rust v2
 
@@ -421,12 +428,6 @@ thread and outside the lock of the floor.
 stays as long as the mail. A dangling file goes away 24 hours after it came, or 24 hours
 after its last use ended. Keep makes it stay. The time also counts while Office is closed.
 The files of an agent stay when it is fired or its conversation is reset.
-
-
-**Old state.** The first start puts `presentedFiles` of the agents and the folders
-`tickets/<ID>/` into the printer. It can stop in the middle and start again without a
-loss. A notice names each file that is gone. If an attachment is not readable, the old
-folder stays as `tickets.damaged-<time>`.
 
 ### 3.6 Mail
 

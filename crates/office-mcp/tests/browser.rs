@@ -402,7 +402,7 @@ async fn the_old_extension_keeps_its_files_and_its_connection() {
         fs::create_dir_all(place(name).parent().unwrap()).unwrap();
         fs::write(place(name), format!("old {name}")).unwrap();
     }
-    let clanker = StateFolder::create(app.folders.clanker()).unwrap();
+    let clanker = StateFolder::create(place("state/clanker")).unwrap();
     clanker.replace("browser.json", b"old address").unwrap();
     let before = files(app.folder.path());
     let lock = clanker.try_lock("browser.lock").unwrap();
@@ -426,7 +426,7 @@ async fn the_old_extension_keeps_its_files_and_its_connection() {
         .collect();
     assert!(new.len() > 10);
     for path in new {
-        let is_lock = *path == app.folders.clanker().join("browser.lock");
+        let is_lock = *path == clanker.file("browser.lock");
         let name = path
             .strip_prefix(app.folder.path())
             .unwrap()
