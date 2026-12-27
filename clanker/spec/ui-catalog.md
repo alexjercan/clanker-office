@@ -1546,7 +1546,7 @@ New in v2, so it has no reference picture. Source: `ui/mails.rs`, `ui/chain.rs`,
 for the Tickets. The command of section 12 draws all states in the 3 themes as
 `target/captures/v2/v2-mail-*.png`.
 
-The window has no counts, filters, hints, chips or explanations.
+The window has no counts, hints, chips or explanations.
 
 ### 13.1 Room
 
@@ -1555,8 +1555,8 @@ show unread mail. See [room-sim-assets.md](room-sim-assets.md#mailbox).
 
 ### 13.2 List
 
-The toolbar has only "Show archived" or "Hide archived". The list at the left has 47% of
-the width. The mail with the newest message is at the top. A row has the face of the
+The toolbar has "Show archived" or "Hide archived", and a box with the type of the mails.
+The list at the left has 47% of the width. The mail with the newest message is at the top. A row has the face of the
 agent and two lines:
 
 - `#id subject` with the number of the ticket, and the time of the last message.
@@ -1566,7 +1566,23 @@ agent and two lines:
 The texts of read mails are `muted`. The window opens with the newest mail, and a mail
 that shows is read.
 
-Empty list: "No mail." If all are hidden: "All mail is archived."
+The box shows "All", or the names of the chosen types, for example "Work, Questions". A
+click opens a list for several choices, as the tags of the Whiteboard: "All", "Work",
+"Reports", "Questions" and "Updates". "All" removes the choices. The list stays open for more
+clicks, and Escape or a click outside closes it. Each mail has the first type that fits:
+
+| Type | Mails |
+| --- | --- |
+| Reports | The report about a ticket or a to-do |
+| Work | About a to-do with work, so with "Show work" |
+| Questions | An agent asked for an answer, also if the user answered it |
+| Updates | All other mails |
+
+If the filter hides the open mail, the mail stays open at the right. No other mail opens,
+because it would then be read.
+
+Empty list: "No mail." If all are archived: "All mail is archived." If the filter hides
+all: "No matching mail."
 
 ### 13.3 Chain
 
@@ -1622,7 +1638,7 @@ or a list, or answers a question. In the first window, Escape closes it, and the
 of the mouse does nothing. X and a click outside close all windows, from each depth.
 
 - The way back restores the place: the entry, the tab, the scroll positions, "Show archived",
-  "Hide done" and "Hide completed". An open reply has its text, its cursor and its files.
+  the types of the mails, "Hide done" and "Hide completed". An open reply has its text, its cursor and its files.
 - The places are a stack. A link to the entry directly before in the stack is the same as the
   button, so Mail > Printer > Mail does not grow. Another entry is a new place, also in the
   same window. Reply of a ticket is always a new place, because its end goes back.

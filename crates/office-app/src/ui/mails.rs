@@ -1,11 +1,12 @@
 //! The window of the mailbox: all mails, and one of them with its messages and the editor for a reply.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use office_core::api::{Command, MailChange};
+use office_core::api::{Command, FloorView, MailChange};
 use office_core::ids::{MailId, TicketId};
-use office_core::mail::{MailAuthor, MailView, MailsView, Topic};
+use office_core::mail::{Mail, MailAuthor, MailView, Topic};
+use office_core::todo::{Todo, TodoTree};
 
 use super::canvas::Rect;
 use super::chain::{Chain, Top, face_size};
@@ -14,6 +15,7 @@ use super::composer::Composer;
 use super::computer::Place;
 use super::controls::{ButtonKind, ListState};
 use super::markdown;
+use super::menu::Menu;
 use super::prop::{Frame, Go, Message};
 use super::todos::{self, take_row};
 use super::work::{self, SHOW_WORK};
@@ -33,6 +35,12 @@ const SEND: &str = "Send";
 const CANCEL: &str = "Cancel";
 const EMPTY: &str = "No mail.";
 const ALL_HIDDEN: &str = "All mail is archived.";
+const NO_MATCH: &str = "No matching mail.";
+/// The box with the chosen types.
+const FILTER: &str = "Filter";
+const ALL_TYPES: &str = "All";
+/// The names of all types fit in the box, with a space before the arrow.
+const FILTER_COLUMNS: i32 = 34;
 /// A row of the list.
 const ROW: &str = "Mail";
 /// The number in the title.
@@ -40,6 +48,48 @@ const TICKET: &str = "Ticket";
 const DELETE_QUESTION: &str = "Delete this mail?";
 const NOT_SENT: &str = "The message is not sent, because the office stopped the work.";
 const STILL_SENDING: &str = "Wait until the message is sent.";
+
+/// Each mail has one type. It comes from the mail and its to-do, and it is not saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum MailType {
+    Work,
+    Reports,
+    Questions,
+    Updates,
+}
+
+impl MailType {
+    const ALL: [Self; 4] = [Self::Work, Self::Reports, Self::Questions, Self::Updates];
+
+    fn of(mail: &Mail, todos: &TodoTree) -> Self {
+        // The report about a to-do with work is not a request to look at the work.
+        if mail.report {
+            Self::Reports
+        } else if todo_with_work(mail, todos).is_some() {
+            Self::Work
+        } else if mail.messages.iter().any(|message| message.needs_answer) {
+            Self::Questions
+        } else {
+            Self::Updates
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Work => "Work",
+            Self::Reports => "Reports",
+            Self::Questions => "Questions",
+            Self::Updates => "Updates",
+        }
+    }
+}
+
+fn todo_with_work<'a>(mail: &Mail, todos: &'a TodoTree) -> Option<&'a Todo> {
+    let Some(Topic::Todo(todo)) = mail.topic else {
+        return None;
+    };
+    todos.get(todo).filter(|todo| todo.record.work.is_some())
+}
 
 #[derive(Debug)]
 struct Draft {
@@ -54,6 +104,8 @@ pub struct View {
     selected: Option<MailId>,
     list: ListState,
     shows_archived: bool,
+    /// One of these is enough. Empty: all mails.
+    types: BTreeSet<MailType>,
     chain: Chain,
     /// The window opened only for the reply to this mail. The end of the reply goes back.
     returns: Option<MailId>,
@@ -78,6 +130,8 @@ pub struct Mails {
     drafts: BTreeMap<MailId, Draft>,
     /// The question about the selected mail is open.
     confirms_delete: bool,
+    /// The list of the types is open.
+    menu: Option<Menu>,
 }
 
 /// The user sees the mail now.
@@ -109,10 +163,12 @@ impl Mails {
     /// Another window opens. An open question is then answered with no.
     pub fn leave(&mut self) -> View {
         self.confirms_delete = false;
+        self.menu = None;
         let next = View {
             selected: self.view.selected,
             list: self.view.list,
             shows_archived: self.view.shows_archived,
+            types: self.view.types.clone(),
             ..View::default()
         };
         std::mem::replace(&mut self.view, next)
@@ -158,7 +214,7 @@ impl Mails {
 
     /// Escape answers an open question or closes a list first. Returns false if there is none.
     pub fn keep(&mut self) -> bool {
-        if std::mem::take(&mut self.confirms_delete) {
+        if self.menu.take().is_some() || std::mem::take(&mut self.confirms_delete) {
             return true;
         }
         let draft = self.selected_draft();
@@ -190,8 +246,12 @@ impl Mails {
             ..*place
         };
         let mails = &floor.mails;
-        self.draw_header(ui, header);
-        self.find_mail(mails);
+        // The controls behind the open list do not take the input.
+        let accept = ui.accept;
+        let menu_was_open = self.menu.is_some();
+        ui.accept &= !menu_was_open;
+        let filter_box = self.draw_header(ui, header);
+        self.find_mail(&floor);
         self.take_drop(ui, place, message);
         let list = Rect {
             width: (body.width * LIST_PERCENT / 100.0).trunc(),
@@ -205,6 +265,38 @@ impl Mails {
                 mark_read(place, view, message);
             }
             self.draw_mail(ui, place, view, pane, message, go);
+        }
+        if menu_was_open {
+            ui.accept = accept;
+            let screen = Rect {
+                y: header.y,
+                height: body.bottom() - header.y,
+                ..body
+            };
+            self.update_filter(ui, filter_box, screen);
+        }
+    }
+
+    fn update_filter(&mut self, ui: &mut Ui, area: Rect, screen: Rect) {
+        let Some(menu) = &mut self.menu else {
+            return;
+        };
+        let types = &mut self.view.types;
+        let names = MailType::ALL.map(|kind| (kind.name(), types.contains(&kind)));
+        let answer = menu.update_many(ui, ALL_TYPES, &names, area, screen);
+        if let Some(picked) = answer.picked {
+            match picked.checked_sub(1).map(|index| MailType::ALL[index]) {
+                None => types.clear(),
+                Some(kind) => {
+                    if !types.remove(&kind) {
+                        types.insert(kind);
+                    }
+                }
+            }
+            self.view.list.scroll = 0;
+        }
+        if answer.closes {
+            self.menu = None;
         }
     }
 
@@ -249,11 +341,14 @@ impl Mails {
         }
     }
 
-    fn is_listed(&self, view: &MailView) -> bool {
-        self.view.shows_archived || !view.mail.archived
+    fn is_listed(&self, floor: &FloorView, view: &MailView) -> bool {
+        let types = &self.view.types;
+        (self.view.shows_archived || !view.mail.archived)
+            && (types.is_empty() || types.contains(&MailType::of(&view.mail, &floor.todos)))
     }
 
-    fn find_mail(&mut self, mails: &MailsView) {
+    fn find_mail(&mut self, floor: &FloorView) {
+        let mails = &floor.mails;
         // A mail that went away takes its reply with it.
         self.drafts.retain(|mail, _| mails.get(*mail).is_some());
         if self
@@ -262,12 +357,13 @@ impl Mails {
             .is_none_or(|mail| mails.get(mail).is_none())
         {
             let mut newest = mails.mails.iter();
-            let newest = newest.find(|view| self.is_listed(view));
+            let newest = newest.find(|view| self.is_listed(floor, view));
             self.select(newest.map(|view| view.mail.id));
         }
     }
 
-    fn draw_header(&mut self, ui: &mut Ui, header: Rect) {
+    /// Returns the place of the box with the types.
+    fn draw_header(&mut self, ui: &mut Ui, header: Rect) -> Rect {
         let label = if self.view.shows_archived {
             HIDE_ARCHIVED
         } else {
@@ -281,11 +377,30 @@ impl Mails {
             self.view.shows_archived = !self.view.shows_archived;
             self.view.list.scroll = 0;
         }
+        let gap = GAP as f32;
+        let x = toggle.right() + gap;
+        let width = ((FILTER_COLUMNS + 3) * ui.cell) as f32;
+        let filter = Rect {
+            x,
+            width: width.min(header.right() - gap - x),
+            ..header
+        };
+        let names: Vec<_> = self.view.types.iter().map(|kind| kind.name()).collect();
+        let value = if names.is_empty() {
+            ALL_TYPES.to_owned()
+        } else {
+            names.join(", ")
+        };
+        if ui.select_box(FILTER, &value, filter, self.menu.is_some(), true) {
+            self.menu = Some(Menu::default());
+        }
+        filter
     }
 
     fn draw_list(&mut self, ui: &mut Ui, place: &Place, area: Rect, message: &mut Message) {
         let all = &place.view.mails.mails;
-        let shown: Vec<&MailView> = all.iter().filter(|view| self.is_listed(view)).collect();
+        let shown = all.iter().filter(|view| self.is_listed(place.view, view));
+        let shown: Vec<&MailView> = shown.collect();
         let selected = shown
             .iter()
             .position(|view| Some(view.mail.id) == self.view.selected);
@@ -300,7 +415,14 @@ impl Mails {
             row.width -= ui.cell as f32;
             row.height = (ui.line + 2 * ROW_PAD) as f32;
             let color = ui.theme.muted;
-            ui.label(if all.is_empty() { EMPTY } else { ALL_HIDDEN }, row, color);
+            let text = if all.is_empty() {
+                EMPTY
+            } else if self.view.types.is_empty() {
+                ALL_HIDDEN
+            } else {
+                NO_MATCH
+            };
+            ui.label(text, row, color);
         }
         let mut next = self.view.list.selected;
         for (i, view) in shown.iter().enumerate().take(list.end).skip(list.first) {
@@ -413,7 +535,7 @@ impl Mails {
             if answer == Some(false) {
                 self.confirms_delete = false;
             }
-            let next = self.neighbor(&place.view.mails, mail.id);
+            let next = self.neighbor(place.view, mail.id);
             let change = Command::Mail(MailChange::Delete { mail: mail.id });
             if answer == Some(true) && message.execute(place, change).is_some() {
                 self.select(next);
@@ -436,13 +558,15 @@ impl Mails {
 
         if ui.button(label, "", archive, true, ButtonKind::Plain) {
             let archived = !mail.archived;
-            let next = self.neighbor(&place.view.mails, mail.id);
+            let was_listed = self.is_listed(place.view, view);
+            let next = self.neighbor(place.view, mail.id);
             let change = MailChange::Archive {
                 mail: mail.id,
                 archived,
             };
             let done = message.execute(place, Command::Mail(change)).is_some();
-            if done && archived && !self.view.shows_archived {
+            // The filter can hide the open mail. It then stays open, so that no other mail gets read.
+            if done && archived && !self.view.shows_archived && was_listed {
                 self.select(next);
             }
         }
@@ -452,11 +576,7 @@ impl Mails {
             message.clear();
             self.reply(place, mail.id);
         }
-        let todo = match mail.topic {
-            Some(Topic::Todo(todo)) => place.view.todos.get(todo),
-            _ => None,
-        };
-        if let Some(todo) = todo.filter(|todo| todo.record.work.is_some()) {
+        if let Some(todo) = todo_with_work(mail, &place.view.todos) {
             let agent = work::worker(place.view, todo);
             let area = ui.from_right(&mut right, row.y, SHOW_WORK);
             if ui.button(SHOW_WORK, "", area, agent.is_some(), ButtonKind::Plain)
@@ -468,8 +588,9 @@ impl Mails {
     }
 
     /// The mail that takes the place of this one in the list.
-    fn neighbor(&self, mails: &MailsView, mail: MailId) -> Option<MailId> {
-        let shown = mails.mails.iter().filter(|view| self.is_listed(view));
+    fn neighbor(&self, floor: &FloorView, mail: MailId) -> Option<MailId> {
+        let mails = floor.mails.mails.iter();
+        let shown = mails.filter(|view| self.is_listed(floor, view));
         let shown: Vec<MailId> = shown.map(|view| view.mail.id).collect();
         let index = shown.iter().position(|other| *other == mail)?;
         shown.get(index + 1).or(shown[..index].last()).copied()

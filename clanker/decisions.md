@@ -15,7 +15,8 @@ a task says something else, stop and ask the user. Do not choose one yourself.
 - No text that explains, counts or sums up. The user removed "2 new, 2 in work", "2 unread" and "It
   stays as it was". Only titles, labels, buttons, content, metadata and errors.
 - No labels such as "Question" or "Report" on a mail.
-- No filters in the printer and the mail. The mail has only "Show archived".
+- The mail has "Show archived" and a filter for the type: Work, Reports, Questions, Updates. No filters
+  in the printer for now.
 - Each window has one job: mails in Mail, files in the Printer, work at the computer of the agent. A
   jump to another window shows a button with the name of the place to go back, as on iOS.
 - Escape goes back one step. `X` and a click outside close everything.

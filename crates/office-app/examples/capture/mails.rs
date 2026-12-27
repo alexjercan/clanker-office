@@ -1,9 +1,10 @@
 //! The scenes of the mailbox: the room, its window and the mails in the tabs of the tickets. They are new in version 2.
 
+use office_app::input::Key;
 use office_core::api::{Command, FloorApi, MailChange};
-use office_core::ids::MailId;
+use office_core::ids::{MailId, TodoId};
 use office_core::machine::Bay;
-use office_core::mail::MailForm;
+use office_core::mail::{MailAuthor, MailForm, Topic};
 use office_core::ticket::{NewAttachment, TicketSource};
 
 use crate::common::agent_id;
@@ -39,6 +40,10 @@ const REASON: &str = "I did not plan this ticket. The style guide of the project
                       If you want a new font, change the style guide first, or tell me to ignore it here.";
 const MORNING: &str = "The night was quiet.\n\n\
                        - Bob corrected the footer\n- The search is still slow";
+const FILTER: &str = "Filter";
+const CHOICE: &str = "Choice";
+/// The to-do "Use them on the page".
+const COLORS: u32 = 23;
 const TILE: f32 = 32.0;
 const INK: [u8; 3] = [0x2a, 0x2a, 0x3c];
 const RED: [u8; 3] = [0xc4, 0x4a, 0x4a];
@@ -156,6 +161,57 @@ pub fn mails(stage: &mut Stage) {
 fn window(stage: &mut Stage) {
     mails(stage);
     stage.open_mail();
+}
+
+/// All types of mails, and the open list with the types.
+fn filter(stage: &mut Stage) {
+    mails(stage);
+    stage.floor.submit(COLORS);
+    let author = MailAuthor::Agent {
+        id: agent_id(CLEO),
+        name: "Cleo".into(),
+    };
+    let topic = Some(Topic::Todo(TodoId::new(COLORS).unwrap()));
+    let text = form("The settings page has the dark colors now. Can I bring it into the office?");
+    stage.floor.change_office(|_, mails| {
+        let subject = "Use them on the page".into();
+        mails
+            .send(subject, topic, text, Vec::new(), author, minute(-4))
+            .unwrap();
+    });
+    stage.open_mail();
+    stage.press(FILTER);
+}
+
+fn filter_open(stage: &mut Stage) {
+    filter(stage);
+    stage.choose(CHOICE, "Work");
+    stage.choose(CHOICE, "Questions");
+}
+
+fn filter_work(stage: &mut Stage) {
+    filter(stage);
+    stage.choose(CHOICE, "Work");
+    stage.steps.push(Step::Key(Key::KEY_ESCAPE));
+}
+
+/// The filter hides the open mail, and all others.
+fn filter_none(stage: &mut Stage) {
+    window(stage);
+    stage.press(FILTER);
+    stage.choose(CHOICE, "Work");
+    stage.steps.push(Step::Key(Key::KEY_ESCAPE));
+}
+
+/// The toolbar is the fullest with the button for the way back.
+fn small_filter(stage: &mut Stage) {
+    printer(stage);
+    stage.choose("Used in", "Mail from Bob");
+    stage.steps.push(Step::Resize(640, 360));
+    stage.press(FILTER);
+    for name in ["Work", "Reports", "Questions", "Updates"] {
+        stage.choose(CHOICE, name);
+    }
 }
 
 fn scrolled(stage: &mut Stage) {
@@ -417,6 +473,10 @@ pub const MAIL_ROOMS: &[Scene] = &[
 pub const MAIL_SCENES: &[Scene] = themes! {
     "v2-mail-read", window, TEAM;
     "v2-mail-scrolled", scrolled, TEAM;
+    "v2-mail-filter-open", filter_open, TEAM;
+    "v2-mail-filter-work", filter_work, TEAM;
+    "v2-mail-filter-none", filter_none, TEAM;
+    "v2-mail-small-filter", small_filter, TEAM;
     "v2-mail-report", report, TEAM;
     "v2-mail-answered", answered, TEAM;
     "v2-mail-archived", archived, TEAM;

@@ -185,7 +185,7 @@ impl Desktop {
     }
 
     /// Open another window. It takes no input in its first frame.
-    fn go(&mut self, name: &str, item: &str) {
+    pub fn go(&mut self, name: &str, item: &str) {
         self.press(name, item);
         self.frame();
     }

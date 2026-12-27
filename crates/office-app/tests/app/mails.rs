@@ -1,14 +1,16 @@
 //! The mailbox: the letters in the room, its window with the replies, and the mails in the tabs of the tickets.
 
+use std::sync::Arc;
+
 use office_app::assets::Sheet;
 use office_app::input::Key;
 use office_app::ui::canvas::{Draw, Picture, Point, Rect};
 use office_app::ui::prop::Page;
 use office_core::api::{Command, FloorApi, MailChange, TicketChange};
 use office_core::event::Activity;
-use office_core::ids::{MailId, TicketId};
+use office_core::ids::{MailId, TicketId, TodoId};
 use office_core::machine::Bay;
-use office_core::mail::MailForm;
+use office_core::mail::{MailAuthor, MailForm, Topic, ended_work};
 use office_core::printer::FileData;
 use office_core::ticket::{AttachmentData, NewAttachment, TicketStatus};
 use office_core::todo::TodoStatus;
@@ -26,6 +28,8 @@ const TICKET: &str = "Ticket";
 const CHIP: &str = "Attachment";
 const FIELD: &str = "Message";
 const CHAIN: &str = "Messages";
+const FILTER: &str = "Filter";
+const CHOICE: &str = "Choice";
 const NOON: i64 = 43_200;
 /// The flag of the mailbox is up in the second frame of its sheet.
 const FLAG_UP: f32 = 64.0;
@@ -241,6 +245,132 @@ fn a_mail_shows_the_latest_message_first() {
     desktop.press(TICKET, "#1");
     assert!(matches!(desktop.app.prop().unwrap().page(), Page::Tickets));
     desktop.sees(&["#1 Export"]);
+}
+
+/// A mail of each type, the newest first: "Plan", "Clock", "Answered", "Open", "Done", "News". "Done" has
+/// work and a question too, and "Clock" has a question.
+fn typed() -> Arc<FakeFloor> {
+    let floor = office();
+    let list = todos(&[
+        (1, "Clock", TodoStatus::InProgress, None, Some(1)),
+        (2, "Done", TodoStatus::Completed, None, Some(1)),
+        (3, "Part", TodoStatus::Completed, Some(2), Some(1)),
+        (4, "Plan", TodoStatus::Pending, None, Some(1)),
+    ]);
+    floor.change(|view| view.todos = list.into());
+    floor.submit(1);
+    floor.submit(2);
+    floor.mail(1, None, "News", text("Text"), NOON);
+    let about = |todo: u32, subject: &str, form: MailForm, at: i64| {
+        let author = MailAuthor::Agent {
+            id: agent_id(1),
+            name: "Ada".into(),
+        };
+        let topic = Topic::Todo(TodoId::new(todo).unwrap());
+        let tree = floor.view().todos.clone();
+        floor.change_office(|tickets, mails| {
+            let mail = mails.send(subject.into(), Some(topic), form, Vec::new(), author, at);
+            let mut ended = ended_work(tickets, &tree).into_iter();
+            if let Some(work) = ended.find(|work| work.topic == topic) {
+                mails.end_report(&work, Some(mail.unwrap()));
+            }
+        });
+    };
+    about(2, "Done", asks("All is done. Is it good?"), NOON + 1);
+    floor.mail(1, None, "Open", asks("Which one?"), NOON + 2);
+    let answered = floor.mail(2, None, "Answered", asks("This one?"), NOON + 3);
+    floor.answer(answered, text("Yes"), NOON + 4).unwrap();
+    about(1, "Clock", asks("Can I bring it in?"), NOON + 5);
+    about(4, "Plan", text("I start later."), NOON + 6);
+    floor
+}
+
+#[test]
+fn the_filter_shows_the_chosen_types() {
+    let floor = typed();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_mail();
+    let all = ["Plan", "Clock", "Answered", "Open", "Done", "News"];
+    assert_eq!(desktop.items(ROW), all);
+    let types: [(&str, &[&str]); 4] = [
+        ("Work", &["Clock"]),
+        ("Reports", &["Done"]),
+        ("Questions", &["Answered", "Open"]),
+        ("Updates", &["Plan", "News"]),
+    ];
+    for (name, mails) in types {
+        desktop.press(FILTER, "");
+        let names = ["All", "Work", "Reports", "Questions", "Updates"];
+        assert_eq!(desktop.items(CHOICE), names);
+        desktop.press(CHOICE, name);
+        desktop.key(Key::KEY_ESCAPE);
+        assert_eq!(desktop.items(ROW), mails, "{name}");
+        desktop.press(FILTER, "");
+        desktop.press(CHOICE, "All");
+        desktop.key(Key::KEY_ESCAPE);
+        assert_eq!(desktop.items(ROW), all);
+    }
+
+    // The list stays open for more types, and one of them is enough.
+    desktop.press(FILTER, "");
+    desktop.press(CHOICE, "Questions");
+    desktop.press(CHOICE, "Work");
+    desktop.sees(&[
+        "[x] Work",
+        "[ ] Reports",
+        "[x] Questions",
+        "Work, Questions",
+    ]);
+    // A click outside closes only the list, and the button there does not take it. Escape does the same.
+    let reply = desktop.find("Reply").unwrap().center();
+    desktop.click_at(reply);
+    assert!(desktop.items(CHOICE).is_empty() && !desktop.shows("Reply to"));
+    assert_eq!(desktop.items(ROW), ["Clock", "Answered", "Open"]);
+    desktop.press(FILTER, "");
+    desktop.key(Key::KEY_ESCAPE);
+    assert!(desktop.is_mail() && desktop.items(CHOICE).is_empty());
+
+    // The filter stays after another window, and after the window closes.
+    desktop.press(ROW, "Clock");
+    desktop.go("Show work", "");
+    desktop.go("< Mail", "");
+    assert_eq!(desktop.items(ROW), ["Clock", "Answered", "Open"]);
+    desktop.key(Key::KEY_ESCAPE);
+    desktop.open_mail();
+    assert_eq!(desktop.items(ROW), ["Clock", "Answered", "Open"]);
+}
+
+#[test]
+fn the_filter_keeps_the_open_mail_and_reads_no_other() {
+    let floor = office();
+    floor.mail(1, None, "Old", asks("Which one?"), NOON);
+    floor.mail(1, None, "Open", text("The open mail"), NOON + 1);
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_mail();
+    assert_eq!(mails(&floor), 1);
+    desktop.press(FILTER, "");
+    desktop.press(CHOICE, "Questions");
+    desktop.key(Key::KEY_ESCAPE);
+    assert_eq!(desktop.items(ROW), ["Old"]);
+    desktop.sees(&["The open mail"]);
+    // The archive does not open another mail either.
+    desktop.press("Archive", "");
+    desktop.frame();
+    desktop.sees(&["The open mail", "Unarchive"]);
+    assert_eq!(mails(&floor), 1);
+
+    desktop.press(FILTER, "");
+    desktop.press(CHOICE, "Questions");
+    desktop.press(CHOICE, "Work");
+    desktop.key(Key::KEY_ESCAPE);
+    desktop.sees(&["No matching mail.", "The open mail"]);
+    desktop.press(FILTER, "");
+    desktop.press(CHOICE, "All");
+    desktop.key(Key::KEY_ESCAPE);
+    desktop.press(ROW, "Old");
+    desktop.press("Archive", "");
+    desktop.frame();
+    desktop.sees(&["All mail is archived."]);
 }
 
 #[test]
