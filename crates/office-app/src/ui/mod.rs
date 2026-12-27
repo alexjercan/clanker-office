@@ -25,6 +25,7 @@ pub mod lounge;
 pub mod mails;
 pub mod markdown;
 pub mod menu;
+pub mod microphone;
 pub mod notice;
 pub mod paper;
 pub mod picker;
@@ -53,6 +54,7 @@ use crate::sound::{Heard, Track};
 use canvas::{BLACK, Canvas, Color, Draw, Picture, Point, Rect, Shade};
 use clock::Clock;
 use controls::Control;
+use microphone::Microphone;
 use refs::Reference;
 use tooltip::Tooltip;
 
@@ -161,6 +163,7 @@ pub struct Ui {
     pub listens: Option<Track>,
     /// The place of this sound. The window sets it before the frame.
     pub heard: Option<Heard>,
+    pub microphone: Microphone,
     /// The card of the reference at the pointer. It is in front of all windows.
     pub card: Tooltip,
     /// The reference that the user clicked. Its window opens.

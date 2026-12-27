@@ -305,6 +305,12 @@ fn reply_mention(stage: &mut Stage) {
     stage.steps.push(Step::Text(" @"));
 }
 
+fn reply_recording(stage: &mut Stage) {
+    reply(stage);
+    stage.press("Mic");
+    stage.steps.push(Step::Hear("and please add the time zone"));
+}
+
 fn reply_long(stage: &mut Stage) {
     reply(stage);
     for _ in 0..8 {
@@ -490,6 +496,7 @@ pub const MAIL_SCENES: &[Scene] = themes! {
     "v2-mail-reply-empty", reply_empty, TEAM;
     "v2-mail-reply-preview", reply_preview, TEAM;
     "v2-mail-reply-mention", reply_mention, TEAM;
+    "v2-mail-reply-recording", reply_recording, TEAM;
     "v2-mail-reply-long", reply_long, TEAM;
     "v2-mail-reply-error", reply_error, TEAM;
     "v2-mail-sent", sent, TEAM;

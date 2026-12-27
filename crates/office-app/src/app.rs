@@ -121,13 +121,7 @@ impl Floor {
 
     /// Take the news of the engine, and move the employees. A meeting goes on without its window. Returns
     /// the sounds, for the active floor.
-    fn update(
-        &mut self,
-        seconds: f32,
-        elapsed: f64,
-        settings: &dyn SettingsApi,
-        is_active: bool,
-    ) -> Vec<Cue> {
+    fn update(&mut self, seconds: f32, elapsed: f64, is_active: bool) -> Vec<Cue> {
         let mut cues = Vec::new();
         let view = self.api.view();
         if !Arc::ptr_eq(&view.machines, &self.view.machines) {
@@ -152,7 +146,7 @@ impl Floor {
         }
         if call == Some(Gathering::Break) {
             // There is nothing to read, so show the room.
-            self.close_prop(settings);
+            self.prop = None;
         }
         self.sim.update(seconds);
         if call.is_some() {
@@ -180,17 +174,6 @@ impl Floor {
         cues
     }
 
-    fn close_prop(&mut self, settings: &dyn SettingsApi) {
-        if let Some(prop) = self.prop.take() {
-            let place = computer::Place {
-                floor: &*self.api,
-                settings,
-                view: &self.view,
-            };
-            prop.close(&place, &mut self.memory);
-        }
-    }
-
     /// The window that the user sees, and not the one behind a computer.
     fn open_prop(&self) -> Option<&Prop> {
         self.prop.as_ref().filter(|_| self.computer.is_none())
@@ -203,7 +186,7 @@ impl Floor {
         if let Some(mut computer) = self.computer.take() {
             computer.close(settings);
         }
-        self.close_prop(settings);
+        self.prop = None;
         self.approval = None;
         self.clock = None;
         self.sim.hold_toast(None);
@@ -425,6 +408,8 @@ impl App {
                 || floor.bubble.is_some()
                 || floor.has_window()
         }) || self.has_start_window()
+            // The next frame ends the recording of a closed window.
+            || self.ui.microphone.is_active()
     }
 
     /// Go to a live floor at once. The windows of the old floor close.
@@ -464,7 +449,7 @@ impl App {
         let mut notices = self.office.drain_notices();
         for (id, floor) in &mut self.floors {
             let is_active = self.active == Some(*id);
-            let cues = floor.update(seconds, elapsed, &*self.settings, is_active);
+            let cues = floor.update(seconds, elapsed, is_active);
             if is_active {
                 self.cues.extend(cues);
             }
@@ -532,6 +517,7 @@ impl App {
         }
         self.draw_banner();
         self.notices.update(&mut self.ui);
+        self.ui.microphone.end_frame(&*self.settings);
         let pointer = self.ui.input.pointer();
         let card = std::mem::take(&mut self.ui.card);
         let shown = if card.is_empty() { &tooltip } else { &card };
@@ -668,7 +654,7 @@ impl App {
                 computer.close(&*self.settings);
             }
             match next {
-                computer::Next::Close => floor.close_prop(&*self.settings),
+                computer::Next::Close => floor.prop = None,
                 computer::Next::Go(seat, go) => {
                     let prop = floor.prop.take();
                     let prop = Prop::from_computer(prop, &place, &mut floor.memory, seat, go);
@@ -686,9 +672,7 @@ impl App {
                 view: &floor.view,
             };
             let next = prop.update(&mut self.ui, &place, &floor.sim, &mut floor.memory);
-            if matches!(next, Next::Close | Next::OnlyComputer(_)) {
-                prop.close(&place, &mut floor.memory);
-            } else {
+            if !matches!(next, Next::Close | Next::OnlyComputer(_)) {
                 floor.prop = Some(prop);
             }
             let seat = match next {

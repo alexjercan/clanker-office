@@ -13,6 +13,7 @@ use super::canvas::Rect;
 use super::controls::{ButtonKind, FIELD_PAD};
 use super::document::{CHIP_ROWS, ChipAction, Chips, Document, File, Paper, is_image};
 use super::editor::Editor;
+use super::microphone::{MIC, Voice};
 use super::picker::{self, Picker};
 use super::todos::take_row;
 use super::{GAP, Ui, columns};
@@ -119,7 +120,7 @@ pub struct Held {
 }
 
 /// What the owner of the editor wants of it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Task<'a> {
     /// The button at the end.
     pub submit: &'a str,
@@ -127,6 +128,7 @@ pub struct Task<'a> {
     pub is_busy: bool,
     /// The user can also attach its files.
     pub printer: &'a PrinterView,
+    pub voice: Voice<'a>,
 }
 
 #[derive(Debug, Default)]
@@ -389,6 +391,7 @@ impl Composer {
         task: Task,
         mut report: impl FnMut(String),
     ) -> Option<Answer> {
+        self.listen(ui, task.voice, &mut report);
         if task.is_busy {
             // The picture stays, but no control works.
             let accept = std::mem::take(&mut ui.accept);
@@ -400,6 +403,15 @@ impl Composer {
             return None;
         }
         self.draw(ui, area, task, &mut report)
+    }
+
+    /// Take the spoken text. Call it in each frame, also while the file browser is open.
+    pub fn listen(&mut self, ui: &mut Ui, voice: Voice, report: &mut impl FnMut(String)) {
+        let length = self.body.len();
+        if let Some(problem) = voice.poll(ui, &mut self.body_edit, &mut self.body) {
+            report(problem);
+        }
+        self.changed |= self.body.len() != length;
     }
 
     /// The file browser covers everything else. Returns false if it is not open.
@@ -468,7 +480,7 @@ impl Composer {
         let title = &mut self.title_edit;
         ui.line_field(TITLE, title, &mut self.title, row, "");
         let row = take_row(&mut space, button, gap);
-        let writes = self.draw_modes(ui, DESCRIPTION, row);
+        let writes = self.draw_modes(ui, DESCRIPTION, row, task.voice, report);
 
         let buttons = Rect {
             y: space.bottom() - button,
@@ -565,13 +577,14 @@ impl Composer {
         area: Rect,
         label: &str,
         is_busy: bool,
+        voice: Voice,
         report: &mut impl FnMut(String),
     ) {
         let accept = ui.accept;
         ui.accept &= !is_busy;
         let mut space = area;
         let row = take_row(&mut space, ui.button_height() as f32, GAP as f32);
-        let writes = self.draw_modes(ui, label, row);
+        let writes = self.draw_modes(ui, label, row, voice, report);
         // Before the field, so that it gets the first keys.
         if !ui.input.clicked() && std::mem::take(&mut self.takes_focus) {
             self.body_edit.focus(ui.clock.elapsed);
@@ -615,7 +628,14 @@ impl Composer {
     }
 
     /// Returns true if the user wants to write now.
-    fn draw_modes(&mut self, ui: &mut Ui, label: &str, row: Rect) -> bool {
+    fn draw_modes(
+        &mut self,
+        ui: &mut Ui,
+        label: &str,
+        row: Rect,
+        voice: Voice,
+        report: &mut impl FnMut(String),
+    ) -> bool {
         let mut writes = false;
         let muted = ui.theme.muted;
         let mut right = row.right();
@@ -632,6 +652,12 @@ impl Composer {
                 self.body_edit.focused = false;
                 writes = mode == Mode::Write;
             }
+        }
+        let place = ui.from_right(&mut right, row.y, MIC);
+        if let Some(message) = voice.button(ui, place) {
+            report(message);
+            // The user can write on after the click.
+            writes = self.mode == Mode::Write;
         }
         let width = right - row.x;
         ui.label(label, Rect { width, ..row }, muted);
@@ -831,8 +857,10 @@ impl Composer {
         let cancels = ui.button(CANCEL, "", place, is_free, ButtonKind::Plain);
         let mut right = row.right();
         let place = ui.from_right(&mut right, row.y, task.submit);
-        let is_ready = is_free && !self.title.trim().is_empty();
-        let submits = ui.button(task.submit, "", place, is_ready, ButtonKind::Primary);
+        let has_title = !self.title.trim().is_empty();
+        let is_ready = is_free && has_title && task.voice.can_submit(ui, true);
+        let clicked = ui.button(task.submit, "", place, is_ready, ButtonKind::Primary);
+        let submits = task.voice.submit(ui, clicked) && has_title;
         if cancels {
             Some(Answer::Cancel)
         } else {

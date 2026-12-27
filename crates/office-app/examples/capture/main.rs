@@ -56,7 +56,7 @@ use crate::back::BACK_SCENES;
 use crate::coffee::COFFEE_SCENES;
 use crate::common::{agent, agent_id};
 use crate::compare::{Comparison, Reference};
-use crate::computer::{COMPUTER_SCENES, LARGE};
+use crate::computer::{COMPUTER_SCENES, FORM_SCENES, LARGE};
 use crate::depth::DEPTH_SCENES;
 use crate::dialogs::DIALOG_SCENES;
 use crate::directory::{DIRECTORY_SCENES, FIRST_START};
@@ -737,6 +737,7 @@ fn all_scenes() -> impl Iterator<Item = &'static Scene> {
         .chain(WORK_SCENES)
         .chain(DEPTH_SCENES)
         .chain(TAG_SCENES)
+        .chain(FORM_SCENES)
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -788,7 +789,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             .chain(REFERENCE_SCENES)
             .chain(WORK_SCENES)
             .chain(DEPTH_SCENES)
-            .chain(TAG_SCENES);
+            .chain(TAG_SCENES)
+            .chain(FORM_SCENES);
         if new_scenes.any(|new| new.name == scene.name) {
             if !is_fit {
                 let mut shot = Shot::new(&studio, scene, Layout::Second);

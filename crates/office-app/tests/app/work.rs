@@ -107,13 +107,13 @@ fn office() -> Arc<FakeFloor> {
     floor
 }
 
-fn ready() -> Arc<FakeFloor> {
+pub fn ready() -> Arc<FakeFloor> {
     let floor = office();
     floor.submit(4);
     floor
 }
 
-fn work(floor: &FakeFloor, id: u32) -> WorkRecord {
+pub fn work(floor: &FakeFloor, id: u32) -> WorkRecord {
     let view = floor.view();
     let todo = view.todos.get(todo(id)).unwrap();
     todo.record.work.clone().expect("the to-do has work")
@@ -140,7 +140,7 @@ fn comment(floor: &FakeFloor, side: LineSide, line: u32, line_text: &str, text: 
 }
 
 impl Desktop {
-    fn open_work(&mut self) {
+    pub fn open_work(&mut self) {
         self.key(Key::KEY_ONE);
         self.press(WORK, "");
         self.point(OUTSIDE);

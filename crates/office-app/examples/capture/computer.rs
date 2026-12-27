@@ -266,6 +266,12 @@ fn settings(stage: &mut Stage) {
     stage.steps.push(SETTINGS);
 }
 
+fn settings_recording(stage: &mut Stage) {
+    settings(stage);
+    stage.press("Mic");
+    stage.steps.push(Step::Hear("Test each change"));
+}
+
 fn fire(stage: &mut Stage) {
     settings(stage);
     stage.click(160.0, 448.0);
@@ -930,6 +936,12 @@ macro_rules! themes {
     };
 }
 pub(crate) use themes;
+
+/// They are new in version 2.
+pub const FORM_SCENES: &[Scene] = themes! {
+    "v2-settings", settings, ADA;
+    "v2-settings-recording", settings_recording, ADA;
+};
 
 pub const COMPUTER_SCENES: &[Scene] = themes! {
     "computer-away", away, ADA_BOB;

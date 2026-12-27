@@ -17,7 +17,7 @@ const SEND_BACK: (u32, u32) = (718, 448);
 const APPROVE: (u32, u32) = (790, 448);
 /// The first new line of the file.
 const NEW_LINE: (u32, u32) = (500, 206);
-const ADD_COMMENT: (u32, u32) = (758, 293);
+const ADD_COMMENT: (u32, u32) = (758, 305);
 /// The to-do in the list of the whiteboard, and the button of its form.
 const TODO: (u32, u32) = (250, 69);
 const SHOW_WORK: (u32, u32) = (759, 421);

@@ -659,7 +659,7 @@ A menu opens upward if there is no space below. It scrolls after 8 rows.
 | Left | Thinking | One button for each level of the model |
 | Right | Auto-compact at | Default 250K. Placeholder "Off" |
 | Right | Auto-claim to-dos | Toggle `[ ]` or `[x]` |
-| Right | Instructions | Menu "Use a preset..." (Team Lead, Engineer, Reviewer, and user or project presets) and an area "What this agent does" |
+| Right | Instructions | Menu "Use a preset..." (Team Lead, Engineer, Reviewer, and user or project presets), Mic (section 16), and an area "What this agent does" |
 | Right | Skills (N) | Checklist. A missing file has the suffix " (file is missing)" |
 
 The primary button is Hire. Messages: "Enter a name.", "Select a harness, a
@@ -783,7 +783,7 @@ in the editor.
 The editor title is "To-do #N", "New to-do", or "New subtask of #N". Fields:
 Title ("What to do", one line, maximum 256 bytes), Status (5 choices), Priority (4
 choices), Assigned to (a box with a list of the names and "Nobody"), Tags ("Add a tag"), and
-Description ("Details for the agent").
+Description ("Details for the agent") with Mic (section 16).
 
 | Priority | Color keys |
 | --- | --- |
@@ -1451,7 +1451,7 @@ with the kind and the number, for example `Todo #33`. It uses one column more th
 | Any window | Back button of the mouse | Go back one window. The first window stays |
 | Startup directory | Escape | Keep, if an evict question shows. The screen does not close |
 | Composer | Enter / Shift+Enter | Send / new line |
-| Composer | Ctrl+R | Start or stop dictation |
+| Each box with Mic | Ctrl+R | Start or stop dictation |
 | Computer history | PageUp, PageDown, wheel | Scroll |
 | Work page | Up, Down | Select a changed file |
 | Work page | PageUp, PageDown, wheel | Scroll the file |
@@ -1557,7 +1557,7 @@ the ticket or gave no result, the last tab is Declined or "Needs you".
 
 ### 12.4 Editor
 
-"New ticket" and Edit show the same form: Title, Description with "Write" and
+"New ticket" and Edit show the same form: Title, Description with Mic (section 16), "Write" and
 "Preview", the attachments with `x`, "Attach...", Cancel, and "Create ticket" or Save.
 The button needs a title. While the engine copies the files, the form is disabled. An
 error shows at the bottom of the window, and the form stays. The draft stays in memory
@@ -1645,7 +1645,7 @@ of the list is then selected. While a reply is open, there is no "Delete...".
 ### 13.4 Reply
 
 Reply opens a big field above the messages, and the user scrolls down to read them. It is
-the editor of section 12.4 without a title: "Reply to <name>", Write, Preview, the text,
+the editor of section 12.4 without a title: "Reply to <name>", Mic, Write, Preview, the text,
 the files, "Attach...", Cancel and Send (primary).
 
 - `@`, a drop of files and a paste of an image work as in the ticket form. A drop without
@@ -1727,11 +1727,11 @@ reads the changes again 2 seconds after the last answer, on another thread.
 
 **Review.** Only if the work is ready for review:
 
-- A click on a line opens a box below it, with Cancel and "Add comment". A comment is on the
+- A click on a line opens a box below it, with Mic (section 16), Cancel and "Add comment". A comment is on the
   disk at once. The user has Edit and Delete until it is sent.
 - A comment has the name, the time and the text. The answers are below it. If its line is
   gone, the comment is at the top of the file with the old line in `muted`.
-- "Send back..." opens a big field with Cancel and "Send back". The text can be empty if
+- "Send back..." opens a big field with Cancel, Mic and "Send back". The text can be empty if
   there are new comments.
 - Approve (primary). With new comments, the question is "Approve without the new comments?".
 
@@ -1740,3 +1740,21 @@ open, the stamp falls on it in 0.32 seconds. Work that was approved before shows
 rest. A text that is not saved stays in memory if the window closes.
 
 A mail about a to-do with work has the button "Show work".
+
+## 16. Mic
+
+These boxes have a Mic button: the message to an employee, a free answer, the coffee table, the
+ticket form, the reply to a mail, the description of a to-do, a comment on a line, "Send back...", and
+the instructions of an employee. Fields with one line, tags and filters have none.
+
+- A click records, and the button is a red Rec. The spoken text goes to the end of the box. The next
+  click stops. The button is then "..." until the last text is there. Ctrl+R does the same.
+- The buttons Send, "Create ticket", Add, Save, "Add comment", "Send back" and Hire also work while it
+  records. They stop the recording, wait for the last text, and then submit the box. After an error, or
+  if nobody spoke, the box stays open. The coffee table and the message to an employee do this only
+  for Enter.
+- "Create ticket" and Add still need a title.
+- An error shows at the place for the errors of the window.
+- If the box goes away, also by a change of the tab, the recording stops and its last text is lost.
+  The text that is in the box follows the rules of the box. While a comment records, a click on
+  another line does nothing.

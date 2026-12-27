@@ -16,7 +16,8 @@ use super::cards::MUTED_FADE;
 use super::clock::TimeFormat;
 use super::computer::Place;
 use super::controls::{ButtonKind, FIELD_PAD, LIST_BAR_SPACE, Scroll};
-use super::editor::Editor;
+use super::editor::{Editor, FIELD_HEIGHT};
+use super::microphone::{Field, MIC, Voice};
 use super::todos::{self, take_row};
 use super::{GAP, Ui, columns};
 use crate::input::Key;
@@ -327,6 +328,8 @@ enum Act {
     Delete(CommentId),
     Cancel,
     Save,
+    /// Show this in place of the last problem.
+    Say(String),
 }
 
 /// One box below a line.
@@ -611,7 +614,7 @@ impl Work {
         self.draw_list(ui, &view, agent, left);
         let writes = is_ready && self.letter().is_some();
         if writes {
-            self.draw_letter(ui, right);
+            self.draw_letter(ui, place, right);
         } else {
             self.draw_file(ui, place, todo, work, right);
         }
@@ -966,7 +969,7 @@ impl Work {
     }
 
     /// The box for the text to the agent.
-    fn draw_letter(&mut self, ui: &mut Ui, area: Rect) {
+    fn draw_letter(&mut self, ui: &mut Ui, place: &Place, area: Rect) {
         let is_busy = self.sending.is_some();
         let bar = draw_frame(ui, area);
         let color = ui.theme.term_strong;
@@ -983,7 +986,10 @@ impl Work {
         let elapsed = ui.clock.elapsed;
         let accept = ui.accept;
         ui.accept &= !is_busy;
-        if let Some(Letter { text, editor }) = self.letter() {
+        let mut problem = None;
+        let todo = self.todo;
+        if let (Some(todo), Some(Letter { text, editor })) = (todo, self.letter()) {
+            problem = Voice::new(place.settings, Field::SendBack(todo)).poll(ui, editor, text);
             // The only field of the page.
             if !editor.focused && !ui.input.clicked() {
                 editor.focus(elapsed);
@@ -991,6 +997,9 @@ impl Work {
             ui.text_field(SEND_BACK, editor, text, field, "");
         }
         ui.accept = accept;
+        if problem.is_some() {
+            self.problem = problem;
+        }
     }
 
     fn draw_file(
@@ -1091,6 +1100,13 @@ impl Work {
             })
         };
         note = note.filter(|note| is_here(&note.place));
+        let id = todo.map(Todo::id);
+        let voice = id.map(|id| Voice::new(floor.settings, Field::Comment(id)));
+        if let (Some(voice), Some(note)) = (voice, &mut note)
+            && let Some(problem) = voice.poll(ui, &mut note.editor, &mut note.text)
+        {
+            self.problem = Some(problem);
+        }
 
         let sheet = &mut self.sheet;
         let numbers = match self.mode {
@@ -1199,7 +1215,8 @@ impl Work {
                     Item::Card(card) => draw_card(ui, card, place),
                     Item::Editor => note
                         .as_mut()
-                        .and_then(|note| draw_editor(ui, note, place, is_busy)),
+                        .zip(voice)
+                        .and_then(|(note, voice)| draw_editor(ui, note, place, is_busy, voice)),
                 };
                 act = new.or(act);
             }
@@ -1208,9 +1225,21 @@ impl Work {
         let clicked = clicked.and_then(|line| place_of(choice, file, line));
         drop(blocks);
 
-        let Some(todo) = todo.map(Todo::id) else {
+        let (Some(todo), Some(voice)) = (id, voice) else {
             return;
         };
+        // The box can be out of view when the last text arrives.
+        let saves = voice.submit(ui, matches!(act, Some(Act::Save)));
+        let has_text = note
+            .as_ref()
+            .is_some_and(|note| !note.text.trim().is_empty());
+        if saves && has_text {
+            act = Some(Act::Save);
+        } else if matches!(act, Some(Act::Save)) {
+            act = None;
+        }
+        // Another line must not take the box while it records.
+        let is_free = !voice.is_active(ui);
         let elapsed = ui.clock.elapsed;
         let draft = self.drafts.entry(todo).or_default();
         if note.is_some() {
@@ -1222,7 +1251,7 @@ impl Work {
         match act {
             Some(Act::Edit(id)) => {
                 let comment = work.and_then(|work| work.comment(id));
-                if let (Some(comment), true) = (comment, can_open(draft)) {
+                if let (Some(comment), true) = (comment, is_free && can_open(draft)) {
                     draft.note = Some(Note {
                         comment: Some(id),
                         place: comment.place.clone(),
@@ -1243,6 +1272,7 @@ impl Work {
                 draft.note = None;
                 self.problem = None;
             }
+            Some(Act::Say(text)) => self.problem = Some(text).filter(|text| !text.is_empty()),
             Some(Act::Save) => {
                 if let Some(Note {
                     comment,
@@ -1262,7 +1292,7 @@ impl Work {
                 }
             }
             None => {
-                if let (Some(place), true) = (clicked, can_open(draft)) {
+                if let (Some(place), true) = (clicked, is_free && can_open(draft)) {
                     draft.note = Some(Note {
                         comment: None,
                         place,
@@ -1296,10 +1326,19 @@ impl Work {
         };
         if let Some(letter) = self.letter() {
             let text = letter.text.clone();
-            let can_send =
-                is_free && (!text.trim().is_empty() || work.unsent(true).next().is_some());
+            let voice = Voice::new(place.settings, Field::SendBack(todo));
+            let is_ready = !text.trim().is_empty() || work.unsent(true).next().is_some();
+            let can_send = is_free && voice.can_submit(ui, is_ready);
             let area = ui.from_right(&mut right, row.y, SEND_BACK);
-            let sends = ui.button(SEND_BACK, "", area, can_send, ButtonKind::Primary);
+            let clicked = ui.button(SEND_BACK, "", area, can_send, ButtonKind::Primary);
+            let area = ui.from_right(&mut right, row.y, MIC);
+            let accept = ui.accept;
+            ui.accept &= is_free;
+            if let Some(text) = voice.button(ui, area) {
+                self.problem = Some(text).filter(|text| !text.is_empty());
+            }
+            ui.accept = accept;
+            let sends = voice.submit(ui, clicked) && is_ready;
             if cancel(ui) {
                 self.problem = None;
                 if let Some(draft) = self.drafts.get_mut(&todo) {
@@ -1334,6 +1373,8 @@ impl Work {
         if approves {
             // Also a text that is still in the open box.
             let has_note = self.note().is_some_and(|note| !note.text.trim().is_empty());
+            let voice = Voice::new(place.settings, Field::Comment(todo));
+            let has_note = has_note || voice.is_active(ui);
             let is_new = has_note || work.unsent(true).next().is_some();
             if is_new && !self.confirms {
                 self.confirms = true;
@@ -1570,7 +1611,8 @@ fn field_height(ui: &Ui, text: &str, width: i32) -> i32 {
     // The caret can be on a new line.
     let rows = ui.row_count(text, inside) + i32::from(text.ends_with('\n'));
     let rows = rows.clamp(*FIELD_ROWS.start(), *FIELD_ROWS.end());
-    rows * ui.line + 2 * (ui.border + FIELD_PAD)
+    // The editor shows its first row in this height.
+    FIELD_HEIGHT + (rows - 1) * ui.line
 }
 
 fn editor_height(ui: &Ui, text: &str, width: i32) -> i32 {
@@ -1578,7 +1620,13 @@ fn editor_height(ui: &Ui, text: &str, width: i32) -> i32 {
     field_height(ui, text, width) + FIELD_PAD + small_height(ui) + frame
 }
 
-fn draw_editor(ui: &mut Ui, note: &mut Note, area: Rect, is_busy: bool) -> Option<Act> {
+fn draw_editor(
+    ui: &mut Ui,
+    note: &mut Note,
+    area: Rect,
+    is_busy: bool,
+    voice: Voice,
+) -> Option<Act> {
     let margin = NOTE_MARGIN as f32;
     let height = field_height(ui, &note.text, area.width as i32) as f32;
     let area = Rect {
@@ -1605,13 +1653,19 @@ fn draw_editor(ui: &mut Ui, note: &mut Note, area: Rect, is_busy: bool) -> Optio
         ..ui.from_right(&mut right, y, label)
     };
     let has_text = !note.text.trim().is_empty();
-    let saves = ui.button(label, "", place, has_text, ButtonKind::Primary);
+    let can_save = voice.can_submit(ui, has_text);
+    let saves = ui.button(label, "", place, can_save, ButtonKind::Primary);
     let cancels = small_button(ui, CANCEL, &mut right, y, ButtonKind::Plain);
+    let place = Rect {
+        height: small_height(ui) as f32,
+        ..ui.from_right(&mut right, y, MIC)
+    };
+    let said = voice.button(ui, place);
     ui.accept = accept;
     if saves {
         Some(Act::Save)
     } else {
-        cancels.then_some(Act::Cancel)
+        cancels.then_some(Act::Cancel).or(said.map(Act::Say))
     }
 }
 

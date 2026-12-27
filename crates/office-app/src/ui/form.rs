@@ -12,6 +12,7 @@ use office_core::models::Model;
 use super::canvas::{Color, Rect, Shade};
 use super::controls::{FIELD_PAD, LIST_BAR_SPACE};
 use super::editor::{Editor, FIELD_HEIGHT};
+use super::microphone::{MIC, Voice};
 use super::scroll::Drag;
 use super::{GAP, Ui, columns, menu};
 use crate::input::Key;
@@ -346,8 +347,14 @@ impl Form {
         order[next].focus(elapsed);
     }
 
+    /// Take the spoken text of the instructions. Returns a problem.
+    pub fn listen(&mut self, ui: &mut Ui, voice: Voice) -> Option<String> {
+        voice.poll(ui, &mut self.prompt_edit, &mut self.prompt)
+    }
+
     /// The same form hires and edits. `agent` is `None` for a new agent. Only a new agent can choose its
     /// name, look, and harness. A menu can cover other parts of the screen.
+    /// Returns the new text of the message line after a click on the microphone.
     pub fn update(
         &mut self,
         ui: &mut Ui,
@@ -355,7 +362,8 @@ impl Form {
         agent: Option<&AgentSummary>,
         area: Rect,
         screen: Rect,
-    ) {
+        voice: Voice,
+    ) -> Option<String> {
         let (line, gap) = (ui.line, GAP as f32);
         let row = (line + 2 * FIELD_PAD) as f32;
         let picture = PORTRAIT * ui.scale;
@@ -446,7 +454,14 @@ impl Form {
         if ui.is_clicked(AUTO_CLAIM, "", toggle) {
             self.auto_claim = !self.auto_claim;
         }
-        let preset_box = right.row(ui, INSTRUCTIONS, row);
+        let mut preset_box = right.row(ui, INSTRUCTIONS, row);
+        let mut end = preset_box.right();
+        let microphone = Rect {
+            height: row,
+            ..ui.from_right(&mut end, preset_box.y, MIC)
+        };
+        preset_box.width = end - preset_box.x;
+        let said = voice.button(ui, microphone);
         self.select_box(
             ui,
             PRESET,
@@ -490,6 +505,7 @@ impl Form {
             };
             self.update_menu(ui, source, menu, place, screen);
         }
+        said
     }
 
     fn select_box(

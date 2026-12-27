@@ -206,6 +206,12 @@ fn write_comment(stage: &mut Stage) {
     stage.move_to(5.0, 5.0);
 }
 
+fn comment_recording(stage: &mut Stage) {
+    write_comment(stage);
+    stage.press("Mic");
+    stage.steps.push(Step::Hear("And add a test"));
+}
+
 fn answer(stage: &mut Stage) {
     submitted(stage);
     let line = place(LineSide::New, 43, "        let now = self.time.local();");
@@ -245,6 +251,12 @@ fn send_back(stage: &mut Stage) {
         stage.steps.push(Step::Text(text));
         stage.steps.push(Step::NewLine);
     }
+}
+
+fn back_recording(stage: &mut Stage) {
+    send_back(stage);
+    stage.press("Mic");
+    stage.steps.push(Step::Hear("check it with a large window"));
 }
 
 fn confirm(stage: &mut Stage) {
@@ -493,9 +505,11 @@ pub const WORK_SCENES: &[Scene] = themes! {
     "v2-work-in-progress", in_progress, ROOM;
     "v2-work-ready", ready, ROOM;
     "v2-work-comment", write_comment, ROOM;
+    "v2-work-comment-recording", comment_recording, ROOM;
     "v2-work-answered", answered, ROOM;
     "v2-work-lost-line", lost_line, ROOM;
     "v2-work-send-back", send_back, ROOM;
+    "v2-work-send-back-recording", back_recording, ROOM;
     "v2-work-confirm", confirm, ROOM;
     "v2-work-failed", failed, ROOM;
     "v2-work-stamp-falls", stamp_falls, ROOM;

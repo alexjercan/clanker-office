@@ -21,6 +21,7 @@ use super::controls::{ButtonKind, ListState, Scroll};
 use super::document::{ChipAction, Chips, Document, File, Paper};
 use super::mails::{self, REPLY};
 use super::menu::Menu;
+use super::microphone::{Field, Voice};
 use super::prop::{Frame, Go, Message, agent_name, agents_by_desk};
 use super::refs::Library;
 use super::todos::{self, take_row};
@@ -709,6 +710,7 @@ impl Tickets {
             submit: if id.is_none() { CREATE } else { SAVE },
             is_busy: draft.saving.is_some(),
             printer: &place.view.printer,
+            voice: Voice::new(place.settings, Field::Ticket(id)),
         };
         let answer = draft
             .composer

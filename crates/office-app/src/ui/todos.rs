@@ -10,6 +10,7 @@ use super::computer::Place;
 use super::controls::{ButtonKind, FIELD_PAD, LIST_BAR_SPACE, ListState, Pill, Scroll};
 use super::editor::Editor;
 use super::menu::Menu;
+use super::microphone::{Field, MIC, Voice};
 use super::prop::{Frame, Go, Message, agent_name, agents_by_desk};
 use super::tags::{self, TagField};
 use super::tickets::ticket_of;
@@ -109,7 +110,7 @@ impl Fields {
 
 /// What the form shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Subject {
+pub enum Subject {
     #[default]
     Nothing,
     Todo(TodoId),
@@ -674,6 +675,12 @@ impl Board {
         if let Some(todo) = todo {
             self.form.refresh(todo);
         }
+        let voice = Voice::new(frame.place.settings, Field::Todo(self.form.subject));
+        let form = &mut self.form;
+        let description = &mut form.fields.description;
+        if let Some(problem) = voice.poll(ui, &mut form.description, description) {
+            frame.message.error(problem);
+        }
         let fields = &mut self.form.fields;
         // The agent of a new to-do can be gone.
         let place = frame.place;
@@ -702,7 +709,7 @@ impl Board {
             ui.paragraph(&question, at, width, None, color);
         }
         // The labels, and all controls above the description.
-        let above = |tags| 5.0 * ui.line as f32 + field + 2.0 * button + tags + 4.0 * gap;
+        let above = |tags| 4.0 * ui.line as f32 + field + 3.0 * button + tags + 4.0 * gap;
         let least = (DESCRIPTION_ROWS * ui.line + 2 * FIELD_PAD) as f32;
         let mut tags_height = self.form.tags.height(ui, &fields.tags, space.width);
         let scrolls = above(tags_height) + least > space.height;
@@ -789,7 +796,13 @@ impl Board {
             Ok(true) => frame.message.clear(),
             Err(error) => frame.message.error(error.to_string()),
         }
-        draw_label(ui, DESCRIPTION, &mut space);
+        let row = take_row(&mut space, button, 0.0);
+        let color = ui.theme.muted;
+        ui.label(DESCRIPTION, row, color);
+        let place = ui.from_right(&mut row.right(), row.y, MIC);
+        if let Some(message) = voice.button(ui, place) {
+            frame.message.error(message);
+        }
         ui.text_field(
             DESCRIPTION,
             &mut self.form.description,
@@ -816,7 +829,7 @@ impl Board {
         if scrolls {
             ui.end_clip();
         }
-        self.draw_buttons(ui, tree, todo, buttons, frame);
+        self.draw_buttons(ui, tree, todo, buttons, frame, voice);
         Some(assignee_box)
     }
 
@@ -827,6 +840,7 @@ impl Board {
         todo: Option<&Todo>,
         row: Rect,
         frame: &mut Frame,
+        voice: Voice,
     ) {
         let mut right = row.right();
         if let Some(todo) = todo.filter(|_| self.form.confirms_delete) {
@@ -863,12 +877,17 @@ impl Board {
             Some(_) => (ADD, !self.form.fields.title.trim().is_empty()),
             None => (SAVE, self.form.has_changes()),
         };
+        // A recording cannot give a new to-do its title.
+        let can_submit = (ready || new_parent.is_none()) && voice.can_submit(ui, ready);
         let place = ui.from_right(&mut right, row.y, submit);
-        let submitted = ui.button(submit, "", place, ready, ButtonKind::Primary);
-        let enter = ui.accept && ready && self.form.title.focused && ui.input.enter();
+        let clicked = ui.button(submit, "", place, can_submit, ButtonKind::Primary);
+        let enter = ui.accept && can_submit && self.form.title.focused && ui.input.enter();
+        let submits = voice.submit(ui, clicked || enter) && ready;
         if new_parent.is_some() || self.form.has_changes() {
             let place = ui.from_right(&mut right, row.y, DISCARD);
             if ui.button(DISCARD, "", place, true, ButtonKind::Plain) {
+                // The form can stay at the same to-do.
+                voice.cancel(ui);
                 self.show(match new_parent {
                     Some(Some(parent)) => Subject::Todo(parent),
                     Some(None) => Subject::Nothing,
@@ -900,7 +919,7 @@ impl Board {
                 self.form.confirms_delete = true;
             }
         }
-        if submitted || enter {
+        if submits {
             self.save(frame);
         }
     }

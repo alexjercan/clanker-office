@@ -1,18 +1,18 @@
 //! The coffee table: the team, a retro, and a message for everybody.
 
 use office_core::agent::{AgentSummary, ProcessState};
-use office_core::api::{Command, DictationEvent, SettingsApi};
+use office_core::api::Command;
 use office_core::ids::{AgentId, TodoId};
 use office_sim::sim::{Gathering, Place as Spot, Sim};
 
 use super::canvas::Rect;
 use super::controls::{BadgeKind, ButtonKind, FIELD_PAD, Scroll};
 use super::editor::Editor;
+use super::microphone::{Field, MIC, Voice};
 use super::prop::{Frame, Go, Message as Line, agent_name, agents_by_desk};
 use super::tooltip::{return_text, state_text};
 use super::work::{self, SHOW_WORK};
 use super::{GAP, Ui, columns};
-use crate::input::Key;
 use crate::meetings::{MeetingKind, Meetings, Message, Sent};
 
 const FACE_LINES: i32 = 2;
@@ -28,9 +28,6 @@ const MESSAGE: &str = "Message";
 const BREAK: &str = "Call Break";
 const START_RETRO: &str = "Start Retro";
 const SEND: &str = "Send";
-const MIC: &str = "Mic";
-const RECORDING: &str = "Rec";
-const FINISHING: &str = "...";
 const RETURN: &str = "Return";
 const FAILED: &str = "Failed";
 const BREAK_ABOUT: &str = "Call idle employees away from their desks to the coffee table.";
@@ -81,10 +78,6 @@ pub struct Lounge {
     team: Scroll,
     retro: Composer,
     all_hands: Composer,
-    /// The microphone writes into the open message.
-    dictates: bool,
-    /// Send the message after the last text of the dictation.
-    sends_after_dictation: bool,
 }
 
 /// What the state of the microphone needs of a frame.
@@ -95,14 +88,6 @@ struct Send<'a> {
 }
 
 impl Lounge {
-    /// The window closes. Drop the rest of the recording.
-    pub fn close(&mut self, settings: &dyn SettingsApi) {
-        if std::mem::take(&mut self.dictates) {
-            settings.cancel_dictation();
-        }
-        self.sends_after_dictation = false;
-    }
-
     /// The employees walk to the table now. The window must close for a break.
     pub fn take_call(&mut self) -> Option<Gathering> {
         self.meetings.take_call()
@@ -128,10 +113,6 @@ impl Lounge {
                 next = tab;
             }
             x += width + GAP as f32;
-        }
-        if next != self.tab {
-            // The microphone writes only into a visible field.
-            self.close(place.settings);
         }
         self.tab = next;
         let window = Window {
@@ -236,47 +217,7 @@ impl Lounge {
         }
     }
 
-    /// Take the new text. Returns true if the last text arrived and the message must go now.
-    fn poll_dictation(&mut self, kind: MeetingKind, window: &mut Window) -> bool {
-        if !self.dictates {
-            return false;
-        }
-        // Read the state first. After its end, all texts are in the list.
-        let settings = window.place.settings;
-        let state = settings.dictation();
-        for event in settings.drain_dictation() {
-            match event {
-                DictationEvent::Text(text) => {
-                    let Composer { editor, draft, .. } = self.composer(kind);
-                    editor.append_dictation(draft, &text);
-                }
-                DictationEvent::Error(error) => {
-                    window.message.error(error);
-                    self.sends_after_dictation = false;
-                }
-            }
-        }
-        if state.recording || state.transcribing {
-            return false;
-        }
-        self.dictates = false;
-        std::mem::take(&mut self.sends_after_dictation) && state.heard
-    }
-
-    fn toggle_dictation(&mut self, window: &mut Window) {
-        let settings = window.place.settings;
-        window.message.clear();
-        if self.dictates {
-            settings.stop_dictation();
-            return;
-        }
-        match settings.start_dictation() {
-            Ok(()) => self.dictates = true,
-            Err(error) => window.message.error(error),
-        }
-    }
-
-    fn draw_composer(&mut self, ui: &mut Ui, mut window: Window, area: &mut Rect, send: &Send) {
+    fn draw_composer(&mut self, ui: &mut Ui, window: Window, area: &mut Rect, send: &Send) {
         let height = (COMPOSER_LINES * ui.line + 2 * (ui.border + FIELD_PAD)) as f32;
         let bar = Rect {
             y: area.bottom() - height,
@@ -284,13 +225,16 @@ impl Lounge {
             ..*area
         };
         area.height -= height + GAP as f32;
-        let spoken = self.poll_dictation(send.kind, &mut window);
+        let voice = Voice::new(window.place.settings, Field::Meeting(send.kind));
+        let Composer { editor, draft, .. } = self.composer(send.kind);
+        if let Some(problem) = voice.poll(ui, editor, draft) {
+            window.message.error(problem);
+        }
         let mut right = bar.right();
         let y = bar.bottom() - ui.button_height() as f32;
         let button = ui.from_right(&mut right, y, SEND);
         let microphone = ui.from_right(&mut right, y, MIC);
         let elapsed = ui.clock.elapsed;
-        let Composer { editor, draft, .. } = self.composer(send.kind);
         // The only text field.
         if !editor.focused {
             editor.focus(elapsed);
@@ -300,25 +244,13 @@ impl Lounge {
             ..bar
         };
         let enter = ui.message_field(MESSAGE, editor, draft, field, send.hint);
-        let recording = self.dictates && window.place.settings.dictation().recording;
-        let waiting = self.dictates && !recording;
-        // Ctrl+R does the same as a click.
-        let shortcut = ui.accept && !waiting && ui.input.control() && ui.input.pressed(Key::KEY_R);
-        let (label, kind) = match (recording, waiting) {
-            (true, _) => (RECORDING, ButtonKind::Danger),
-            (false, true) => (FINISHING, ButtonKind::Plain),
-            (false, false) => (MIC, ButtonKind::Plain),
-        };
-        if ui.button(label, "", microphone, !waiting, kind) || shortcut {
-            self.toggle_dictation(&mut window);
-        } else if enter && recording {
-            self.toggle_dictation(&mut window);
-            self.sends_after_dictation = true;
+        let has_text = !draft.trim().is_empty();
+        if let Some(message) = voice.button(ui, microphone) {
+            window.message.error(message);
         }
-        let has_text = !self.composer(send.kind).draft.trim().is_empty();
-        let ready = send.enabled && has_text && !self.dictates;
+        let ready = send.enabled && has_text && !voice.is_active(ui);
         let clicked = ui.button(SEND, "", button, ready, ButtonKind::Primary);
-        if clicked || ((enter || spoken) && ready) {
+        if voice.submit(ui, clicked || enter) && ready {
             self.send(ui, window, send.kind);
         }
     }

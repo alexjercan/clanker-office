@@ -1312,6 +1312,12 @@ impl FakeSettings {
         lock(&self.0).error = Some(error.into());
     }
 
+    /// A problem of the recording.
+    pub fn fail(&self, error: &str) {
+        let event = DictationEvent::Error(error.into());
+        lock(&self.0).events.push(event);
+    }
+
     /// The last text arrived.
     pub fn finish(&self) {
         let mut state = lock(&self.0);

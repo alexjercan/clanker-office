@@ -366,13 +366,6 @@ impl Prop {
         }
     }
 
-    /// Call it when the window goes away.
-    pub fn close(&self, place: &Place, memory: &mut Memory) {
-        if matches!(self.page, Page::CoffeeTable) {
-            memory.lounge.close(place.settings);
-        }
-    }
-
     /// Draw the window.
     pub fn update(&mut self, ui: &mut Ui, place: &Place, sim: &Sim, memory: &mut Memory) -> Next {
         let accept = ui.accept && !self.opening;

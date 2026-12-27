@@ -376,6 +376,12 @@ fn write(stage: &mut Stage) {
     stage.steps.push(Step::Text("- The details are in "));
 }
 
+fn recording(stage: &mut Stage) {
+    write(stage);
+    stage.press("Mic");
+    stage.steps.push(Step::Hear("of the notes"));
+}
+
 fn mention(stage: &mut Stage) {
     write(stage);
     stage.steps.push(Step::Drop(&["notes.md"]));
@@ -489,6 +495,7 @@ pub const TICKET_SCENES: &[Scene] = themes! {
     "v2-tickets-game", game, TEAM;
     "v2-tickets-empty", empty, TEAM;
     "v2-tickets-write", write, TEAM;
+    "v2-tickets-recording", recording, TEAM;
     "v2-tickets-mention", mention, TEAM;
     "v2-tickets-preview", preview, TEAM;
     "v2-tickets-removed", removed, TEAM;

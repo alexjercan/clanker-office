@@ -16,6 +16,7 @@ use super::computer::Place;
 use super::controls::{ButtonKind, ListState};
 use super::markdown;
 use super::menu::Menu;
+use super::microphone::{Field, Voice};
 use super::prop::{Frame, Go, Message};
 use super::todos::{self, take_row};
 use super::work::{self, SHOW_WORK};
@@ -454,6 +455,11 @@ impl Mails {
         let gap = GAP as f32;
         let mail = &view.mail;
         let mut draft = self.drafts.get_mut(&mail.id);
+        let voice = Voice::new(place.settings, Field::Reply(mail.id));
+        if let Some(draft) = &mut draft {
+            let mut report = |problem| message.error(problem);
+            draft.composer.listen(ui, voice, &mut report);
+        }
         if let Some(draft) = &mut draft
             && draft.composer.pick(ui, area, &place.view.printer)
         {
@@ -486,7 +492,7 @@ impl Mails {
         let takes_wheel = composer.takes_wheel();
         let label = format!("Reply to {}", mail.agent().map_or("", |(_, name)| name));
         let mut draw = |ui: &mut Ui, area: Rect| {
-            composer.draw_reply(ui, area, &label, is_busy, &mut |problem| {
+            composer.draw_reply(ui, area, &label, is_busy, voice, &mut |problem| {
                 message.error(problem)
             });
         };
@@ -505,8 +511,9 @@ impl Mails {
         };
         let cancels = ui.button(CANCEL, "", cancel, !is_busy, ButtonKind::Plain);
         let send = ui.from_right(&mut row.right(), row.y, SEND);
-        let is_ready = !is_busy && !draft.composer.is_empty();
-        let sends = ui.button(SEND, "", send, is_ready, ButtonKind::Primary);
+        let is_ready = !is_busy && voice.can_submit(ui, !draft.composer.is_empty());
+        let clicked = ui.button(SEND, "", send, is_ready, ButtonKind::Primary);
+        let sends = voice.submit(ui, clicked);
         draft.composer.release(ui, area, held);
         if draft.composer.take_change() {
             self.view.chain.go_up();

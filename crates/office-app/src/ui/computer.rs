@@ -9,6 +9,7 @@ use super::chat::{Chat, Context, Role, Style};
 use super::controls::{ButtonKind, FIELD_PAD};
 use super::form::{Form, Source};
 use super::history::{Ink, MemoColors};
+use super::microphone::{Field, Voice};
 use super::prop::{Go, draw_back};
 use super::tooltip::{return_text, state_text};
 use super::work::Work;
@@ -345,6 +346,15 @@ impl Computer {
             chat.begin(ui, context, &style);
         }
 
+        let instructions = Field::Instructions(summary.map(|agent| agent.id));
+        let voice = Voice::new(place.settings, instructions);
+        // The buttons at the bottom come before the form.
+        if (summary.is_none() || self.page == Page::Settings)
+            && let Some(problem) = self.form.listen(ui, voice)
+        {
+            self.say(problem, false);
+        }
+
         let mut label = format!("CLANKER PC \u{b7} DESK {}", self.desk);
         if let Some(summary) = summary {
             label.push_str(&format!(" \u{b7} {}", summary.name.to_uppercase()));
@@ -374,6 +384,10 @@ impl Computer {
         if let (Some(summary), true, false) = (summary, self.page == Page::Work, was_work) {
             work.open(summary.id, None);
         }
+        if self.page != Page::Activity {
+            // The boxes of the other pages can record too.
+            self.close(place.settings);
+        }
         let is_form = summary.is_none() || self.page == Page::Settings;
         let content = all;
         ui.rule(content, content.y + header, ui.theme.border);
@@ -384,7 +398,7 @@ impl Computer {
             let height = ui.button_height() as f32;
             let row = Rect::new(content.x, bottom - height, content.width, height);
             ui.rule(content, row.y - gap - b, ui.theme.border);
-            goes_back |= self.draw_footer(ui, place, summary, row);
+            goes_back |= self.draw_footer(ui, place, summary, row, voice);
             bottom = row.y - 2.0 * gap - b;
         }
         if closes || goes_back {
@@ -409,7 +423,15 @@ impl Computer {
                     next = Next::Go(Seat::Chat { agent, scroll }, reference.into());
                 }
             }
-            _ => self.form.update(ui, &place.source(), summary, body, screen),
+            _ => {
+                let source = place.source();
+                let said = self.form.update(ui, &source, summary, body, screen, voice);
+                match said {
+                    Some(text) if text.is_empty() => self.notice = None,
+                    Some(problem) => self.say(problem, false),
+                    None => {}
+                }
+            }
         }
         ui.scanlines(screen);
         if let Some(notice) = self.notice.as_ref().filter(|notice| !notice.good) {
@@ -503,13 +525,16 @@ impl Computer {
         place: &Place,
         agent: Option<&AgentSummary>,
         row: Rect,
+        voice: Voice,
     ) -> bool {
         let (mut left, mut right) = (row.x, row.right());
         let danger = ui.theme.danger_text;
         let mut message = self.notice.clone();
         let Some(agent) = agent else {
             let button = ui.from_right(&mut right, row.y, HIRE);
-            if ui.button(HIRE, "", button, true, ButtonKind::Primary) && self.submit(place, None) {
+            let can_hire = voice.can_submit(ui, true);
+            let clicked = ui.button(HIRE, "", button, can_hire, ButtonKind::Primary);
+            if voice.submit(ui, clicked) && self.submit(place, None) {
                 return true;
             }
             self.draw_message(ui, message, left, right, row, danger);
@@ -534,7 +559,9 @@ impl Computer {
             });
         } else {
             let button = ui.from_right(&mut right, row.y, SAVE);
-            if ui.button(SAVE, "", button, true, ButtonKind::Primary) {
+            let can_save = voice.can_submit(ui, true);
+            let clicked = ui.button(SAVE, "", button, can_save, ButtonKind::Primary);
+            if voice.submit(ui, clicked) {
                 self.submit(place, Some(agent));
             }
             let width = ui.button_width(FIRE) as f32;

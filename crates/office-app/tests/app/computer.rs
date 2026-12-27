@@ -46,7 +46,7 @@ impl Desktop {
         self.app.computer().map(|computer| computer.desk().get())
     }
 
-    fn typed(&self) -> &str {
+    pub fn typed(&self) -> &str {
         &self.app.computer().unwrap().chat().unwrap().draft
     }
 

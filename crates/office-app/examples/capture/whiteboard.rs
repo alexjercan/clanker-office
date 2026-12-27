@@ -86,6 +86,21 @@ fn subtask(stage: &mut Stage) {
     stage.steps.push(Step::Point(5.0, 5.0));
 }
 
+fn recording(stage: &mut Stage) {
+    subtask(stage);
+    stage.press("Mic");
+    stage
+        .steps
+        .push(Step::Hear("Install the package on a clean computer"));
+}
+
+fn small_recording(stage: &mut Stage) {
+    recording(stage);
+    stage.steps.push(Step::Resize(640, 360));
+    stage.hover(TITLE, "");
+    stage.steps.push(Step::Wheel(-9.0));
+}
+
 fn delete(stage: &mut Stage) {
     plan(stage);
     stage.press(DELETE);
@@ -297,6 +312,8 @@ pub const WHITEBOARD_SCENES: &[Scene] = themes! {
 
 /// The scenes of the tags. They are new in version 2.
 pub const TAG_SCENES: &[Scene] = themes! {
+    "v2-whiteboard-recording", recording, TEAM;
+    "v2-whiteboard-small-recording", small_recording, TEAM;
     "v2-whiteboard-tags", tagged, TEAM;
     "v2-whiteboard-filter-open", filter_open, TEAM;
     "v2-whiteboard-filter-many", filter_many, TEAM;

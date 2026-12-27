@@ -392,6 +392,7 @@ impl Chat {
 
     /// Stop the dictation. The text field is saved already.
     pub fn close(&mut self, settings: &dyn SettingsApi) {
+        self.sends_after_dictation = false;
         if self.spoken.take().is_some() {
             settings.cancel_dictation();
         }
@@ -429,7 +430,6 @@ impl Chat {
         }
         if self.spoken.is_some() && is_dictating(context.settings) {
             self.close(context.settings);
-            self.sends_after_dictation = false;
             self.notice = Some(FIELD_CHANGED.into());
         }
         self.card = question.map(|question| Card::new(question.clone(), ui.clock.elapsed));
