@@ -25,13 +25,13 @@ const LINES: usize = 100;
 const HOUR: i64 = 3600;
 
 /// A floor with Ada and Bob, and a folder for the originals.
-struct Files {
+pub struct Files {
     folder: TempDir,
-    floor: Arc<FakeFloor>,
+    pub floor: Arc<FakeFloor>,
 }
 
 impl Files {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             folder: tempfile::tempdir().unwrap(),
             floor: floor(1, PROJECT, &["Ada", "Bob"]),
@@ -43,7 +43,7 @@ impl Files {
     }
 
     /// An agent presents a file with this content.
-    fn present(&self, agent: u32, name: &str, content: &str, at: i64) -> FileId {
+    pub fn present(&self, agent: u32, name: &str, content: impl AsRef<[u8]>, at: i64) -> FileId {
         fs::write(self.path(name), content).unwrap();
         self.floor.present(agent, &self.path(name), at)
     }
@@ -54,7 +54,7 @@ impl Files {
         self.floor.present(agent, &self.path(name), at)
     }
 
-    fn ticket(&self, title: &str, files: &[FileId]) {
+    pub fn ticket(&self, title: &str, files: &[FileId]) {
         let attach = |(i, file): (usize, &FileId)| NewAttachment {
             name: format!("file-{i}"),
             data: AttachmentData::Printer(*file),
@@ -67,7 +67,7 @@ impl Files {
         self.floor.save(None, form, TicketSource::User).unwrap();
     }
 
-    fn desktop(&self) -> Desktop {
+    pub fn desktop(&self) -> Desktop {
         Desktop::new(std::slice::from_ref(&self.floor))
     }
 }
@@ -95,7 +95,7 @@ impl Desktop {
         self.settle();
     }
 
-    fn show_file(&mut self, name: &str) {
+    pub fn show_file(&mut self, name: &str) {
         self.press("File", name);
         self.settle();
     }

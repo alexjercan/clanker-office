@@ -33,6 +33,7 @@ use jiff::tz::TimeZone;
 use office_app::app::App;
 use office_app::input::{Event, Key, Modifiers, Poll};
 use office_app::render::Renderer;
+use office_app::sound::Heard;
 use office_app::ui::canvas::Point;
 use office_app::ui::clock::{Clock, Phases};
 use office_app::ui::controls::Control;
@@ -477,6 +478,7 @@ impl<'a> Shot<'a> {
                 Step::Press(name) => {
                     // The last step can open a window, which comes with the next frame.
                     self.frame(studio, self.time, SETTLE);
+                    self.load(studio, self.time);
                     self.press(name, None);
                 }
                 Step::Choose(name, item) => {
@@ -528,6 +530,13 @@ impl<'a> Shot<'a> {
                         ..Poll::default()
                     });
                 }
+                Step::Play(seconds) => {
+                    let track = self.app.ui.listens.as_ref().expect("a file plays");
+                    self.app.ui.heard = Some(Heard {
+                        number: track.start.number,
+                        at: Some(seconds),
+                    });
+                }
                 Step::Hear(text) => self.stage.settings.say(text),
             }
             self.frame(studio, self.time, SETTLE);
@@ -536,6 +545,14 @@ impl<'a> Shot<'a> {
             }
         }
         self.frame(studio, self.time, SETTLE);
+    }
+
+    /// Another thread reads the files of a window.
+    fn load(&mut self, studio: &mut Studio, elapsed: f64) {
+        while self.app.is_loading() {
+            std::thread::sleep(PICTURE_PAUSE);
+            self.frame(studio, elapsed, 0.0);
+        }
     }
 
     fn control(&self, name: &str, item: Option<&str>) -> Point {
@@ -583,10 +600,7 @@ impl<'a> Shot<'a> {
         // Draw into the window as the host app did. The GPU rounds in another way in a texture, which is
         // upside down.
         resize(window, thread, width, height + HOST_BAR);
-        while self.app.is_loading() {
-            std::thread::sleep(PICTURE_PAUSE);
-            self.frame(studio, elapsed, 0.0);
-        }
+        self.load(studio, elapsed);
         let Studio {
             window,
             thread,

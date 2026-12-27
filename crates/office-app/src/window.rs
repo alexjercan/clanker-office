@@ -236,8 +236,10 @@ impl Outside {
             }
         }
         app.ui.pasted = self.take_image(app);
+        app.ui.heard = self.sounds.heard();
         let cues = app.frame(screen, clock);
-        if let Some(problem) = self.sounds.play(window, &cues) {
+        let track = app.ui.listens.as_ref();
+        if let Some(problem) = self.sounds.play(window, &cues, track) {
             app.notice(problem);
         }
         if let Some(text) = app.ui.copied.take()

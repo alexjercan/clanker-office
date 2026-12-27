@@ -10,6 +10,7 @@ mod depth;
 mod desktop;
 mod machines;
 mod mails;
+mod player;
 mod printer;
 mod props;
 mod scroll;

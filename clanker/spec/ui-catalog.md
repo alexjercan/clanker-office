@@ -896,13 +896,22 @@ The right side has the name, the facts, the preview and the buttons.
 | Fact | Text |
 | --- | --- |
 | From | Who, and the day and time: "Ada, today 12:02", "yesterday 16:05", "Dec 22, 16:05" |
-| Size | "131 B". An image has also its width and height. A long text adds "only the start is visible". "not readable" if the copy is gone |
+| Size | "131 B". An image has also its width and height. A sound has also its length, sample rate and channels: "15 KB, 0.17 s, 44.1 kHz, mono", "1.2 MB, 0:18, 48 kHz, stereo". A long text adds "only the start is visible". "not readable" if the copy is gone |
 | Used in | Each ticket as `#id title`, and each mail as "Mail from <name>". A click opens it. More than 3 rows scroll |
 | Until | The end of the 24 hours. Only if no ticket or mail uses the file, and the user does not keep it |
 
 - Markdown shows as a document. Other text shows its source.
 - An image is scaled down to fit and centered.
-- Other kinds: "No preview available for this file type."
+- A WAV, OGG or MP3 file of at most 64 MB shows its wave as bars, with a line at the
+  current place. The played part has the color `border_active`, the rest is dim. Below are
+  Play or Pause, and the time: "0:07 / 0:18", or "0.00 / 0.17" for less than 10 seconds.
+  A click or a drag on the wave goes to this place. At its end the sound stops and goes
+  back to the start. It stops also when the user selects another file, leaves or closes the
+  window, or goes to another floor. It plays also with "Sounds" off (section 8.1).
+- A sound with a problem: "Could not decode sound.", "Sound exceeds the preview size
+  limit.", or, for example for a WAV with 8 bits, "No preview available for this sound
+  format." A problem with the audio device is a notice.
+- Other kinds, also FLAC, M4A and OPUS: "No preview available for this file type."
 - No copy: "File missing or inaccessible.", and Open is disabled.
 
 | Button | Shows for | Action |

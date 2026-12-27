@@ -22,6 +22,7 @@ jiff.workspace = true
 pulldown-cmark.workspace = true
 raylib.workspace = true
 serde_json.workspace = true
+symphonia.workspace = true
 tokio.workspace = true
 
 [target.'cfg(windows)'.dependencies]

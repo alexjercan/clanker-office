@@ -44,6 +44,34 @@ pub const TEST_MODEL: &str = "test/gpt";
 /// The commit of all works.
 pub const COMMIT: &str = "0123456789012345678901234567890123456789";
 
+/// A 16-bit WAV file. `volume` gives the loudness, from 0 to 1, at a time in seconds.
+pub fn wav(rate: u32, channels: u16, seconds: f32, volume: impl Fn(f32) -> f32) -> Vec<u8> {
+    let frames = (seconds * rate as f32) as u32;
+    let size = frames * u32::from(channels) * 2;
+    let mut bytes = Vec::new();
+    bytes.extend(b"RIFF");
+    bytes.extend((36 + size).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16_u32.to_le_bytes());
+    bytes.extend(1_u16.to_le_bytes());
+    bytes.extend(channels.to_le_bytes());
+    bytes.extend(rate.to_le_bytes());
+    bytes.extend((rate * u32::from(channels) * 2).to_le_bytes());
+    bytes.extend((channels * 2).to_le_bytes());
+    bytes.extend(16_u16.to_le_bytes());
+    bytes.extend(b"data");
+    bytes.extend(size.to_le_bytes());
+    for i in 0..frames {
+        let time = i as f32 / rate as f32;
+        let wave = (time * 220.0 * std::f32::consts::TAU).sin();
+        let sample = (wave * volume(time) * f32::from(i16::MAX)) as i16;
+        for _ in 0..channels {
+            bytes.extend(sample.to_le_bytes());
+        }
+    }
+    bytes
+}
+
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap()
 }

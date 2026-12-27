@@ -14,6 +14,7 @@ use super::computer::Place;
 use super::controls::{ButtonKind, LIST_BAR_SPACE, ListState};
 use super::document::{Document, NOT_READABLE, Paper};
 use super::editor::Editor;
+use super::player::{self, Player};
 use super::prop::{Frame, Go, Message};
 use super::scroll::Drag;
 use super::tickets::draw_facts;
@@ -65,6 +66,7 @@ pub struct View {
     uses: Uses,
     viewer: Editor,
     document: Document,
+    player: Player,
     previewer: Previewer,
 }
 
@@ -103,16 +105,19 @@ struct Use {
 impl Files {
     /// The window opens. It shows the newest file.
     pub fn open(&mut self) {
+        self.view.player = Player::default();
         self.select(None);
     }
 
     pub fn show(&mut self, file: FileId) {
+        self.view.player = Player::default();
         self.select(Some(file));
     }
 
     /// Another window opens. An open question is then answered with no.
     pub fn leave(&mut self) -> View {
         self.confirms_delete = false;
+        self.view.player = Player::default();
         let next = View {
             selected: self.view.selected,
             list: self.view.list,
@@ -136,6 +141,7 @@ impl Files {
             self.view.uses = Uses::default();
             self.view.viewer = Editor::default();
             self.view.document = Document::default();
+            self.view.player = Player::default();
         }
         self.confirms_delete = false;
     }
@@ -325,9 +331,13 @@ impl Files {
         space.height = (space.height - button - gap).max(0.0);
         draw_preview(
             ui,
-            &file.name,
+            view,
             preview,
-            (&mut self.view.viewer, &mut self.view.document),
+            Viewers {
+                text: &mut self.view.viewer,
+                document: &mut self.view.document,
+                player: &mut self.view.player,
+            },
             space,
         );
         let is_there = preview.is_some_and(|preview| preview.size.is_some());
@@ -423,7 +433,7 @@ struct Reply<'a> {
     go: &'a mut Option<Go>,
 }
 
-/// The pixels of an image and the bytes.
+/// The pixels of an image, the bytes, and the facts of a sound.
 fn size_fact(size: u64, preview: Option<&Preview>) -> String {
     let size = size_text(size);
     let Some(preview) = preview else {
@@ -431,6 +441,9 @@ fn size_fact(size: u64, preview: Option<&Preview>) -> String {
     };
     if preview.size.is_none() {
         return NOT_READABLE.to_owned();
+    }
+    if let Content::Sound(wave) = &preview.content {
+        return format!("{size}, {}", player::facts(wave));
     }
     match preview.dimensions {
         Some((width, height)) => format!("{width} x {height}, {size}"),
@@ -543,24 +556,35 @@ impl Uses {
     }
 }
 
+/// The states of the previews.
+struct Viewers<'a> {
+    text: &'a mut Editor,
+    document: &'a mut Document,
+    player: &'a mut Player,
+}
+
 fn draw_preview(
     ui: &mut Ui,
-    name: &str,
+    view: &FileView,
     preview: Option<&Preview>,
-    (viewer, document): (&mut Editor, &mut Document),
+    viewers: Viewers,
     area: Rect,
 ) {
     let inside = area.shrink((ui.border + GAP) as f32);
     let note = match preview.map(|preview| &preview.content) {
         None => LOADING,
         Some(Content::Note(note)) => note,
-        Some(Content::Text(text)) if is_markdown(Path::new(name)) => {
+        Some(Content::Text(text)) if is_markdown(Path::new(&view.file.name)) => {
             let paper = Paper::new(PREVIEW, text, &[]);
-            document.draw(ui, area, paper);
+            viewers.document.draw(ui, area, paper);
             return;
         }
         Some(Content::Text(text)) => {
-            ui.viewer(PREVIEW, viewer, text, area, None);
+            ui.viewer(PREVIEW, viewers.text, text, area, None);
+            return;
+        }
+        Some(Content::Sound(wave)) => {
+            viewers.player.draw(ui, &view.path, wave, area);
             return;
         }
         Some(Content::Image(pixels)) => {

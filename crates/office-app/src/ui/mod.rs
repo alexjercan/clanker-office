@@ -28,6 +28,7 @@ pub mod menu;
 pub mod notice;
 pub mod paper;
 pub mod picker;
+pub mod player;
 pub mod prop;
 pub mod scroll;
 pub mod settings;
@@ -47,6 +48,7 @@ use office_sim::map::Area;
 use crate::assets::{ICON_SIZE, Sheet};
 use crate::input::Input;
 use crate::preview::Pasted;
+use crate::sound::{Heard, Track};
 use canvas::{BLACK, Canvas, Color, Draw, Picture, Point, Rect, Shade};
 use clock::Clock;
 use controls::Control;
@@ -151,6 +153,10 @@ pub struct Ui {
     pub copied: Option<String>,
     /// The file that the desktop must open in its default application.
     pub opened: Option<PathBuf>,
+    /// The sound of a file that plays, or waits at its place. Without it, the player stops.
+    pub listens: Option<Track>,
+    /// The place of this sound. The window sets it before the frame.
+    pub heard: Option<Heard>,
     /// A visible editor can use an image of the clipboard. The window reads it for the next frame.
     pub takes_images: bool,
     /// An image that another thread took from the clipboard.
@@ -164,6 +170,7 @@ impl Ui {
         self.controls.clear();
         self.copied = None;
         self.opened = None;
+        self.listens = None;
         self.takes_images = false;
         self.accept = true;
         self.clips.clear();

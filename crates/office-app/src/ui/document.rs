@@ -44,7 +44,7 @@ impl File<'_> {
     fn image(&self) -> Option<&std::sync::Arc<Pixels>> {
         match &self.preview?.content {
             Content::Image(pixels) => Some(pixels),
-            Content::Text(_) | Content::Note(_) => None,
+            Content::Text(_) | Content::Sound(_) | Content::Note(_) => None,
         }
     }
 

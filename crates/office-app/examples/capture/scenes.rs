@@ -128,6 +128,8 @@ pub enum Step {
     /// The office changes.
     Change(fn(&Stage)),
     Resize(i32, i32),
+    /// The player of a sound file is at this second.
+    Play(f32),
 }
 
 /// The fixture data of one scene.

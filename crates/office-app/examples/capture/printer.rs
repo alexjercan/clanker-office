@@ -6,6 +6,7 @@ use office_core::api::{Command, FileChange, FloorApi};
 use office_core::ids::{FileId, TicketId};
 use office_core::ticket::{AttachmentData, NewAttachment, TicketSource};
 
+use crate::common::wav;
 use crate::computer::themes;
 use crate::scenes::{Scene, Stage, Stand, Step, lounge, scene, seat};
 use crate::tickets::{
@@ -112,6 +113,35 @@ fn no_preview(stage: &mut Stage) {
     stage.open_printer();
 }
 
+const LOOP: &str = "ambient-loop.wav";
+const LOOP_SECONDS: f32 = 18.0;
+const STAMP: &[u8] = include_bytes!("../../../../assets/office/sfx/work_stamp.wav");
+
+/// A short sound of the user is the newest file. An agent made a longer one.
+fn sounds(stage: &mut Stage) {
+    files(stage);
+    let volume = |time: f32| {
+        let part = (time / LOOP_SECONDS * std::f32::consts::PI).sin();
+        part * (0.55 + 0.25 * (time * 5.3).sin() + 0.2 * (time * 13.7).sin())
+    };
+    let bytes = wav(48_000, 2, LOOP_SECONDS, volume);
+    stage.present(CLEO, 6, LOOP, &bytes);
+    stage.present(ADA, 7, "work-stamp.wav", STAMP);
+    stage.open_printer();
+}
+
+fn sound_plays(stage: &mut Stage) {
+    sounds(stage);
+    stage.choose(FILE, LOOP);
+    stage.press("Play");
+    stage.steps.push(Step::Play(7.3));
+}
+
+fn sound_small(stage: &mut Stage) {
+    sound_plays(stage);
+    stage.steps.push(Step::Resize(640, 360));
+}
+
 fn missing(stage: &mut Stage) {
     files(stage);
     let newest = stage.floor.view().printer.newest()[0].path.clone();
@@ -188,6 +218,9 @@ pub const PRINTER_SCENES: &[Scene] = themes! {
     "v2-printer-copied", copied, TEAM;
     "v2-printer-long-text", long_text, TEAM;
     "v2-printer-no-preview", no_preview, TEAM;
+    "v2-printer-audio-stopped", sounds, TEAM;
+    "v2-printer-audio-playing", sound_plays, TEAM;
+    "v2-printer-audio-small", sound_small, TEAM;
     "v2-printer-missing", missing, TEAM;
     "v2-printer-two-tickets", two_tickets, TEAM;
     "v2-printer-ticket-gone", ticket_gone, TEAM;

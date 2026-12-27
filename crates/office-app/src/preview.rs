@@ -14,9 +14,12 @@ use std::time::SystemTime;
 
 use image::{ImageError, ImageFormat, ImageReader, RgbaImage};
 
+use crate::wave::Wave;
+
 /// The viewer shows the start of a longer text, and tells the user.
 const TEXT_LIMIT: u64 = 64 * 1024;
 const IMAGE_LIMIT: u64 = 16 * 1024 * 1024;
+const SOUND_LIMIT: u64 = 64 * 1024 * 1024;
 const PIXEL_LIMIT: u64 = 12 * 1024 * 1024;
 const SIDE_LIMIT: u32 = 8192;
 /// The viewer is smaller than this on all screens. The window thread must copy each pixel to the graphics card.
@@ -28,6 +31,7 @@ const NOT_READ: &str = "Could not read file.";
 const NO_PREVIEW: &str = "No preview available for this file type.";
 const BINARY: &str = "No preview available for binary or non-UTF-8 data.";
 const LARGE_FILE: &str = "Image exceeds the preview size limit.";
+const LARGE_SOUND: &str = "Sound exceeds the preview size limit.";
 const LARGE_IMAGE: &str = "Image exceeds preview dimensions.";
 const BAD_IMAGE: &str = "Could not decode image.";
 const BAD_PIXELS: &str = "The image of the clipboard is not complete.";
@@ -55,6 +59,7 @@ enum Shows {
     Text,
     Image,
     Video,
+    Sound,
 }
 
 const MARKDOWN: [&str; 3] = ["md", "mdown", "markdown"];
@@ -77,7 +82,7 @@ const NAMES: [(FileKind, &[&str]); 2] = [
     ),
 ];
 
-const EXTENSIONS: [(FileKind, Shows, &[&str]); 12] = [
+const EXTENSIONS: [(FileKind, Shows, &[&str]); 13] = [
     (FileKind::Web, Shows::Nothing, &["html", "htm", "xhtml"]),
     (
         FileKind::Image,
@@ -98,11 +103,8 @@ const EXTENSIONS: [(FileKind, Shows, &[&str]); 12] = [
             "webm", "mp4", "m4v", "mov", "mkv", "avi", "mpeg", "mpg", "ogv",
         ],
     ),
-    (
-        FileKind::Audio,
-        Shows::Nothing,
-        &["wav", "mp3", "ogg", "flac", "m4a", "opus"],
-    ),
+    (FileKind::Audio, Shows::Sound, &["wav", "mp3", "ogg"]),
+    (FileKind::Audio, Shows::Nothing, &["flac", "m4a", "opus"]),
     (FileKind::Pdf, Shows::Nothing, &["pdf"]),
     (
         FileKind::Data,
@@ -207,6 +209,7 @@ impl PartialEq for Pixels {
 pub enum Content {
     Text(String),
     Image(Arc<Pixels>),
+    Sound(Wave),
     /// Why there is nothing to see.
     Note(&'static str),
 }
@@ -303,6 +306,22 @@ fn decode(bytes: &[u8], size: u64) -> Preview {
     preview
 }
 
+fn read_sound(file: File, path: &Path, size: u64) -> Preview {
+    if size > SOUND_LIMIT {
+        return Preview::note(Some(size), LARGE_SOUND);
+    }
+    let extension = path.extension().unwrap_or_default().to_string_lossy();
+    match Wave::read(file, &extension) {
+        Ok(wave) => Preview {
+            size: Some(size),
+            dimensions: None,
+            truncated: false,
+            content: Content::Sound(wave),
+        },
+        Err(note) => Preview::note(Some(size), note),
+    }
+}
+
 /// Read a file. `None` if it is the same as before.
 fn load(path: &Path, known: Option<Identity>) -> Option<(Option<Identity>, Preview)> {
     let opened = File::open(path).and_then(|file| Ok((file.metadata()?, file)));
@@ -320,6 +339,7 @@ fn load(path: &Path, known: Option<Identity>) -> Option<(Option<Identity>, Previ
         Shows::Video => Preview::note(Some(size), NO_PREVIEW),
         Shows::Text => read_text(file, size),
         Shows::Image => read_image(file, size),
+        Shows::Sound => read_sound(file, path, size),
     };
     Some((Some(identity), preview))
 }
@@ -485,7 +505,8 @@ mod tests {
             ("drawing.svg", FileKind::Image, Shows::Nothing),
             ("photo.JPG", FileKind::Image, Shows::Image),
             ("clip.mp4", FileKind::Video, Shows::Video),
-            ("bell.wav", FileKind::Audio, Shows::Nothing),
+            ("bell.WAV", FileKind::Audio, Shows::Sound),
+            ("song.flac", FileKind::Audio, Shows::Nothing),
             ("notes.txt", FileKind::Text, Shows::Text),
             ("README", FileKind::Text, Shows::Text),
             ("paper.pdf", FileKind::Pdf, Shows::Nothing),
@@ -523,6 +544,12 @@ mod tests {
         assert_eq!(note(&write("d.pdf", b"PDF")), NO_PREVIEW);
         assert_eq!(note(&write("e.mp4", b"")), NO_PREVIEW);
         assert_eq!(note(&write("f.png", b"no image")), BAD_IMAGE);
+        assert_eq!(note(&write("g.opus", b"")), NO_PREVIEW);
+        let large = folder.path().join("large.wav");
+        File::create(&large)
+            .and_then(|file| file.set_len(SOUND_LIMIT + 1))
+            .unwrap();
+        assert_eq!(note(&large), LARGE_SOUND);
         assert_eq!(note(&folder.path().join("missing.txt")), MISSING);
         assert_eq!(note(folder.path()), MISSING);
 

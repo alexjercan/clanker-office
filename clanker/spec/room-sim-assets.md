@@ -741,8 +741,9 @@ well as the clock window action.
 
 Each cue has its own cooldown in wall-independent playback time. It
 starts only if its file loaded and its cooldown expired. Pick a pitch
-uniformly from the discrete values `1 + k/1000`, `k=-40..40`. Raylib
-master volume is fixed at 0.49. The Clock's Office tab persists
+uniformly from the discrete values `1 + k/1000`, `k=-40..40`. The
+volume of each cue is fixed at 0.49. A sound file in the printer plays at
+its own volume. The Clock's Office tab persists
 `on` or `off` in the office's `sounds` file. Theme and sound files are
 written via temporary files `theme.tmp` and `sounds.tmp` in that same
 office state directory. New offices enable sounds. Startup device or
