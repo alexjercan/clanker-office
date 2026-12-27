@@ -34,7 +34,7 @@ function showError(error) {
 // The controls of a pinned tab. They must also work when the Office is not running.
 function renderPin(tabId, pinned) {
     const pinBox = document.getElementById('pin');
-    pinBox.hidden = !pinned;
+    pinBox.hidden = document.getElementById('mode').hidden = !pinned;
     if (pinned) {
         const name = document.getElementById('pinned');
         name.textContent = name.title = (pinned.paused ? 'Paused: ' : 'Sending to ') + pinned.floor.name;
@@ -42,6 +42,11 @@ function renderPin(tabId, pinned) {
         toggle.textContent = pinned.paused ? 'Resume' : 'Pause';
         toggle.onclick = () => finish({type: pinned.paused ? MESSAGE.resume : MESSAGE.pause, tabId});
         document.getElementById('stop').onclick = () => finish({type: MESSAGE.unpin, tabId});
+        for (const [id, builder] of [['single', false], ['builder', true]]) {
+            const button = document.getElementById(id);
+            button.setAttribute('aria-pressed', String(pinned.builder === builder));
+            button.onclick = () => finish({type: MESSAGE.mode, tabId, builder});
+        }
     }
 }
 

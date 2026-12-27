@@ -19,7 +19,7 @@ class Element {
     constructor(localName = 'div') {
         const classes = new Set();
         Object.assign(this, {localName, nodeType: 1, style: {}, listeners: [], parentElement: null, value: '', id: '',
-            children: [], textContent: '', outerHTML: `<${localName}></${localName}>`, classList: {add: name => classes.add(name), contains: name => classes.has(name)}});
+            children: [], textContent: '', selectionStart: 0, selectionEnd: 0, outerHTML: `<${localName}></${localName}>`, classList: {add: name => classes.add(name), contains: name => classes.has(name)}});
     }
     attachShadow() {
         this.parts = parts();
@@ -31,6 +31,7 @@ class Element {
     setRangeText(text, start, end, mode) {
         this.value = this.value.slice(0, start) + text + this.value.slice(end);
         if (mode === 'end') this.selectionStart = this.selectionEnd = start + text.length;
+        else for (const caret of ['selectionStart', 'selectionEnd']) if (this[caret] > start) this[caret] += text.length;
     }
     getBoundingClientRect() { return {x: 10, y: 10, left: 10, top: 10, right: 60, bottom: 30, width: 50, height: 20}; }
     focus() {}
@@ -167,11 +168,23 @@ test('the names of the protocols are different', () => {
     assert.ok(mine.PIN_PREFIX.startsWith('clanker-office-design'));
 });
 
+// The part of IndexedDB that the background script uses. The data is in a map.
+function database(shots) {
+    const later = (request, name) => (queueMicrotask(() => request[name]?.()), request);
+    const store = {
+        get: id => ({result: shots.get(id)}), put: (value, id) => ({result: shots.set(id, value) && id}),
+        delete: id => ({result: void shots.delete(id)}), clear: () => ({result: shots.clear()}),
+    };
+    const db = {createObjectStore() {}, close() {}, transaction: () => later({objectStore: () => store}, 'oncomplete')};
+    return {open: () => later({result: db}, 'onsuccess')};
+}
+
 // A background script with storage that both extensions share. `answer` makes the frame of the native host.
-function background(extension, storage, native, answer = () => ({type: 'floors', floors: []}), badge = []) {
+// `shots` has the screenshots of the drafts, and `told` gets the messages to the pages.
+function background(extension, storage, native, answer = () => ({type: 'floors', floors: []}), badge = [], shots = new Map(), told = []) {
     const events = {};
     const event = name => ({addListener: listener => { events[name] = listener; }});
-    const context = vm.createContext({events});
+    const context = vm.createContext({events, crypto, TextEncoder, indexedDB: database(shots)});
     context.importScripts = file => load(context, extension, [file]);
     context.chrome = {
         storage: {session: {
@@ -181,14 +194,18 @@ function background(extension, storage, native, answer = () => ({type: 'floors',
         }},
         action: {setBadgeBackgroundColor: async () => {}, setBadgeText: async ({text}) => { badge.push(text); }, getBadgeText: async () => 'ON'},
         scripting: {executeScript: async () => {}},
-        tabs: {sendMessage: async () => {}, onRemoved: event('removed')},
+        tabs: {sendMessage: async (tabId, sent) => { told.push(plain(sent)); }, onRemoved: event('removed')},
         runtime: {
             getURL: () => 'chrome-extension://own/', onMessage: event('message'), onConnect: event('connect'),
+            onStartup: event('startup'), onInstalled: event('installed'),
             connectNative: host => {
                 native.push(host);
                 let listener;
                 return {onMessage: {addListener: added => { listener = added; }}, onDisconnect: {addListener() {}},
-                    postMessage: sent => queueMicrotask(() => listener(answer(sent))), disconnect() {}};
+                    postMessage: sent => queueMicrotask(() => {
+                        const frame = answer(sent);
+                        if (frame) listener(frame);
+                    }), disconnect() {}};
             },
         },
     };
@@ -281,7 +298,7 @@ async function comment() {
     const type = text => Object.assign(part('prompt'), {value: text, selectionStart: text.length, selectionEnd: text.length});
     type('');
     return {page, context, part, type, ports: context.ports, key: key => part('prompt').fire('keydown', {key}),
-        shown: () => [part('mic').className, part('status').textContent, part('status').className]};
+        shown: () => [part('mic').className, part('status').textContent, part('status').className.replace(/^status ?/, '')]};
 }
 
 const HINT = 'Enter sends. Shift+Enter adds a line. Esc cancels.';
@@ -503,6 +520,254 @@ test('the popup lists the open offices', async () => {
     assert.equal(popup.part('status').textContent, 'shop is not open. Choose an office for this tab.');
     popup = await open([], null);
     assert.equal(popup.part('status').textContent, 'No office is open.');
+});
+
+// A tab with the Prompt Builder. The Office answers a draft after its last file.
+async function building() {
+    const sent = [], shots = new Map(), storage = new Map(), told = [], view = {reply: {status: 'created', ticket: 12, office: 'shop'}};
+    let missing = 0;
+    const office = background(OFFICE, storage, [], frame => {
+        sent.push(plain(frame));
+        missing = frame.type === 'batch' ? frame.files.length : missing - 1;
+        return missing ? null : {type: 'status', nonce: frame.nonce, ...view.reply};
+    }, [], shots, told);
+    const ask = async (action, more = {}) => plain(await office(message(OFFICE, action, {tabId: 7, ...more})));
+    await ask('pin', {floor: {id: 2, path: '/work/shop', name: 'shop'}});
+    await ask('mode', {builder: true});
+    // A message of the page.
+    const page = (action, more = {}) => new Promise(resolve => office.context.events.message(message(OFFICE, action, more),
+        {tab: {id: 7}, url: 'https://example.com/'}, answer => resolve(plain(answer))));
+    const add = (id, more = {}) => page('draft-add', {element: {id, title: 'Shop', image: 'data:image/png;base64,' + id,
+        target: {selector: 'a', text: 'Buy', html: '<a>Buy</a>', html_length: 10}, ...more}});
+    const ids = async () => (await page('draft-read')).value.elements.map(({id}) => id);
+    return Object.assign(view, {office, sent, shots, storage, told, ask, page, add, ids});
+}
+
+test('a draft collects elements and becomes one ticket', async () => {
+    const {ask, page, add, sent, shots, storage, told, ids} = await building();
+    assert.deepEqual((await add('a')).value, {dropped: false});
+    await add('b', {image: null, title: ''});
+    await add('c');
+    await add('d');
+    await page('draft-prompt', {prompt: ' Fix [Element #1]\nand more '});
+    assert.deepEqual(sent, [], 'nothing goes to the Office yet');
+    await page('draft-remove', {id: 'c'});
+    assert.deepEqual(await ids(), ['a', 'b', 'd']);
+    assert.deepEqual([...shots.keys()], ['a', 'd']);
+    // A new page needs a new pin. The mode and the draft stay.
+    await ask('resume');
+    assert.equal((await ask('pinned')).value.builder, true);
+    assert.equal(told.at(-1).builder, true);
+    assert.deepEqual((await page('draft-send', {title: 'Shop'})).value, {ticket: 12, office: 'shop'});
+    const [batch, ...files] = sent;
+    const {nonce} = batch;
+    const target = {selector: 'a', text: 'Buy', html: '<a>Buy</a>', html_length: 10}, url = 'https://example.com/';
+    assert.match(nonce, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(batch, {type: 'batch', nonce, floor: 2, path: '/work/shop', prompt: 'Fix [Element #1]\nand more', url, page_title: 'Shop', items: [
+        {url, title: 'Shop', target, screenshot: 'screenshot-1.png'},
+        {url, target},
+        {url, title: 'Shop', target, screenshot: 'screenshot-3.png'},
+    ], files: ['screenshot-1.png', 'screenshot-3.png']});
+    assert.deepEqual(files, [{type: 'file', nonce, name: 'screenshot-1.png', data: 'a'}, {type: 'file', nonce, name: 'screenshot-3.png', data: 'd'}]);
+    assert.deepEqual([await ids(), shots.size, storage.size], [[], 0, 1]);
+});
+
+test('a draft that did not arrive stays, and its retry is the same draft', async () => {
+    const view = await building();
+    const {page, add, sent, ids, shots} = view;
+    const send = () => page('draft-send', {title: 'Shop'});
+    view.reply = {status: 'failed', error: 'Lost.'};
+    await add('a');
+    await page('draft-prompt', {prompt: 'One'});
+    assert.equal((await send()).error, 'Lost.');
+    assert.deepEqual([await ids(), shots.size], [['a'], 1]);
+    await page('draft-prompt', {prompt: 'One'});
+    await send();
+    // The Office can have the ticket of a lost answer. With the old nonce it would ignore the new text.
+    await page('draft-prompt', {prompt: 'Two'});
+    await send();
+    const nonces = sent.filter(({type}) => type === 'batch').map(({nonce}) => nonce);
+    assert.equal(nonces[1], nonces[0]);
+    assert.notEqual(nonces[2], nonces[0]);
+    await page('draft-prompt', {prompt: 'a\u0007'});
+    assert.match((await send()).error, /control character/);
+    assert.equal(sent.filter(({type}) => type === 'batch').length, 3);
+});
+
+test('a draft has at most 8 screenshots and 50 elements', async () => {
+    const {page, add, shots, ids} = await building();
+    for (let i = 0; i < 8; ++i) assert.ok(!(await add(`s${i}`)).value.dropped);
+    assert.ok((await add('ninth')).value.dropped);
+    await page('draft-remove', {id: 's0'});
+    assert.ok(!(await add('tenth')).value.dropped, 'there is a place again');
+    assert.equal(shots.size, 8);
+    assert.match((await add('long', {target: {selector: 'a'.repeat(1025)}})).error, /too long/);
+    for (let i = 9; i < 50; ++i) await add(`t${i}`, {image: null});
+    assert.match((await add('more')).error, /at most 50/);
+    assert.equal((await ids()).length, 50);
+});
+
+test('the draft ends with Clear, Stop, and its tab', async () => {
+    for (const end of ['clear', 'unpin', 'removed']) {
+        const {office, ask, page, add, shots, storage} = await building();
+        await add('a');
+        if (end === 'removed') office.context.events.removed(7);
+        else if (end === 'clear') await page('draft-clear');
+        else await ask(end);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(shots.size, 0, end);
+        assert.ok(!storage.has('clanker-office-design-draft:7'), end);
+    }
+    const {office, shots} = await building();
+    shots.set('old', 'data');
+    await office.context.events.startup();
+    assert.equal(shots.size, 0, 'screenshots of the last session');
+});
+
+// A page with the Prompt Builder. `answers` has the results of the background script.
+async function builder(saved = {prompt: '', elements: []}) {
+    const page = new Page(), asked = [], clock = {now: 0};
+    const context = world(page);
+    const answers = {'draft-read': {value: saved}, 'draft-add': {value: {dropped: false}}, 'draft-send': {value: {ticket: 12, office: 'shop'}}};
+    context.Date = {now: () => clock.now};
+    context.chrome.runtime.sendMessage = async sent => {
+        const action = sent.type.replace('clanker-office-design-', '');
+        if (action.startsWith('draft-')) asked.push([action, plain(sent)]);
+        const {error, value = null} = answers[action] ?? {};
+        return error ? {ok: false, error} : {ok: true, value};
+    };
+    load(context, OFFICE, CONTENT);
+    tell([context], message(OFFICE, 'activate', {office: 'shop', builder: true}));
+    const wait = () => new Promise(resolve => setImmediate(resolve));
+    await wait();
+    const [host] = page.hosts;
+    const part = id => host.parts.getElementById(id);
+    const field = part('text');
+    return {page, context, part, field, asked, answers, clock, wait, ports: context.ports,
+        click: async name => { page.fire('click', new Element(name)); await wait(); },
+        type: text => { Object.assign(field, {value: text, selectionStart: text.length, selectionEnd: text.length}); field.fire('input'); },
+        escape: () => { for (const [name, listener] of page.listeners) if (name === 'keydown') listener({key: 'Escape', isTrusted: true, preventDefault() {}, stopImmediatePropagation() {}}); },
+        chips: () => part('elements').children.map(chip => chip.children[0].textContent),
+        last: action => asked.filter(([name]) => name === action).at(-1)?.[1]};
+}
+
+test('a click puts the marker of its element into the prompt', async () => {
+    const {part, field, click, type, escape, chips, last, answers, ports} = await builder();
+    assert.equal(part('builder').style.display, 'block');
+    type('Make red');
+    // The marker comes to the caret.
+    Object.assign(field, {selectionStart: 4, selectionEnd: 4});
+    await click('button');
+    assert.equal(field.value, 'Make [Element #1] red');
+    assert.equal(last('draft-prompt').prompt, field.value);
+    assert.deepEqual(last('draft-add').element.target.selector, 'button');
+    type(field.value + ', and');
+    await click('p');
+    await click('img');
+    assert.equal(field.value, 'Make [Element #1] red, and [Element #2] [Element #3] ');
+    assert.deepEqual(chips(), ['#1 button', '#2 p', '#3 img']);
+    // The numbers after a removed element change, as in the ticket.
+    part('elements').children[0].children[1].fire('click');
+    assert.equal(field.value, 'Make red, and [Element #1] [Element #2] ');
+    assert.deepEqual(chips(), ['#1 p', '#2 img']);
+    escape();
+    assert.equal(field.value, 'Make red, and [Element #1] ');
+    escape();
+    assert.deepEqual(chips(), ['#1 p'], 'Esc removes only the last click');
+    await click('b');
+    type(field.value + 'big');
+    escape();
+    assert.equal(chips().length, 2, 'the user went on');
+    answers['draft-add'] = {value: {dropped: true}};
+    await click('i');
+    assert.equal(part('result').textContent, '[Element #3] has no screenshot. A ticket has at most 8.');
+    answers['draft-add'] = {error: 'Too many.'};
+    await click('u');
+    assert.deepEqual([chips().length, part('result').textContent], [3, 'Too many.']);
+    assert.ok(!field.value.includes('#4'));
+    assert.equal(ports.length, 0);
+});
+
+test('the microphone goes on while the user clicks', async () => {
+    const {part, field, click, clock, ports, wait, asked, last} = await builder();
+    const say = (now, text) => { clock.now = now; ports[0].answer({text}); };
+    clock.now = 100000;
+    part('speak').fire('click');
+    await click('a');
+    say(103000, 'should be red.');
+    assert.equal(field.value, '[Element #1] should be red.', 'the user clicked before the first word');
+    // The user speaks during the click. The next text is from before it.
+    clock.now = 104000;
+    await click('b');
+    say(106000, 'Then this one');
+    say(109000, 'is too big.');
+    assert.equal(field.value, '[Element #1] should be red. Then this one [Element #2] is too big.');
+    // After a silence, the text is about the new element.
+    clock.now = 130000;
+    await click('i');
+    say(133000, 'is good.');
+    assert.match(field.value, /too big\. \[Element #3\] is good\.$/);
+    assert.equal(last('draft-prompt').prompt, field.value);
+    assert.ok(ports[0].open);
+    // Send waits for the last words.
+    part('text').fire('keydown', {key: 'Enter'});
+    assert.deepEqual(plain(ports[0].sent), STOP);
+    assert.equal(last('draft-send'), undefined);
+    ports[0].answer({text: 'Thanks.'});
+    ports[0].answer({done: true});
+    await wait();
+    assert.match(asked.filter(([name]) => name === 'draft-prompt').at(-1)[1].prompt, /Thanks\.$/);
+    assert.deepEqual(last('draft-send').title, 'Shop');
+    assert.deepEqual([field.value, part('elements').children.length, part('result').textContent], ['', 0, 'Ticket #12 created in shop']);
+});
+
+test('the Prompt Builder keeps its draft', async () => {
+    const view = await builder({prompt: 'Fix [Element #1] ', elements: [{id: 'a', selector: '#pro', text: ''}]});
+    const {context, part, field, click, chips, answers, wait, last, ports} = view;
+    assert.deepEqual([field.value, chips()], ['Fix [Element #1] ', ['#1 #pro']]);
+    await click('p');
+    assert.equal(field.value, 'Fix [Element #1] [Element #2] ');
+    answers['draft-send'] = {error: 'Lost.'};
+    part('send').fire('click', {isTrusted: false});
+    assert.equal(last('draft-send'), undefined, 'a script does not send');
+    part('send').fire('click');
+    assert.ok(field.disabled);
+    await wait();
+    assert.deepEqual([part('result').textContent, field.disabled, chips().length], ['Not sent to shop: Lost.', false, 2]);
+    part('speak').fire('click');
+    tell([context], message(OFFICE, 'mode', {builder: false}));
+    assert.deepEqual([part('builder').style.display, ports[0].open], ['none', false]);
+    await click('p');
+    assert.equal(part('composer').style.display, 'block', 'the box for one comment');
+    tell([context], message(OFFICE, 'mode', {builder: true}));
+    assert.equal(part('builder').style.display, 'none');
+    part('prompt').fire('keydown', {key: 'Escape'});
+    assert.equal(part('builder').style.display, 'block');
+    await wait();
+    part('clear').fire('click');
+    assert.deepEqual([field.value, chips().length, last('draft-clear').type], ['', 0, 'clanker-office-design-draft-clear']);
+    part('send').fire('click');
+    assert.equal(part('result').textContent, 'Type feedback first.');
+    tell([context], message(OFFICE, 'pause'));
+    assert.equal(part('builder').style.display, 'none');
+});
+
+test('the popup changes the mode', async () => {
+    const floor = {id: 1, path: '/work/shop', name: 'shop'}, asked = [];
+    const document = {...parts(), createElement: name => new Element(name)};
+    const context = vm.createContext({document, window: {close() { asked.push('closed'); }}, chrome: {
+        tabs: {query: async () => [{id: 7}]},
+        runtime: {sendMessage: async sent => {
+            asked.push(plain(sent));
+            return {ok: true, value: sent.type.endsWith('pinned') ? {floor, paused: false, builder: false} : [floor]};
+        }},
+    }});
+    load(context, OFFICE, ['protocol.js', 'popup.js']);
+    await new Promise(resolve => setImmediate(resolve));
+    const part = id => document.getElementById(id);
+    assert.deepEqual([part('single')['aria-pressed'], part('builder')['aria-pressed'], part('mode').hidden], ['true', 'false', false]);
+    await part('builder').onclick();
+    assert.deepEqual(asked.slice(-2), [{...message(OFFICE, 'mode'), tabId: 7, builder: true}, 'closed']);
 });
 
 test('both manifests have the same version and texts', () => {

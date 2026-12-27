@@ -70,6 +70,34 @@ text is there.
 The Office records with its own microphone settings, so the browser asks for no permission. Set up
 the dictation in the settings of the Office first.
 
+### Prompt Builder
+
+Use the Prompt Builder to write one ticket about many elements. Click the toolbar button and choose the
+mode of the tab:
+
+- **Single** sends each comment at once as its own ticket. This is the mode of a new tab.
+- **Prompt Builder** opens a box at the bottom right of the page. The box stays open while you review.
+
+1. Type the prompt, or click the microphone button and speak. The recording goes on while you click in
+   the page.
+2. Click an element, or drag to select text. Its marker, for example `[Element #1]`, comes into the
+   prompt at the caret. The box also shows the element above the prompt.
+3. Press **Esc** directly after the click to remove the element. Later, use the **x** of the element. Its
+   marker also goes away, and the later elements get new numbers.
+4. **Enter** or **Send** makes one ticket. During a recording, it first waits for the last text.
+   **Shift+Enter** adds a line. **Clear** deletes the prompt and its elements.
+
+The Office transcribes parts of 3 seconds. If you speak during a click, the next text comes before the
+marker. A few words can still be on the wrong side. You can correct the prompt at any time.
+
+The draft belongs to the tab. It stays when you close the popup, change the mode, choose another office or
+open another page. After you open another page, click **Resume** to continue. If you see an error after
+**Send**, the draft also stays. Send it again: the same draft never makes two tickets. **Stop**, the end of
+the tab and the end of the browser delete the draft.
+
+A ticket has at most 50 elements and 8 screenshots. After the 8th screenshot, an element has no screenshot,
+and the box tells you.
+
 ### After Enter
 
 The page then shows the number of the ticket, for example "Ticket #12 created in shop". The ticket is
@@ -91,11 +119,13 @@ Other scripts of the page can see the keys that you press in the box. Do not typ
 
 The comment makes a ticket like one that you write in the app:
 
-- The title is the first line of the comment.
+- The title is the first line of the comment or prompt.
 - The text is Markdown. It has the full comment, the screenshot, the selected text or the text of the
   element as a quote, and the HTML of the element. The HTML ends after 20000 characters. A note then
   shows its full length.
 - The screenshot is an attachment.
+- A ticket of the Prompt Builder has the prompt, and then the same data for each element below its number.
+  The screenshot of element 2 is `screenshot-2.png`.
 - The ticket also keeps the time, the address and the title of the page, and the selector of the element.
 
 The agent gets this text:

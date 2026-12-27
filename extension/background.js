@@ -2,7 +2,8 @@
 // Content scripts supply only the user's draft and the target they selected.
 // Chromium runs this as a service worker. Firefox loads protocol.js from the manifest instead.
 if (typeof importScripts === 'function') importScripts('protocol.js');
-const {HOST, NATIVE, STATUS, MESSAGE, SEND_PORT, VOICE_PORT, CONTENT_SCRIPTS, PIN_PREFIX, ERROR} = ClankerOfficeDesignProtocol;
+const {HOST, NATIVE, STATUS, MESSAGE, SEND_PORT, VOICE_PORT, CONTENT_SCRIPTS, PIN_PREFIX, DRAFT_PREFIX, SCREENSHOTS,
+    DRAFT_SCREENSHOTS, ERROR} = ClankerOfficeDesignProtocol;
 // Toolbar badge of a tab. The browser clears it when the tab opens another page, which also ends the review there.
 const BADGE = Object.freeze({
     off: {text: '', color: '#606060'},
@@ -19,6 +20,12 @@ const CAPTURE_URL_LIMIT = 8 * 1024 * 1024;
 // Chromium allows a fixed number of visible tab captures per second. The margin absorbs timer jitter.
 const CAPTURE_WINDOW_MS = 1050;
 
+// Limits of the Office for a draft, see crates/office-mcp/src/browser. It refuses the whole draft for one wrong
+// element, so check each element when it comes.
+const DRAFT_ELEMENTS = 50;
+const URL_BYTES = 4096;
+const SELECTOR_BYTES = 1024;
+
 const pinKey = tabId => PIN_PREFIX + tabId;
 
 async function readPin(tabId) {
@@ -34,7 +41,7 @@ function closeReason(closed) {
 }
 
 // Start one native host for one exchange. finish returns the result, or undefined for a frame of another kind.
-function exchange(message, finish) {
+function exchange(messages, finish) {
     return new Promise((resolve, reject) => {
         let settled = false;
         let port;
@@ -60,12 +67,12 @@ function exchange(message, finish) {
             settled = true;
             reject(new Error(closeReason(closed)));
         });
-        port.postMessage(message);
+        for (const message of messages) port.postMessage(message);
     });
 }
 
 function listFloors() {
-    return exchange({type: NATIVE.floors}, frame => frame?.type === NATIVE.floors ? frame.floors : undefined);
+    return exchange([{type: NATIVE.floors}], frame => frame?.type === NATIVE.floors ? frame.floors : undefined);
 }
 
 async function setBadge(tabId, {text, color}) {
@@ -74,10 +81,11 @@ async function setBadge(tabId, {text, color}) {
 }
 
 async function pin(tabId, floor) {
-    await chrome.storage.session.set({[pinKey(tabId)]: {floor, paused: false}});
+    const builder = (await readPin(tabId))?.builder ?? false;
+    await chrome.storage.session.set({[pinKey(tabId)]: {floor, paused: false, builder}});
     // The page can be new since the last pin or pause. The content script ignores a second load.
     await chrome.scripting.executeScript({target: {tabId}, files: CONTENT_SCRIPTS});
-    await chrome.tabs.sendMessage(tabId, {type: MESSAGE.activate, office: floor.name});
+    await chrome.tabs.sendMessage(tabId, {type: MESSAGE.activate, office: floor.name, builder});
     await setBadge(tabId, BADGE.on);
 }
 
@@ -95,6 +103,15 @@ async function resume(tabId) {
     await pin(tabId, pinned.floor);
 }
 
+// Use the Prompt Builder in the tab, or send each comment at once.
+async function setMode(tabId, builder) {
+    const pinned = await readPin(tabId);
+    if (!pinned) throw new Error(ERROR.unpinned);
+    await chrome.storage.session.set({[pinKey(tabId)]: {...pinned, builder}});
+    // After a navigation the page has no review. It gets the mode with Resume.
+    await chrome.tabs.sendMessage(tabId, {type: MESSAGE.mode, builder}).catch(() => {});
+}
+
 // The pin for the popup. A tab without a badge has opened another page, so Resume must start the review there.
 async function pinned(tabId) {
     const pin = await readPin(tabId);
@@ -106,7 +123,130 @@ async function unpin(tabId) {
     await chrome.storage.session.remove(pinKey(tabId));
     await setBadge(tabId, BADGE.off);
     await chrome.tabs.sendMessage(tabId, {type: MESSAGE.deactivate}).catch(() => {});
+    await inOrder(tabId, () => clearDraft(tabId));
 }
+
+// The draft of a tab is {prompt, nonce, elements}. It is in the session storage, so it stays when the page changes or
+// the browser stops this script. The storage is too small for screenshots. They are in a database, by element ID.
+const draftKey = tabId => DRAFT_PREFIX + tabId;
+
+async function readDraft(tabId) {
+    const key = draftKey(tabId);
+    return (await chrome.storage.session.get(key))[key] ?? {prompt: '', nonce: null, elements: []};
+}
+
+// The Office makes one ticket for each nonce. A retry of the same draft keeps it. A changed draft must get a new one,
+// or a lost answer would hide the change.
+async function saveDraft(tabId, draft, nonce = null) {
+    await chrome.storage.session.set({[draftKey(tabId)]: {...draft, nonce}});
+}
+
+// Changes of a draft run one at a time, also with its sending.
+const draftQueues = new Map();
+function inOrder(tabId, change) {
+    const run = (draftQueues.get(tabId) ?? Promise.resolve()).then(change);
+    const settled = run.catch(() => {}).then(() => {
+        if (draftQueues.get(tabId) === settled) draftQueues.delete(tabId);
+    });
+    draftQueues.set(tabId, settled);
+    return run;
+}
+
+// Run one request on the screenshots. The result is there after the data is on the disk.
+async function screenshots(mode, request) {
+    const db = await new Promise((resolve, reject) => {
+        const open = indexedDB.open(SCREENSHOTS, 1);
+        open.onupgradeneeded = () => open.result.createObjectStore(SCREENSHOTS);
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+    });
+    try {
+        return await new Promise((resolve, reject) => {
+            const transaction = db.transaction(SCREENSHOTS, mode);
+            const done = request(transaction.objectStore(SCREENSHOTS));
+            transaction.oncomplete = () => resolve(done.result);
+            transaction.onabort = () => reject(transaction.error);
+        });
+    } finally {
+        db.close();
+    }
+}
+
+const deleteScreenshot = id => screenshots('readwrite', store => store.delete(id));
+const bytes = text => new TextEncoder().encode(text).length;
+
+// What the page shows of its draft.
+async function showDraft(tabId) {
+    const {prompt, elements} = await readDraft(tabId);
+    return {prompt, elements: elements.map(({id, target}) => ({id, selector: target.selector, text: target.text}))};
+}
+
+async function setPrompt(tabId, prompt) {
+    const draft = await readDraft(tabId);
+    if (draft.prompt !== prompt) await saveDraft(tabId, {...draft, prompt});
+}
+
+// The result tells the page if the draft had no place for the screenshot.
+async function addElement(tabId, url, {id, title, target, image}) {
+    const draft = await readDraft(tabId);
+    if (draft.elements.length >= DRAFT_ELEMENTS) throw new Error(ERROR.draftFull);
+    if (bytes(url) > URL_BYTES || bytes(target.selector) > SELECTOR_BYTES) throw new Error(ERROR.draftAddress);
+    const screenshot = Boolean(image) && draft.elements.filter(element => element.screenshot).length < DRAFT_SCREENSHOTS;
+    if (screenshot) await screenshots('readwrite', store => store.put(image.slice(image.indexOf(',') + 1), id));
+    try {
+        await saveDraft(tabId, {...draft, elements: [...draft.elements, {id, url, title, target, screenshot}]});
+    } catch (error) {
+        if (screenshot) await deleteScreenshot(id);
+        throw error;
+    }
+    return {dropped: Boolean(image) && !screenshot};
+}
+
+async function removeElement(tabId, id) {
+    const draft = await readDraft(tabId);
+    const element = draft.elements.find(element => element.id === id);
+    if (!element) return;
+    await saveDraft(tabId, {...draft, elements: draft.elements.filter(other => other !== element)});
+    if (element.screenshot) await deleteScreenshot(id);
+}
+
+async function clearDraft(tabId) {
+    const {elements} = await readDraft(tabId);
+    await chrome.storage.session.remove(draftKey(tabId));
+    for (const {id, screenshot} of elements) if (screenshot) await deleteScreenshot(id);
+}
+
+// Send the draft as one ticket: its text, and then each screenshot. The draft stays until the Office has the ticket.
+async function sendDraft(tabId, url, pageTitle) {
+    const pinned = await readPin(tabId);
+    if (!pinned) throw new Error(ERROR.unpinned);
+    const draft = await readDraft(tabId);
+    const prompt = draft.prompt.trim();
+    if (/[^\P{Cc}\n\t]/u.test(prompt)) throw new Error(ERROR.draftText);
+    const nonce = draft.nonce ?? crypto.randomUUID();
+    await saveDraft(tabId, draft, nonce);
+    const files = [], items = [];
+    for (const [index, {id, url, title, target, screenshot}] of draft.elements.entries()) {
+        const item = {url, target};
+        if (title) item.title = title;
+        if (screenshot) {
+            const data = await screenshots('readonly', store => store.get(id));
+            if (!data) throw new Error(ERROR.draftScreenshot);
+            // The Office numbers the elements in the same way.
+            item.screenshot = `screenshot-${index + 1}.png`;
+            files.push({type: NATIVE.file, nonce, name: item.screenshot, data});
+        }
+        items.push(item);
+    }
+    const batch = {type: NATIVE.batch, nonce, floor: pinned.floor.id, path: pinned.floor.path, prompt, url, items, files: files.map(file => file.name)};
+    if (pageTitle) batch.page_title = pageTitle;
+    const {status, error, ticket, office} = await exchange([batch, ...files], statusOf(nonce));
+    if (status !== STATUS.created) throw new Error(error);
+    await clearDraft(tabId);
+    return {ticket, office};
+}
+
+const statusOf = nonce => frame => frame?.type === NATIVE.status && frame.nonce === nonce ? frame : undefined;
 
 function bytesToBase64(bytes) {
     let text = '';
@@ -189,7 +329,7 @@ function transparent(context, canvas) {
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
     const run = async () => {
-        // Extension pages manage pins. Content scripts can only ask for a capture of their own tab.
+        // Extension pages manage pins. Content scripts can only capture their own tab and change its draft.
         const page = sender.url?.startsWith(chrome.runtime.getURL(''));
         if (sender.tab && !page) {
             const tab = sender.tab;
@@ -197,6 +337,12 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
             case MESSAGE.captureStart: return captureStart(tab.id, message.size, message.viewport);
             case MESSAGE.captureTile: return captureTile(tab.id, tab.windowId, message.rect, message.at);
             case MESSAGE.captureFinish: return captureFinish(tab.id);
+            case MESSAGE.draftRead: return inOrder(tab.id, () => showDraft(tab.id));
+            case MESSAGE.draftPrompt: return inOrder(tab.id, () => setPrompt(tab.id, String(message.prompt)));
+            case MESSAGE.draftAdd: return inOrder(tab.id, () => addElement(tab.id, sender.url, message.element));
+            case MESSAGE.draftRemove: return inOrder(tab.id, () => removeElement(tab.id, message.id));
+            case MESSAGE.draftClear: return inOrder(tab.id, () => clearDraft(tab.id));
+            case MESSAGE.draftSend: return inOrder(tab.id, () => sendDraft(tab.id, sender.url, message.title));
             }
         }
         if (!page) throw new Error('Unsupported request.');
@@ -207,6 +353,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         case MESSAGE.unpin: return unpin(message.tabId);
         case MESSAGE.pause: return pause(message.tabId);
         case MESSAGE.resume: return resume(message.tabId);
+        case MESSAGE.mode: return setMode(message.tabId, message.builder);
         }
         throw new Error('Unsupported request.');
     };
@@ -281,9 +428,8 @@ chrome.runtime.onConnect.addListener(port => {
         };
         if (!message.title) delete message.title;
         if (draft.image) message.image = String(draft.image);
-        const done = frame => frame?.type === NATIVE.status && frame.nonce === message.nonce ? frame : undefined;
         try {
-            const {status, error, ticket, office} = await exchange(message, done);
+            const {status, error, ticket, office} = await exchange([message], statusOf(message.nonce));
             report({status, error, ticket, office});
         } catch (error) {
             report({status: STATUS.failed, error: error.message});
@@ -294,4 +440,10 @@ chrome.runtime.onConnect.addListener(port => {
 chrome.tabs.onRemoved.addListener(tabId => {
     stitches.delete(tabId);
     chrome.storage.session.remove(pinKey(tabId));
+    inOrder(tabId, () => clearDraft(tabId));
 });
+
+// The session storage is empty after a start of the browser or an update of the extension. The database is not.
+const clearScreenshots = () => screenshots('readwrite', store => store.clear());
+chrome.runtime.onStartup.addListener(clearScreenshots);
+chrome.runtime.onInstalled.addListener(clearScreenshots);

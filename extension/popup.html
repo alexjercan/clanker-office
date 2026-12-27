@@ -19,6 +19,13 @@
     .floor:hover, .floor:focus-visible { background: #333; outline: none; }
     .floor.pinned { color: #ffdd33; }
     .floor small { color: #808080; }
+    #mode { margin-top: 8px; display: flex; }
+    #mode[hidden] { display: none; }
+    #mode button { flex: 1; padding: 3px 8px; border: 1px solid #555; background: #282828; }
+    #mode button:first-child { border-radius: 3px 0 0 3px; border-right: 0; }
+    #mode button:last-child { border-radius: 0 3px 3px 0; }
+    #mode button[aria-pressed="true"] { background: #ffdd33; border-color: #ffdd33; color: #181818; }
+    #mode button:focus-visible { outline: 1px solid #e4e4e4; }
     #toggle, #stop, #retry { padding: 2px 8px; border: 1px solid #555; border-radius: 3px; background: #282828; }
 </style>
 </head>
@@ -26,6 +33,7 @@
 <header>
     <h1>Review with Office</h1>
     <div id="pin" hidden><span id="pinned"></span><button id="toggle" type="button"></button><button id="stop" type="button">Stop</button></div>
+    <div id="mode" role="group" aria-label="Mode" hidden><button id="single" type="button">Single</button><button id="builder" type="button">Prompt Builder</button></div>
 </header>
 <div id="status">Loading offices...</div>
 <div id="floors"></div>

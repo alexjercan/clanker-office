@@ -2,7 +2,7 @@
 // The page can still change its own DOM, so every value read from the page is treated as evidence only.
 (() => {
     if (globalThis.ClankerOfficeDesign) return;
-    const {ELEMENT, ERROR, MESSAGE, NATIVE, STATUS, SEND_PORT, VOICE_PORT} = ClankerOfficeDesignProtocol;
+    const {ELEMENT, ERROR, MESSAGE, NATIVE, STATUS, SEND_PORT, VOICE_PORT, DRAFT_SCREENSHOTS} = ClankerOfficeDesignProtocol;
     const LABEL_LIMIT = 300;
     // The Office has the same limits, see crates/office-mcp/src/browser/comment.rs.
     const TEXT_LIMIT = 4000;
@@ -14,6 +14,14 @@
     const TILE_LIMIT = 12;
     const TRUNCATED_NOTE = `The screenshot shows only the first ${TILE_LIMIT} screens of the element.`;
     const HINT = 'Enter sends. Shift+Enter adds a line. Esc cancels.';
+    // The Office transcribes parts of 3 seconds, see CHUNK_BYTES in crates/office-harnesses/src/voice.rs. While the user
+    // speaks, the next text comes within this time.
+    const SPEECH_PART_MS = 4000;
+    const MIC_ICON = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                    <rect x="5.5" y="1.5" width="5" height="8" rx="2.5" fill="currentColor"/>
+                    <path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2M5.5 14.5h5"/>
+                </svg>
+                <span aria-hidden="true">...</span>`;
     // The states of the microphone button. The names are its CSS classes too.
     const MIC = Object.freeze({
         idle: {name: 'idle', label: 'Start voice input'},
@@ -46,17 +54,29 @@
         textarea { flex: 1; min-width: 0; min-height: 64px; resize: vertical; color: #e4e4e4; background: #282828;
                    border: 1px solid #555; border-radius: 3px; padding: 6px; }
         textarea:focus { outline: 1px solid #ffdd33; }
-        #mic { flex: none; width: 30px; height: 30px; padding: 0; display: flex; align-items: center;
-               justify-content: center; }
-        #mic svg { width: 16px; height: 16px; }
-        #mic span { display: none; }
-        #mic:focus-visible { outline: 1px solid #ffdd33; }
-        #mic.recording { color: #ffffff; background: #f43841; border-color: #f43841; }
-        #mic.finishing svg { display: none; }
-        #mic.finishing span { display: inline; }
-        #mic:disabled { cursor: default; color: #a0a0a0; }
-        #status { margin-top: 6px; color: #a0a0a0; }
-        #status.error { color: #f43841; }
+        #mic, #speak { flex: none; width: 30px; height: 30px; padding: 0; display: flex; align-items: center;
+                       justify-content: center; }
+        svg { width: 16px; height: 16px; }
+        #mic span, #speak span { display: none; }
+        button:focus-visible { outline: 1px solid #ffdd33; }
+        button.recording { color: #ffffff; background: #f43841; border-color: #f43841; }
+        button.finishing svg { display: none; }
+        #mic.finishing span, #speak.finishing span { display: inline; }
+        button:disabled { cursor: default; color: #a0a0a0; }
+        .status { color: #a0a0a0; }
+        .status.error { color: #f43841; }
+        #status { margin-top: 6px; }
+        #builder { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; width: ${COMPOSER_WIDTH}px;
+                   max-width: calc(100vw - 32px); padding: 10px; border-radius: 6px; background: #181818; color: #e4e4e4;
+                   box-shadow: 0 4px 16px #000a; display: none; }
+        #text { display: block; width: 100%; height: 110px; max-height: 60vh; }
+        #elements { display: flex; flex-wrap: wrap; gap: 4px; max-height: 84px; overflow-y: auto; }
+        #elements div { display: flex; align-items: center; gap: 6px; max-width: 100%; margin-bottom: 6px;
+                        padding-left: 6px; border: 1px solid #555; border-radius: 3px; }
+        #elements span { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #elements button { padding: 0 6px; border: 0; background: none; }
+        #actions { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+        #result { flex: 1; min-width: 0; }
     </style>
     <div id="outline"></div>
     <div id="toast" role="status"></div>
@@ -66,23 +86,50 @@
         <div id="field">
             <textarea id="prompt" placeholder="Feedback"></textarea>
             <button id="mic" type="button">
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
-                    <rect x="5.5" y="1.5" width="5" height="8" rx="2.5" fill="currentColor"/>
-                    <path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2M5.5 14.5h5"/>
-                </svg>
-                <span aria-hidden="true">...</span>
+                ${MIC_ICON}
             </button>
         </div>
-        <div id="status">${HINT}</div>
+        <div id="status" class="status">${HINT}</div>
+    </div>
+    <div id="builder" role="dialog" aria-label="Prompt Builder">
+        <div id="elements"></div>
+        <textarea id="text" placeholder="Prompt" aria-label="Prompt"></textarea>
+        <div id="actions">
+            <button id="speak" type="button">
+                ${MIC_ICON}
+            </button>
+            <div id="result" class="status"></div>
+            <button id="clear" type="button">Clear</button>
+            <button id="send" type="button">Send</button>
+        </div>
     </div>`;
     const $ = id => root.getElementById(id);
-    const outline = $('outline'), composer = $('composer'), toast = $('toast'), prompt = $('prompt'), status = $('status'), mic = $('mic');
+    const outline = $('outline'), composer = $('composer'), toast = $('toast'), prompt = $('prompt'), mic = $('mic');
+    const builder = $('builder');
 
     let active = false; // Pinned and not paused. Only then does the page lose its clicks.
     let officeName = '';
     let hovered = null;
     let draft = null;
-    let voice = null; // The recording for the draft: {port, stopping, sends, heard}.
+    let builds = false; // The tab uses the Prompt Builder.
+    // The draft of the Prompt Builder. The background script has the same elements in the same order.
+    let elements = []; // {id, label}. The marker of an element has its place in this list.
+    let captures = Promise.resolve(); // Clicks are faster than screenshots, so they wait here.
+    let newest = null; // The element that Esc removes.
+    let busy = false; // The draft loads or is on its way to the Office. Nothing can change it.
+    let voice = null; // The recording for a box: {box, port, stopping, sends, heard, spokenAt, early}.
+
+    // The two places for a text. Each has a field, a microphone button and a line for its state.
+    const comment = {
+        field: prompt, mic, status: $('status'), send,
+        note: () => draft?.note ?? {text: HINT, error: false},
+        changed() {},
+    };
+    const report = {
+        field: $('text'), mic: $('speak'), status: $('result'), send: sendBuilder,
+        note: () => ({text: '', error: false}),
+        changed: savePrompt,
+    };
 
     const isOurs = event => event.composedPath().includes(host);
     const collapse = text => text.replace(/\s+/g, ' ').trim();
@@ -156,9 +203,9 @@
         }, SENT_NOTICE_MS);
     }
 
-    function setStatus(text, error = false) {
-        status.textContent = text;
-        status.className = error ? 'error' : '';
+    function setStatus(box, text, error = false) {
+        box.status.textContent = text;
+        box.status.className = error ? 'status error' : 'status';
     }
 
     // A random ID in UUID form, as the Office expects. crypto.randomUUID needs a secure context,
@@ -271,6 +318,7 @@
 
     async function openComposer(target, rect, element = null) {
         outline.style.display = 'none';
+        showBuilder();
         draft = {target, rect, image: null, nonce: newNonce(), sending: false, note: {text: HINT, error: false}};
         const own = draft;
         $('target').textContent = element ? target.selector : '"' + clip(target.text, 80) + '"';
@@ -278,7 +326,7 @@
         $('shot').hidden = true;
         prompt.value = '';
         prompt.disabled = false;
-        showMic(MIC.idle);
+        showMic(comment, MIC.idle);
         if (element) {
             const {shot, error, truncated} = await captureElement(element);
             if (draft !== own) return;
@@ -290,18 +338,19 @@
                 $('shot').hidden = false;
             }
         }
-        showNote();
+        showNote(comment);
         composer.style.display = 'block';
         placeComposer(rect);
         prompt.focus();
     }
 
     // The text below the field while nothing happens: the keys, or a problem with the screenshot.
-    function showNote() {
-        setStatus(draft.note.text, draft.note.error);
+    function showNote(box) {
+        const {text, error} = box.note();
+        setStatus(box, text, error);
     }
 
-    function showMic({name, label}) {
+    function showMic({mic}, {name, label}) {
         mic.className = name;
         mic.title = label;
         mic.setAttribute('aria-label', label);
@@ -309,31 +358,44 @@
         mic.disabled = name === MIC.finishing.name;
     }
 
-    // Add spoken text at the end, after a space. A caret at the end moves with it. The app does the same.
+    // Put a text into the field, with a space on each side. A caret at this place moves with it.
+    function insert({field}, at, text) {
+        const {value, selectionStart, selectionEnd} = field;
+        const before = at && !/[ \n\t]$/.test(value.slice(0, at)) ? ' ' : '';
+        const after = at < value.length && !/^[ \n\t]/.test(value.slice(at)) ? ' ' : '';
+        const follows = selectionStart === at && selectionEnd === at;
+        field.setRangeText(before + text + after, at, at, follows ? 'end' : 'preserve');
+        if (follows && at === value.length) field.scrollTop = field.scrollHeight;
+    }
+
+    // Add spoken text at the end. The app does the same. Only the words that the user said before a click come before
+    // the marker of the click.
     function appendSpoken(text) {
+        const {box, early} = voice;
+        voice.early = null;
         const spoken = text.replace(/^[ \n\r\t]+|[ \n\r\t]+$/g, '').replace(/[\x00-\x1f\x7f]/g, ' ');
         if (!spoken) return;
-        const end = prompt.value.length;
-        const follows = prompt.selectionStart === end && prompt.selectionEnd === end;
-        const space = end && !/[ \n\t]$/.test(prompt.value) ? ' ' : '';
-        prompt.setRangeText(space + spoken, end, end, follows ? 'end' : 'preserve');
-        if (follows) prompt.scrollTop = prompt.scrollHeight;
+        voice.spokenAt = Date.now();
+        const at = early && voice.spokenAt < early.until ? box.field.value.indexOf(marker(elements.indexOf(early.element))) : -1;
+        insert(box, at < 0 ? box.field.value.length : at, spoken);
+        box.changed();
     }
 
     // Closing the port cancels a recording that still runs. Text that is not here yet is lost.
     function endVoice() {
         if (!voice) return;
-        const {port} = voice;
+        const {box, port} = voice;
         voice = null;
         port.disconnect();
-        showMic(MIC.idle);
+        showMic(box, MIC.idle);
     }
 
-    function startVoice() {
-        const own = {port: chrome.runtime.connect({name: VOICE_PORT}), stopping: false, sends: false, heard: false};
+    function startVoice(box) {
+        const own = {box, port: chrome.runtime.connect({name: VOICE_PORT}), stopping: false, sends: false, heard: false,
+            spokenAt: 0, early: null};
         const fail = error => {
             endVoice();
-            setStatus(error, true);
+            setStatus(box, error, true);
         };
         voice = own;
         own.port.onMessage.addListener(({text, error}) => {
@@ -344,26 +406,192 @@
                 return appendSpoken(text);
             }
             endVoice();
-            showNote();
+            showNote(box);
             if (!own.sends) return;
-            if (own.heard || prompt.value.trim()) send();
-            else setStatus('No speech was heard.', true);
+            if (own.heard || box.field.value.trim()) box.send();
+            else setStatus(box, 'No speech was heard.', true);
         });
         own.port.onDisconnect.addListener(() => {
             if (voice === own) fail(ERROR.lost);
         });
-        showMic(MIC.recording);
-        setStatus('Recording...');
+        showMic(box, MIC.recording);
+        setStatus(box, 'Recording...');
     }
 
-    // The rest of the text still comes. sends: send the comment after it.
+    // The rest of the text still comes. sends: send the text after it.
     function stopVoice(sends = false) {
         voice.sends ||= sends;
         if (voice.stopping) return;
         voice.stopping = true;
         voice.port.postMessage({type: NATIVE.voiceStop});
-        showMic(MIC.finishing);
-        setStatus('Finishing...');
+        showMic(voice.box, MIC.finishing);
+        setStatus(voice.box, 'Finishing...');
+    }
+
+    function toggleVoice(box) {
+        if (voice) stopVoice();
+        else startVoice(box);
+        box.field.focus();
+    }
+
+    // The heading of the element in the ticket has the same number.
+    const marker = index => `[Element #${index + 1}]`;
+
+    function showBuilder() {
+        builder.style.display = active && builds && !draft ? 'block' : 'none';
+    }
+
+    function showElements() {
+        $('elements').replaceChildren();
+        for (const [index, element] of elements.entries()) {
+            const chip = document.createElement('div'), name = document.createElement('span'), remove = document.createElement('button');
+            name.textContent = `#${index + 1} ${element.label}`;
+            name.title = element.label;
+            remove.type = 'button';
+            remove.textContent = '\u00d7';
+            remove.title = 'Remove';
+            remove.setAttribute('aria-label', `Remove element ${index + 1}`);
+            remove.addEventListener('click', event => {
+                if (!event.isTrusted || busy) return;
+                removeElement(element);
+                report.field.focus();
+            });
+            chip.append(name, remove);
+            $('elements').append(chip);
+        }
+    }
+
+    // Change the draft in the background script. Its answers come in the order of the changes.
+    function change(message) {
+        return ask(message).catch(error => setStatus(report, error.message, true));
+    }
+
+    function savePrompt() {
+        change({type: MESSAGE.draftPrompt, prompt: report.field.value});
+    }
+
+    function setBusy(value) {
+        busy = value;
+        for (const control of [report.field, report.mic, $('clear'), $('send')]) control.disabled = value;
+    }
+
+    // Another page of the tab can have changed the draft. Without it, the numbers of new elements would be wrong,
+    // so the box stays locked after an error.
+    async function loadBuilder() {
+        setBusy(true);
+        try {
+            await captures;
+            const saved = await ask({type: MESSAGE.draftRead});
+            const {field} = report;
+            field.value = saved.prompt;
+            field.selectionStart = field.selectionEnd = saved.prompt.length;
+            elements = saved.elements.map(({id, selector, text}) => ({id, label: text || selector}));
+            newest = null;
+            showElements();
+            setBusy(false);
+        } catch (error) {
+            setStatus(report, error.message, true);
+        }
+    }
+
+    // The browser shows an old page again, with its old draft.
+    function onShow(event) {
+        if (event.persisted && builds) loadBuilder();
+    }
+
+    // Put the marker into the text at once. The screenshot follows.
+    function addElement(target, node) {
+        const element = {id: newNonce(), label: target.text || target.selector};
+        elements.push(element);
+        newest = element;
+        outline.style.display = 'none';
+        insert(report, report.field.selectionStart, marker(elements.length - 1));
+        if (report.field.selectionStart === report.field.value.length) insertSpace();
+        if (!voice) showNote(report);
+        // The Office still transcribes the last words, if the user was speaking.
+        else if (!voice.early && Date.now() - voice.spokenAt < SPEECH_PART_MS)
+            voice.early = {element, until: Date.now() + SPEECH_PART_MS};
+        showElements();
+        savePrompt();
+        captures = captures.then(() => captureClick(element, target, node));
+    }
+
+    // The user can type the next word at once.
+    function insertSpace() {
+        const {field} = report, end = field.value.length;
+        field.setRangeText(' ', end, end, 'end');
+    }
+
+    async function captureClick(element, target, node) {
+        if (!elements.includes(element)) return;
+        const {shot, error, truncated} = node ? await captureElement(node) : {};
+        report.field.focus();
+        if (!elements.includes(element)) return;
+        try {
+            const {dropped} = await ask({type: MESSAGE.draftAdd,
+                element: {id: element.id, title: document.title, target, image: shot?.image ?? null}});
+            const name = marker(elements.indexOf(element));
+            if (dropped) setStatus(report, `${name} has no screenshot. A ticket has at most ${DRAFT_SCREENSHOTS}.`, true);
+            else if (error) setStatus(report, error, true);
+            else if (truncated) setStatus(report, TRUNCATED_NOTE);
+        } catch (error) {
+            removeElement(element);
+            setStatus(report, error.message, true);
+        }
+    }
+
+    // Remove the marker too, and give the later elements their new numbers.
+    function removeElement(element) {
+        const index = elements.indexOf(element);
+        if (index < 0) return;
+        const renumber = text => text.replace(/\[Element #(\d+)\] ?/g, (found, digits) => {
+            const number = Number(digits) - 1;
+            if (number === index) return '';
+            return number > index && number < elements.length ? found.replace(digits, String(number)) : found;
+        });
+        const {field} = report;
+        const caret = renumber(field.value.slice(0, field.selectionStart)).length;
+        field.value = renumber(field.value);
+        field.selectionStart = field.selectionEnd = caret;
+        elements.splice(index, 1);
+        if (newest === element) newest = null;
+        showElements();
+        if (!voice) showNote(report);
+        change({type: MESSAGE.draftRemove, id: element.id});
+        savePrompt();
+    }
+
+    function emptyBuilder() {
+        elements = [];
+        newest = null;
+        report.field.value = '';
+        showElements();
+    }
+
+    async function sendBuilder() {
+        if (busy) return;
+        if (voice) return stopVoice(true);
+        if (!report.field.value.trim()) return setStatus(report, 'Type feedback first.', true);
+        const count = elements.length;
+        setBusy(true);
+        newest = null;
+        setStatus(report, 'Sending to ' + officeName + '...');
+        const tell = (text, error) => {
+            if (builder.style.display === 'none') notice(text);
+            else setStatus(report, text, error);
+        };
+        try {
+            await captures;
+            // An element did not get into the draft. The box shows the reason.
+            if (elements.length < count) return setBusy(false);
+            const {ticket, office} = await ask({type: MESSAGE.draftSend, title: document.title});
+            emptyBuilder();
+            tell(`Ticket #${ticket} created in ${office}`, false);
+        } catch (error) {
+            tell(`Not sent to ${officeName}: ${error.message}`, true);
+        }
+        setBusy(false);
+        if (builder.style.display !== 'none') report.field.focus();
     }
 
     function closeComposer() {
@@ -371,18 +599,19 @@
         draft = null;
         composer.style.display = 'none';
         getSelection()?.removeAllRanges();
+        showBuilder();
     }
 
     function send() {
         if (!draft || draft.sending) return;
         if (voice) return stopVoice(true);
         const text = prompt.value.trim();
-        if (!text) return setStatus('Type feedback first.', true);
+        if (!text) return setStatus(comment, 'Type feedback first.', true);
         const own = draft;
         own.sending = true;
         prompt.disabled = true;
         mic.disabled = true;
-        setStatus('Sending to ' + officeName + '...');
+        setStatus(comment, 'Sending to ' + officeName + '...');
         const port = chrome.runtime.connect({name: SEND_PORT});
         let finished = false;
         // A retry has the same nonce, so a comment whose answer was lost makes no second ticket.
@@ -393,7 +622,7 @@
             prompt.disabled = false;
             mic.disabled = false;
             prompt.focus();
-            setStatus(error, true);
+            setStatus(comment, error, true);
         };
         port.onMessage.addListener(({status: state, error, ticket, office}) => {
             port.disconnect();
@@ -424,7 +653,7 @@
     }
 
     function onMove(event) {
-        if (!active || draft || isOurs(event)) return;
+        if (!active || draft || busy && builds || isOurs(event)) return;
         const element = event.target instanceof Element ? event.target : null;
         if (!element || element === document.documentElement) {
             outline.style.display = 'none';
@@ -448,11 +677,18 @@
         event.preventDefault();
         event.stopImmediatePropagation();
         // An open draft stays until the user sends it or presses Esc.
-        if (draft || !event.isTrusted) return;
+        if (draft || busy && builds || !event.isTrusted) return;
         const selected = selectionTarget();
+        if (selected && builds) {
+            getSelection().removeAllRanges();
+            return addElement(selected.target, null);
+        }
         if (selected) return openComposer(selected.target, selected.rect);
         const element = event.target instanceof Element ? event.target : null;
-        if (element && element !== document.documentElement) openComposer(targetFor(element, labelFor(element)), element.getBoundingClientRect(), element);
+        if (!element || element === document.documentElement) return;
+        const target = targetFor(element, labelFor(element));
+        if (builds) addElement(target, element);
+        else openComposer(target, element.getBoundingClientRect(), element);
     }
 
     // Listen on the textarea. Outside the closed shadow root, the event path stops at the host.
@@ -468,6 +704,23 @@
         }
     }
 
+    function onBuilderKey(event) {
+        event.stopPropagation();
+        if (!active || event.type !== 'keydown' || event.isComposing || !event.isTrusted) return;
+        if (event.key === 'Enter' && !event.shiftKey) {
+            event.preventDefault();
+            sendBuilder();
+        }
+    }
+
+    // Esc after a click removes the element. The focus can be in the page or in the box.
+    function onEscape(event) {
+        if (event.key !== 'Escape' || !newest || draft || busy || !event.isTrusted) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        removeElement(newest);
+    }
+
     function onViewport() {
         if (!active) return;
         if (hovered && !draft) place(outline, hovered.getBoundingClientRect());
@@ -475,14 +728,23 @@
 
     function onLeave() {
         if (!voice) return;
+        const {box} = voice;
         endVoice();
-        showNote();
+        showNote(box);
     }
 
-    function activate(name) {
+    function setMode(value) {
+        if (builds !== value && voice?.box === report) onLeave();
+        builds = value;
+        showBuilder();
+        if (value) loadBuilder();
+    }
+
+    function activate(name, mode) {
         officeName = name;
         document.documentElement.append(host);
         resume();
+        setMode(mode);
     }
 
     function resume() {
@@ -490,11 +752,13 @@
         active = true;
         addEventListener('mousemove', onMove, true);
         addEventListener('click', onClick, true);
+        addEventListener('keydown', onEscape, true);
         for (const type of BLOCKED_EVENTS) addEventListener(type, onBlocked, true);
         addEventListener('scroll', onViewport, true);
         addEventListener('resize', onViewport, true);
         // The browser can keep the page and show it again later. The comment stays, but not the recording.
         addEventListener('pagehide', onLeave, true);
+        addEventListener('pageshow', onShow, true);
     }
 
     // The page gets its clicks back. The host stays for the result of a message that is still on its way.
@@ -502,22 +766,52 @@
         if (!active) return;
         active = false;
         if (draft) closeComposer();
+        onLeave();
+        newest = null;
+        showBuilder();
         outline.style.display = 'none';
         hovered = null;
         removeEventListener('mousemove', onMove, true);
         removeEventListener('click', onClick, true);
+        removeEventListener('keydown', onEscape, true);
         for (const type of BLOCKED_EVENTS) removeEventListener(type, onBlocked, true);
         removeEventListener('scroll', onViewport, true);
         removeEventListener('resize', onViewport, true);
         removeEventListener('pagehide', onLeave, true);
+        removeEventListener('pageshow', onShow, true);
     }
 
     function deactivate() {
         pause();
+        // Stop also deletes the draft in the background script.
+        emptyBuilder();
+        builds = false;
         host.remove();
     }
 
-    for (const type of ['keydown', 'keyup', 'keypress']) prompt.addEventListener(type, onKey);
+    for (const type of ['keydown', 'keyup', 'keypress']) {
+        prompt.addEventListener(type, onKey);
+        report.field.addEventListener(type, onBuilderKey);
+    }
+    report.field.addEventListener('input', () => {
+        newest = null;
+        if (!voice) showNote(report);
+        savePrompt();
+    });
+    $('speak').addEventListener('click', event => {
+        if (event.isTrusted && !busy) toggleVoice(report);
+    });
+    $('send').addEventListener('click', event => {
+        if (event.isTrusted) sendBuilder();
+    });
+    $('clear').addEventListener('click', event => {
+        if (!event.isTrusted || busy) return;
+        onLeave();
+        emptyBuilder();
+        // An element that is on its way gets its place before this message, so nothing of it stays.
+        change({type: MESSAGE.draftClear});
+        report.field.focus();
+    });
     $('remove').addEventListener('click', () => {
         if (!draft || draft.sending) return;
         draft.image = null;
@@ -527,13 +821,12 @@
 
     mic.addEventListener('click', event => {
         if (!draft || draft.sending || !event.isTrusted) return;
-        if (voice) stopVoice();
-        else startVoice();
-        prompt.focus();
+        toggleVoice(comment);
     });
 
     chrome.runtime.onMessage.addListener(message => {
-        if (message?.type === MESSAGE.activate) activate(String(message.office));
+        if (message?.type === MESSAGE.activate) activate(String(message.office), Boolean(message.builder));
+        else if (message?.type === MESSAGE.mode) setMode(Boolean(message.builder));
         else if (message?.type === MESSAGE.pause) pause();
         else if (message?.type === MESSAGE.deactivate) deactivate();
     });
