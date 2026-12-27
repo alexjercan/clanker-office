@@ -13,6 +13,7 @@ mod mails;
 mod player;
 mod printer;
 mod props;
+mod refs;
 mod scroll;
 mod settings;
 mod tickets;

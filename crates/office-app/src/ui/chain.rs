@@ -2,12 +2,13 @@
 
 use office_core::api::FloorView;
 use office_core::ids::{AgentId, FileId, MailId};
-use office_core::mail::{Mail, MailAuthor, MailView};
+use office_core::mail::{Mail, MailAuthor, MailMessage, MailView};
 
 use super::canvas::Rect;
 use super::clock::TimeFormat;
 use super::controls::Scroll;
 use super::document::{ChipAction, Chips, Document, File};
+use super::refs::Library;
 use super::{GAP, Ui, columns};
 use crate::preview::Gallery;
 
@@ -76,6 +77,12 @@ fn receiver(mail: &Mail, message: usize) -> &str {
     sender.map_or("", |message| message.author.label())
 }
 
+/// The jobs in a message are those of its author.
+fn library<'a>(floor: &'a FloorView, message: &MailMessage) -> Library<'a> {
+    let agent = message.author.agent();
+    Library { floor, agent }
+}
+
 impl Chain {
     /// Another thread still reads a file of the last frame.
     pub fn is_loading(&self) -> bool {
@@ -127,7 +134,8 @@ impl Chain {
         // Of each message: the text, and all of it.
         let mut heights = Vec::with_capacity(mail.messages.len());
         for (i, message) in mail.messages.iter().enumerate() {
-            let text = self.documents[i].layout(ui, width, &message.body, &files[i]);
+            let library = Some(library(floor, message));
+            let text = self.documents[i].layout(ui, width, &message.body, &files[i], library);
             let chips = Chips::height(ui, width as f32, &files[i], false);
             heights.push((text, head + text + chips + GAP + line));
         }
@@ -152,7 +160,8 @@ impl Chain {
             }
             draw_head(ui, floor, mail, i, place);
             let start = place.y as i32 + head;
-            let in_text = self.documents[i].draw_rows(ui, shown, start, &files[i]);
+            let library = Some(library(floor, &mail.messages[i]));
+            let in_text = self.documents[i].draw_rows(ui, shown, start, &files[i], library);
             let mut space = Rect {
                 height: (height - line - GAP) as f32,
                 ..place

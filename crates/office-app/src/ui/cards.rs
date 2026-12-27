@@ -1,16 +1,15 @@
 //! The drawing of the conversation: messages, memos, and the cards of the tool calls.
 
 use office_core::agent::Avatar;
-use office_core::api::AgentView;
+use office_core::api::{AgentView, FloorView};
 use office_core::ids::{AgentId, FileId};
-use office_core::printer::PrinterView;
 use office_core::transcript::{RecordId, ToolState};
 
 use super::canvas::{Color, Rect, Shade};
 use super::chat::Style;
 use super::clock::TimeFormat;
 use super::history::{Entry, Ink, Kind, RowKey};
-use super::markdown::{Glyph, Rows, Style as TextStyle};
+use super::markdown::{BlockKind, Glyph, Rows, Style as TextStyle};
 use super::scroll::{Bar, Drag};
 use super::{BORDER, GAP, Ui, columns};
 use crate::assets::Sheet;
@@ -44,15 +43,22 @@ const LEFT: &str = "Left the office";
 /// The agents that the cards can name.
 #[derive(Clone, Copy)]
 pub struct People<'a> {
-    pub agents: &'a [AgentView],
-    pub printer: &'a PrinterView,
+    pub floor: &'a FloorView,
     /// The agent of this conversation.
     pub own: AgentId,
 }
 
 impl<'a> People<'a> {
     fn agent(&self, id: AgentId) -> Option<&'a AgentView> {
-        self.agents.iter().find(|agent| agent.summary.id == id)
+        self.floor.agent(id)
+    }
+
+    /// `None` also if several agents have the name.
+    pub fn only(&self, name: &str) -> Option<AgentId> {
+        let agents = self.floor.agents.iter();
+        let mut named = agents.filter(|agent| agent.summary.name == name);
+        let agent = named.next()?;
+        named.next().is_none().then_some(agent.summary.id)
     }
 
     pub fn name(&self, id: AgentId) -> Option<&'a str> {
@@ -60,7 +66,7 @@ impl<'a> People<'a> {
     }
 
     fn face(&self, name: &str) -> Option<Avatar> {
-        let mut agents = self.agents.iter();
+        let mut agents = self.floor.agents.iter();
         let agent = agents.find(|agent| agent.summary.name == name)?;
         Some(agent.summary.avatar)
     }
@@ -227,7 +233,7 @@ impl Ui {
     }
 
     /// A small box with a thin border.
-    fn small_box(&mut self, area: Rect, border: Color, fill: Color) {
+    pub fn small_box(&mut self, area: Rect, border: Color, fill: Color) {
         self.fill(area, border);
         self.fill(area.shrink((self.border / 2).max(1) as f32), fill);
     }
@@ -544,8 +550,7 @@ impl Painter<'_> {
         if work {
             self.copy_button(entry, right, y);
         }
-        self.ui
-            .rows(&entry.rows, ink, self.view, (x + pad, y + head), right);
+        self.text(&entry.rows, ink, (x + pad, y + head), right);
     }
 
     /// A message between two agents. It is always open.
@@ -615,8 +620,30 @@ impl Painter<'_> {
             rule: colors.border,
         };
         let at = (left + pad, y + head + TEXT_PAD);
-        self.ui
-            .rows(&entry.rows, &ink, self.view, at, left + width - pad);
+        self.text(&entry.rows, &ink, at, left + width - pad);
+    }
+
+    /// A text with the chips of its references.
+    fn text(&mut self, rows: &Rows, ink: &Ink, (x, y): (i32, i32), right: i32) {
+        self.ui.rows(rows, ink, self.view, (x, y), right);
+        let (cell, line) = (self.ui.cell, self.ui.line);
+        let accept = self.ui.accept;
+        self.ui.accept &= self.enabled;
+        for block in &rows.blocks {
+            let place = Rect::at(
+                x + block.column as i32 * cell,
+                y + block.row as i32 * line,
+                block.columns as i32 * cell,
+                line,
+            );
+            if let BlockKind::Reference(reference) = block.kind
+                && !place.common(&self.view).is_empty()
+            {
+                let floor = self.people.floor;
+                self.ui.reference(floor, reference, &block.name, place);
+            }
+        }
+        self.ui.accept = accept;
     }
 
     /// A short text that ends at `right`, if there is much space. It moves `right`.
@@ -887,7 +914,7 @@ impl Painter<'_> {
         let (hover, clicked) = self.action(OPEN, OPEN, path, right, y + line / 2);
         if clicked {
             // The agent can have changed or deleted its file. The copy is as it was.
-            let copy = stored.and_then(|file| self.people.printer.get(file));
+            let copy = stored.and_then(|file| self.people.floor.printer.get(file));
             self.ui.opened = Some(copy.map_or_else(|| path.into(), |view| view.path.clone()));
         }
         let space = (right - x) / cell - action_columns(OPEN) - 1;

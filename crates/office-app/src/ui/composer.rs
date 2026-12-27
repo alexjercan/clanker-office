@@ -549,7 +549,9 @@ impl Composer {
         let mut field = (REPLY_ROWS * ui.line).min(free).max(least);
         if self.mode == Mode::Preview {
             let inset = 2 * (ui.border + GAP);
-            let text = self.document.layout(ui, width - inset, &self.body, &shown);
+            let text = self
+                .document
+                .layout(ui, width - inset, &self.body, &shown, None);
             field = field.max(text + inset);
         }
         button + field + chips + GAP + ui.border + GAP
@@ -598,7 +600,7 @@ impl Composer {
                 let inside = space.shrink((ui.border + GAP) as f32);
                 let y = inside.y as i32;
                 ui.begin_clip(inside);
-                let clicked = self.document.draw_rows(ui, inside, y, &shown);
+                let clicked = self.document.draw_rows(ui, inside, y, &shown, None);
                 ui.end_clip();
                 if let Some(path) = clicked.and_then(|index| shown[index].path) {
                     ui.opened = Some(path.to_owned());

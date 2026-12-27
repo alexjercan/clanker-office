@@ -13,21 +13,36 @@ use office_sim::sim::{Sim, Worker};
 
 use super::canvas::{Color, Point, Rect};
 use super::clock::{Clock, TimeFormat};
+use super::refs::{Reference, Tone, find_job, job_tone, todo_tone};
 use super::{MARGIN, PAD, Ui, columns};
+use crate::preview::size_text;
 
 const LINES: usize = 12;
 const COLUMNS: i32 = 56;
 const POINTER_GAP: f32 = 16.0;
 /// Leaves space for the title and for the last line.
 const LIST_LIMIT: usize = LINES - 2;
+/// Of an entry, so that its facts always have space.
+const TITLE_ROWS: usize = 4;
 const TREE_INDENT: usize = 2;
 const TOKENS: u64 = 1000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Line {
+struct Part {
     text: String,
     color: Color,
+    is_tag: bool,
 }
+
+impl Part {
+    /// A tag has half a column on each side.
+    fn columns(&self) -> i32 {
+        columns(&self.text) + i32::from(self.is_tag)
+    }
+}
+
+/// The parts have one column between them.
+type Line = Vec<Part>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tooltip {
@@ -96,6 +111,8 @@ pub fn job_duration(job: &JobView, clock: &Clock) -> String {
 }
 
 const MAIL: &str = "Mail";
+const UNREAD: &str = "Unread";
+const ARCHIVED: &str = "Archived";
 
 pub fn prop_name(kind: &PropKind) -> &'static str {
     match kind {
@@ -124,8 +141,13 @@ fn split(mut text: &str) -> Vec<String> {
         if columns(text) > COLUMNS {
             let limit = text.char_indices().nth(COLUMNS as usize);
             let limit = limit.map_or(text.len(), |(at, _)| at);
-            let space = text[..=limit].rfind(' ').filter(|at| *at > 0);
-            end = space.unwrap_or(limit);
+            let has_space = text[limit..].starts_with(' ');
+            let space = text[..limit].rfind(' ').filter(|at| *at > 0);
+            end = if has_space {
+                limit
+            } else {
+                space.unwrap_or(limit)
+            };
         }
         rows.push(text[..end].to_owned());
         text = text[end..].trim_start_matches(' ');
@@ -139,15 +161,143 @@ impl Tooltip {
     }
 
     pub fn text(&self) -> String {
-        let lines: Vec<_> = self.lines.iter().map(|line| line.text.as_str()).collect();
+        let text = |line: &Line| {
+            let parts: Vec<_> = line.iter().map(|part| part.text.as_str()).collect();
+            parts.join(" ")
+        };
+        let lines: Vec<_> = self.lines.iter().map(text).collect();
         lines.join("\n")
     }
 
     fn line(&mut self, color: Color, text: impl Into<String>) {
+        self.parts(vec![Part {
+            text: text.into(),
+            color,
+            is_tag: false,
+        }]);
+    }
+
+    fn parts(&mut self, parts: Line) {
         if self.lines.len() < LINES {
-            let text = text.into();
-            self.lines.push(Line { text, color });
+            self.lines.push(parts);
         }
+    }
+
+    /// Facts next to each other, without the empty ones. A long line continues in the next one.
+    fn facts(&mut self, facts: impl IntoIterator<Item = Part>) {
+        let (mut line, mut used) = (Line::new(), 0);
+        for part in facts {
+            let width = part.columns();
+            if part.text.is_empty() {
+                continue;
+            }
+            if used > 0 && used + 1 + width > COLUMNS {
+                self.parts(std::mem::take(&mut line));
+                used = 0;
+            }
+            used += width + i32::from(used > 0);
+            line.push(part);
+        }
+        if !line.is_empty() {
+            self.parts(line);
+        }
+    }
+
+    /// The card of an entry that a text names. It is empty if the entry is gone.
+    pub fn reference(
+        floor: &FloorView,
+        clock: &Clock,
+        theme: &ThemeColors,
+        reference: Reference,
+    ) -> Self {
+        let mut card = Self::default();
+        card.entry(floor, clock, theme, reference);
+        card
+    }
+
+    fn entry(
+        &mut self,
+        floor: &FloorView,
+        clock: &Clock,
+        theme: &ThemeColors,
+        reference: Reference,
+    ) -> Option<()> {
+        let label = reference.label();
+        let part = |color: Color, text: &str| Part {
+            text: text.to_owned(),
+            color,
+            is_tag: false,
+        };
+        let fact = |text: &str| part(theme.text, text);
+        let state = |tone: Tone, text: &str| {
+            let color = match tone {
+                Tone::Plain => theme.text,
+                Tone::Active => theme.run_text,
+                Tone::Good => theme.ok_text,
+                Tone::Bad => theme.err_text,
+            };
+            part(color, text)
+        };
+        let mut title = |text: &str| {
+            let mut rows = split(&format!("{label} {text}"));
+            if rows.len() > TITLE_ROWS {
+                // The window cuts this row.
+                let rest = rows.split_off(TITLE_ROWS - 1).join(" ");
+                rows.push(rest);
+            }
+            for row in rows {
+                self.line(theme.heading, row);
+            }
+        };
+        let time = |at: i64| clock.text(at, TimeFormat::Letter);
+        match reference {
+            Reference::Todo(id) => {
+                let record = &floor.todos.get(id)?.record;
+                title(&record.title);
+                let agent = record.assigned_to.and_then(|agent| floor.agent(agent));
+                self.facts([
+                    state(todo_tone(record.status), record.status.label()),
+                    fact(record.priority.label()),
+                    fact(agent.map_or("", |agent| &agent.summary.name)),
+                ]);
+                self.facts(record.tags.iter().map(|tag| Part {
+                    is_tag: true,
+                    ..fact(tag)
+                }));
+            }
+            Reference::Ticket(id) => {
+                let view = floor.tickets.get(id)?;
+                title(&view.ticket.title);
+                let origin = view.ticket.source.origin().label();
+                self.facts([fact(view.status.label()), fact(origin)]);
+            }
+            Reference::Mail(id) => {
+                let mail = &floor.mails.get(id)?.mail;
+                title(&mail.subject);
+                let last = mail.last();
+                self.facts([
+                    fact(last.author.label()),
+                    part(theme.muted, &time(last.at)),
+                    fact(if mail.unread { UNREAD } else { "" }),
+                    fact(if mail.archived { ARCHIVED } else { "" }),
+                ]);
+            }
+            Reference::File(id) => {
+                let file = &floor.printer.get(id)?.file;
+                title(&file.name);
+                self.facts([fact(&size_text(file.size)), fact(file.owner.label())]);
+            }
+            Reference::Job(agent, id) => {
+                let job = find_job(floor, agent, id)?;
+                title(&job.command_line());
+                self.facts([
+                    state(job_tone(job), job_state(job)),
+                    fact(&job_duration(job, clock)),
+                    fact(floor.agent(agent).map_or("", |agent| &agent.summary.name)),
+                ]);
+            }
+        }
+        Some(())
     }
 
     fn hidden(&mut self, theme: &ThemeColors, count: usize) {
@@ -433,7 +583,11 @@ impl Ui {
             return Rect::default();
         }
         let limit = ((self.width - 2 * (MARGIN + PAD)) / self.cell).min(COLUMNS);
-        let widest = tooltip.lines.iter().map(|line| columns(&line.text)).max();
+        let widest = tooltip.lines.iter().map(|line| {
+            let parts = line.iter().map(Part::columns);
+            parts.sum::<i32>() + line.len() as i32 - 1
+        });
+        let widest = widest.max();
         let columns = widest.unwrap_or(0).min(limit);
         let width = (columns * self.cell + 2 * PAD) as f32;
         let height = (tooltip.lines.len() as i32 * self.line + 2 * PAD) as f32;
@@ -453,8 +607,42 @@ impl Ui {
         self.panel(area, self.theme.border);
         let (x, y) = (area.x as i32 + PAD, area.y as i32 + PAD);
         for (i, line) in (0..).zip(&tooltip.lines) {
-            self.text(&line.text, x, y + i * self.line, columns, line.color);
+            let (y, mut used) = (y + i * self.line, 0);
+            for part in line {
+                let (x, width) = (x + used * self.cell, part.columns().min(columns - used));
+                if part.is_tag {
+                    let inset = (self.line - self.size) / 2;
+                    let height = self.line - 2 * inset;
+                    let area = Rect::at(x, y + inset, width * self.cell, height);
+                    let (border, fill) = (self.theme.border, self.theme.input);
+                    self.small_box(area, border, fill);
+                    self.text(&part.text, x + self.cell / 2, y, width - 1, part.color);
+                } else {
+                    self.text(&part.text, x, y, width, part.color);
+                }
+                used += width + 1;
+            }
         }
         area
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_ends_between_two_letters() {
+        let limit = COLUMNS as usize;
+        let (full, short) = ("a".repeat(limit), "a".repeat(limit - 1));
+        // The letter with two bytes is the first one that has no space.
+        assert_eq!(split(&format!("{full}\u{e9}bb")), [&full, "\u{e9}bb"]);
+        // It is the last one of the row, or of the text.
+        let row = format!("{short}\u{e9}");
+        assert_eq!(split(&format!("{row}bb")), [&row, "bb"]);
+        assert_eq!(split(&row), [row.as_str()]);
+        assert_eq!(split(&format!("{full}\u{e9}")), [&full, "\u{e9}"]);
+        // A space there also ends the row.
+        assert_eq!(split(&format!("a {} \u{e9}", &full[2..])).len(), 2);
     }
 }

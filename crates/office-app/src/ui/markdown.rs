@@ -6,6 +6,8 @@ use std::ops::Range;
 use office_core::ticket::ATTACHMENT_LINK;
 use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd, TextMergeStream};
 
+use super::refs::{Find, Kind, Reference, mentions};
+
 const LIST_INDENT: usize = 3;
 const QUOTE_INDENT: usize = 2;
 const TABLE_CELL_MIN: usize = 6;
@@ -19,6 +21,8 @@ const ICON_COLUMNS: usize = 2;
 /// Between the text of a code block and its box.
 const CODE_INSET: usize = 1;
 const MISSING_ATTACHMENT: &str = "Missing attachment:";
+/// A reference can have its word in another part of the row.
+const WORDS_BEFORE: usize = 24;
 const LINK_STARTS: [&str; 4] = ["http://", "https://", "ftp://", "www."];
 
 /// How a character looks. One character can have several styles.
@@ -51,6 +55,8 @@ impl Style {
     pub const FILE: Self = Self(1 << 16);
     /// Not a character: the bar at the left of a quote in a document.
     pub const BAR: Self = Self(1 << 17);
+    /// A character of a chip.
+    pub const REFERENCE: Self = Self(1 << 18);
 
     pub const fn has(self, other: Self) -> bool {
         self.0 & other.0 != 0
@@ -90,13 +96,15 @@ pub enum BlockKind {
     },
     /// The box of a code block.
     Code,
+    /// A chip, or a part of it in a narrow place.
+    Reference(Reference),
 }
 
-/// A part of a document that is not only text.
+/// A part of a text that is not only characters.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
     pub kind: BlockKind,
-    /// The name of the attachment.
+    /// The name of the attachment, or the text of the chip.
     pub name: String,
     pub row: usize,
     pub column: usize,
@@ -110,8 +118,17 @@ pub struct Rows {
     /// Sorted by row.
     pub glyphs: Vec<Glyph>,
     pub count: usize,
-    /// Only of a document.
     pub blocks: Vec<Block>,
+    /// The numbers that the text has, and their entries.
+    asked: Vec<(Kind, u32, Option<Reference>)>,
+}
+
+impl Rows {
+    /// The text has no reference to an entry that is new or gone.
+    pub fn is_current(&self, find: Find) -> bool {
+        let mut asked = self.asked.iter();
+        asked.all(|(kind, number, found)| find(*kind, *number) == *found)
+    }
 }
 
 type Cell = (char, Style);
@@ -124,6 +141,11 @@ struct TableCell {
 struct Layout<'a> {
     /// Finds the attachments of a document. `None` for the text of a chat.
     embed: Option<&'a dyn Fn(&str) -> Embed>,
+    /// Finds the entries of the references. `None` for a text without chips.
+    find: Option<Find<'a>>,
+    asked: Vec<(Kind, u32, Option<Reference>)>,
+    /// The references of the chips in `text`.
+    references: VecDeque<Reference>,
     blocks: Vec<Block>,
     /// The files of the buttons in `text`.
     files: VecDeque<String>,
@@ -153,17 +175,35 @@ struct Layout<'a> {
 
 /// Break a text into rows. The columns must be at least 1.
 pub fn layout(text: &str, columns: usize) -> Rows {
-    rows(text, columns, None)
+    rows(text, columns, None, None)
+}
+
+/// The same with chips for the references.
+pub fn message(text: &str, columns: usize, find: Find) -> Rows {
+    rows(text, columns, None, Some(find))
 }
 
 /// The same for a text with attachments. It has boxes for its code, and bars for its quotes.
-pub fn document(text: &str, columns: usize, embed: &dyn Fn(&str) -> Embed) -> Rows {
-    rows(text, columns, Some(embed))
+pub fn document(
+    text: &str,
+    columns: usize,
+    embed: &dyn Fn(&str) -> Embed,
+    find: Option<Find>,
+) -> Rows {
+    rows(text, columns, Some(embed), find)
 }
 
-fn rows(text: &str, columns: usize, embed: Option<&dyn Fn(&str) -> Embed>) -> Rows {
+fn rows(
+    text: &str,
+    columns: usize,
+    embed: Option<&dyn Fn(&str) -> Embed>,
+    find: Option<Find>,
+) -> Rows {
     let mut layout = Layout {
         embed,
+        find,
+        asked: Vec::new(),
+        references: VecDeque::new(),
         blocks: Vec::new(),
         files: VecDeque::new(),
         hidden: 0,
@@ -194,6 +234,7 @@ fn rows(text: &str, columns: usize, embed: Option<&dyn Fn(&str) -> Embed>) -> Ro
         glyphs: layout.out,
         count: if empty { 0 } else { layout.row.max(1) },
         blocks: layout.blocks,
+        asked: layout.asked,
     }
 }
 
@@ -319,7 +360,15 @@ impl Layout<'_> {
 
     fn draw_cells(&mut self, cells: &[Cell], column: usize, row: usize) {
         let mut is_button = false;
+        let mut is_chip = false;
         for (column, (c, style)) in (column..).zip(cells) {
+            if style.has(Style::REFERENCE) {
+                is_button = false;
+                self.chip_cell(*c, column, row, is_chip);
+                is_chip = true;
+                continue;
+            }
+            is_chip = false;
             if !style.has(Style::FILE) {
                 is_button = false;
                 self.glyph(column, row, *c, *style);
@@ -348,6 +397,37 @@ impl Layout<'_> {
             }
             if !matches!(*c, '\0' | HARD_SPACE) {
                 self.glyph(column, row, *c, *style);
+            }
+        }
+    }
+
+    /// Add a column to the chip of a reference, or begin one. A new row begins with the rest of the chip.
+    fn chip_cell(&mut self, c: char, column: usize, row: usize, is_open: bool) {
+        let is_start = c == '\0';
+        if is_start || !is_open {
+            let kind = if is_start {
+                self.references.pop_front().map(BlockKind::Reference)
+            } else {
+                self.blocks.last().map(|block| block.kind)
+            };
+            let Some(kind) = kind else {
+                return;
+            };
+            self.blocks.push(Block {
+                kind,
+                name: String::new(),
+                row,
+                column,
+                rows: 1,
+                columns: 0,
+            });
+        }
+        if let Some(block) = self.blocks.last_mut() {
+            block.columns += 1;
+            match c {
+                '\0' => {}
+                HARD_SPACE => block.name.push(' '),
+                c => block.name.push(c),
             }
         }
     }
@@ -691,12 +771,56 @@ impl Layout<'_> {
     fn plain(&mut self, text: &str) {
         let mut at = 0;
         for link in links(text) {
-            self.characters(&text[at..link.start]);
+            self.words(&text[at..link.start]);
             let style = self.style;
             self.style = style.with(Style::LINK);
             self.characters(&text[link.clone()]);
             self.style = style;
             at = link.end;
+        }
+        self.words(&text[at..]);
+    }
+
+    /// Remove the word of a chip, which has another style than the number. A link, code and a button stay.
+    fn remove_word(&mut self, count: usize) -> bool {
+        let start = self.text.len() - count;
+        let kept = Style::LINK.with(Style::FILE).with(Style::CODE);
+        let is_plain = !self.text[start..].iter().any(|(_, style)| style.has(kept));
+        if is_plain {
+            self.text.truncate(start);
+        }
+        is_plain
+    }
+
+    /// Text without addresses. A reference to a known entry is a chip.
+    fn words(&mut self, text: &str) {
+        let is_other = self.heading || self.style.has(Style::LINK.with(Style::FILE));
+        let Some(find) = self.find.filter(|_| !is_other && text.contains('#')) else {
+            self.characters(text);
+            return;
+        };
+        let start = self.text.len().saturating_sub(WORDS_BEFORE);
+        let before: String = self.text[start..].iter().map(|(c, _)| *c).collect();
+        let mut at = 0;
+        for mention in mentions(&before, text) {
+            let found = find(mention.kind, mention.number);
+            self.asked.push((mention.kind, mention.number, found));
+            let Some(reference) = found else {
+                continue;
+            };
+            let word = before[before.len() - mention.word..].chars().count();
+            // Only spaces are between the word and the number.
+            if word == 0 || !self.remove_word(word) {
+                self.characters(&text[at..mention.range.start]);
+            }
+            at = mention.range.end;
+            self.references.push_back(reference);
+            // Half a column on each side.
+            self.text.push(('\0', Style::REFERENCE));
+            for c in reference.label().chars() {
+                let c = if c == ' ' { HARD_SPACE } else { c };
+                self.text.push((c, Style::REFERENCE));
+            }
         }
         self.characters(&text[at..]);
     }
@@ -776,6 +900,8 @@ fn is_address(link: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use office_core::ids::{FileId, TodoId};
+
     use super::*;
 
     fn rows(text: &str, columns: usize) -> Vec<String> {
@@ -893,6 +1019,57 @@ mod tests {
         assert!(style_of("go to https://z.example now", 'z').has(Style::LINK));
     }
 
+    /// The labels of the references, in a layout of this width.
+    fn references(text: &str, columns: usize) -> Vec<String> {
+        // All entries exist, but not #99.
+        let find = |kind: Kind, number: u32| match kind {
+            _ if number == 99 => None,
+            Kind::Todo => TodoId::new(number).map(Reference::Todo),
+            Kind::File => FileId::new(number).map(Reference::File),
+            Kind::Ticket | Kind::Mail | Kind::Job => None,
+        };
+        let shown = document(text, columns, &|_| Embed::Missing, Some(&find));
+        let blocks = shown.blocks.iter();
+        let labels = blocks.filter_map(|block| match &block.kind {
+            BlockKind::Reference(reference) => Some(reference.label()),
+            _ => None,
+        });
+        labels.collect()
+    }
+
+    #[test]
+    fn known_references_are_chips() {
+        assert_eq!(
+            references("See **to-do #1**, #2 and files #3-#4.", 60),
+            ["Todo #1", "Todo #2", "File #3", "File #4"]
+        );
+        assert_eq!(references("- [x] #5\n\n> #6", 60), ["Todo #5", "Todo #6"]);
+        for text in ["a to-do **#5** b", "a **to-do** #5 b", "a **to-do #5** b"] {
+            let shown = message(text, 60, &|_, number| {
+                TodoId::new(number).map(Reference::Todo)
+            });
+            let left: String = shown.glyphs.iter().map(|glyph| glyph.c).collect();
+            assert_eq!(
+                (left.replace(' ', ""), shown.blocks.len()),
+                ("ab".into(), 1),
+                "{text}"
+            );
+        }
+        for text in [
+            "to-do #99",
+            "ticket #1",
+            "`#1`",
+            "```\n#1\n```",
+            "# Report of #1",
+            "https://a.example/#1",
+            "[#1](https://a.example)",
+            "color #11aa33",
+        ] {
+            assert!(references(text, 60).is_empty(), "{text}");
+        }
+        assert!(!references("to-do #123", 6).is_empty());
+    }
+
     #[test]
     fn a_document_has_places_for_its_files() {
         let embed = |name: &str| match name {
@@ -902,7 +1079,7 @@ mod tests {
         };
         let text = "One\ntwo ![x](attachment:a.png) [the notes](attachment:b.md)\n\n\
                     > quote\n\n```\ncode\n```\n\n[c](attachment:c.txt)";
-        let shown = document(text, 40, &embed);
+        let shown = document(text, 40, &embed, None);
         let kinds: Vec<(&BlockKind, &str)> = shown
             .blocks
             .iter()

@@ -496,7 +496,7 @@ fn a_small_window_has_rows_without_tags() {
     assert!(!desktop.shows("bug"));
 }
 
-struct Job<'a> {
+pub struct Job<'a> {
     agent: u32,
     id: u32,
     state: JobState,
@@ -505,7 +505,7 @@ struct Job<'a> {
     command: &'a str,
 }
 
-fn start(floor: &FakeFloor, now: i64, job: &Job) {
+pub fn start(floor: &FakeFloor, now: i64, job: &Job) {
     let is_active = job.state.is_active();
     let at = now - job.age;
     floor.change_agent(job.agent, |agent| {
@@ -523,7 +523,7 @@ fn start(floor: &FakeFloor, now: i64, job: &Job) {
     });
 }
 
-fn job(agent: u32, id: u32, state: JobState, age: i64, command: &str) -> Job<'_> {
+pub fn job(agent: u32, id: u32, state: JobState, age: i64, command: &str) -> Job<'_> {
     Job {
         agent,
         id,

@@ -51,12 +51,13 @@ fn linked_with(question: &str) -> Arc<FakeFloor> {
     floor
 }
 
-fn page(desktop: &Desktop) -> &'static str {
+pub fn page(desktop: &Desktop) -> &'static str {
     match desktop.app.prop().map(|prop| prop.page()) {
         Some(Page::Tickets) => "tickets",
         Some(Page::Mail) => "mail",
         Some(Page::Printer) => "printer",
         Some(Page::Whiteboard) => "whiteboard",
+        Some(Page::ServerRack(_)) => "rack",
         Some(_) => "other",
         None if desktop.app.computer().is_some() => "chat",
         None => "room",
@@ -64,7 +65,7 @@ fn page(desktop: &Desktop) -> &'static str {
 }
 
 /// The names of all buttons that go back.
-fn backs(desktop: &Desktop) -> Vec<&str> {
+pub fn backs(desktop: &Desktop) -> Vec<&str> {
     let names = desktop.controls().into_iter().map(|(name, _)| name);
     names.filter(|name| name.starts_with("< ")).collect()
 }

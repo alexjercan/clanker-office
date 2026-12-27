@@ -20,7 +20,7 @@ a task says something else, stop and ask the user. Do not choose one yourself.
 - Each window has one job: mails in Mail, files in the Printer, work at the computer of the agent. A
   jump to another window shows a button with the name of the place to go back, as on iOS.
 - Escape goes back one step. `X` and a click outside close everything.
-- No floating previews for now. The user wants to use the app first.
+- Reference chips in mail, chat, and tickets show a hover preview card. No other floating previews for now.
 - The feeling is an office and a game, not a tool for Git. Say "Work", "Ready for review", "Approve",
   "Send back...". Never "worktree", "merge", "commit" or "rebase". The branch name can be there, small.
 - For a new window, first show the user a mock (HTML and pictures). Build it after the approval.

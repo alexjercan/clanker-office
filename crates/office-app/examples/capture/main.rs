@@ -18,6 +18,7 @@ mod phases;
 mod plan;
 mod printer;
 mod rack;
+mod refs;
 mod scenes;
 mod settings;
 mod tickets;
@@ -64,6 +65,7 @@ use crate::mails::{MAIL_ROOMS, MAIL_SCENES};
 use crate::plan::{first_plan, second_row};
 use crate::printer::PRINTER_SCENES;
 use crate::rack::RACK_SCENES;
+use crate::refs::REFERENCE_SCENES;
 use crate::scenes::{NEW_SCENES, Pose, SCENES, Scene, Stage, Stand, Step};
 use crate::settings::{SETTINGS_ERRORS, SETTINGS_SCENES};
 use crate::tickets::{TICKET_ROOMS, TICKET_SCENES};
@@ -731,6 +733,7 @@ fn all_scenes() -> impl Iterator<Item = &'static Scene> {
         .chain(MAIL_ROOMS)
         .chain(MAIL_SCENES)
         .chain(BACK_SCENES)
+        .chain(REFERENCE_SCENES)
         .chain(WORK_SCENES)
         .chain(DEPTH_SCENES)
         .chain(TAG_SCENES)
@@ -782,6 +785,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .chain(MAIL_ROOMS)
             .chain(MAIL_SCENES)
             .chain(BACK_SCENES)
+            .chain(REFERENCE_SCENES)
             .chain(WORK_SCENES)
             .chain(DEPTH_SCENES)
             .chain(TAG_SCENES);

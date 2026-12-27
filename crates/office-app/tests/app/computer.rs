@@ -50,7 +50,7 @@ impl Desktop {
         &self.app.computer().unwrap().chat().unwrap().draft
     }
 
-    fn open_desk(&mut self, desk: u8) {
+    pub fn open_desk(&mut self, desk: u8) {
         self.key(DIGITS[usize::from(desk) - 1][0]);
         assert_eq!(self.desk(), Some(desk));
     }

@@ -26,7 +26,7 @@ use crate::ui::banner::Banner;
 use crate::ui::bubble::{Bubble, Place};
 use crate::ui::canvas::Rect;
 use crate::ui::clock::Clock;
-use crate::ui::computer::{self, Computer};
+use crate::ui::computer::{self, Computer, Seat};
 use crate::ui::directory::{Choice, Directory};
 
 use crate::ui::inspector::Inspector;
@@ -533,7 +533,9 @@ impl App {
         self.draw_banner();
         self.notices.update(&mut self.ui);
         let pointer = self.ui.input.pointer();
-        self.ui.tooltip(&tooltip, pointer);
+        let card = std::mem::take(&mut self.ui.card);
+        let shown = if card.is_empty() { &tooltip } else { &card };
+        self.ui.tooltip(shown, pointer);
 
         let open = OpenWindows {
             desk: self.computer().map(|computer| computer.desk().get()),
@@ -629,7 +631,20 @@ impl App {
                 view,
             };
             let agent = floor.agent(bubble.agent());
-            if bubble.update(&mut self.ui, &place, agent) {
+            let stays = bubble.update(&mut self.ui, &place, agent);
+            let follows = self.ui.follows.take();
+            if let Some(reference) = follows {
+                let place = computer::Place {
+                    floor: &*floor.api,
+                    settings: &*self.settings,
+                    view: &floor.view,
+                };
+                let (seat, go) = (Seat::chat(bubble.agent()), reference.into());
+                let prop = floor.prop.take();
+                let prop = Prop::from_computer(prop, &place, &mut floor.memory, seat, go);
+                floor.prop = Some(prop);
+            }
+            if stays && follows.is_none() {
                 floor.bubble = Some(bubble);
             } else {
                 bubble.chat.close(&*self.settings);
@@ -647,20 +662,19 @@ impl App {
             let back = prop.map(|prop| prop.name(&floor.memory, &floor.view));
             let work = &mut floor.memory.work;
             let next = computer.update(&mut self.ui, &place, back.as_deref(), work);
-            let agent = computer.agent();
             if next == computer::Next::Stay {
                 floor.computer = Some(computer);
             } else {
                 computer.close(&*self.settings);
             }
-            match (next, agent) {
-                (computer::Next::Close, _) => floor.close_prop(&*self.settings),
-                (computer::Next::Todo(todo), Some(agent)) => {
+            match next {
+                computer::Next::Close => floor.close_prop(&*self.settings),
+                computer::Next::Go(seat, go) => {
                     let prop = floor.prop.take();
-                    let prop = Prop::show_todo(prop, &mut floor.memory, agent, todo);
+                    let prop = Prop::from_computer(prop, &place, &mut floor.memory, seat, go);
                     floor.prop = Some(prop);
                 }
-                _ => {}
+                computer::Next::Stay | computer::Next::Back => {}
             }
             self.ui.accept = true;
             // The window behind it gets only the next input.
@@ -672,21 +686,22 @@ impl App {
                 view: &floor.view,
             };
             let next = prop.update(&mut self.ui, &place, &floor.sim, &mut floor.memory);
-            if matches!(next, Next::Close | Next::OnlyWork(..)) {
+            if matches!(next, Next::Close | Next::OnlyComputer(_)) {
                 prop.close(&place, &mut floor.memory);
             } else {
                 floor.prop = Some(prop);
             }
-            let (agent, todo) = match next {
-                Next::Stay | Next::Close => (None, None),
-                Next::Chat(agent) => (Some(agent), None),
-                Next::Work(agent, todo) | Next::OnlyWork(agent, todo) => (Some(agent), Some(todo)),
+            let seat = match next {
+                Next::Stay | Next::Close => None,
+                Next::Computer(seat) | Next::OnlyComputer(seat) => Some(seat),
             };
-            if let Some(agent) = agent.and_then(|agent| floor.view.agent(agent)) {
+            if let Some(seat) = seat
+                && let Some(agent) = floor.view.agent(seat.agent())
+            {
                 let desk = agent.summary.desk;
                 floor.show_computer(desk, &*self.settings, self.ui.clock.elapsed);
-                if let (Some(computer), Some(todo)) = (&mut floor.computer, todo) {
-                    computer.show_work(&mut floor.memory.work, todo);
+                if let Some(computer) = &mut floor.computer {
+                    computer.show(&mut floor.memory.work, seat);
                 }
             }
             self.ui.accept = true;

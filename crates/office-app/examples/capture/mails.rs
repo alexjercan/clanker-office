@@ -63,14 +63,14 @@ fn asks(body: &str) -> MailForm {
     }
 }
 
-fn with(body: &str, attach: Vec<NewAttachment>) -> MailForm {
+pub fn with(body: &str, attach: Vec<NewAttachment>) -> MailForm {
     MailForm {
         attach,
         ..form(body)
     }
 }
 
-const fn minute(minutes: i64) -> i64 {
+pub const fn minute(minutes: i64) -> i64 {
     NOON + minutes * MINUTE
 }
 

@@ -30,6 +30,7 @@ pub mod paper;
 pub mod picker;
 pub mod player;
 pub mod prop;
+pub mod refs;
 pub mod scroll;
 pub mod settings;
 pub mod tags;
@@ -52,6 +53,8 @@ use crate::sound::{Heard, Track};
 use canvas::{BLACK, Canvas, Color, Draw, Picture, Point, Rect, Shade};
 use clock::Clock;
 use controls::Control;
+use refs::Reference;
+use tooltip::Tooltip;
 
 pub const PAD: i32 = 8;
 /// The smallest distance to the edge of the window.
@@ -130,6 +133,7 @@ pub struct Ui {
     pub clock: Clock,
     pub theme: ThemeColors,
     pub field: FieldColors,
+    pub chips: refs::ChipColors,
     pub cues: WindowCues,
     pub width: i32,
     pub height: i32,
@@ -157,6 +161,10 @@ pub struct Ui {
     pub listens: Option<Track>,
     /// The place of this sound. The window sets it before the frame.
     pub heard: Option<Heard>,
+    /// The card of the reference at the pointer. It is in front of all windows.
+    pub card: Tooltip,
+    /// The reference that the user clicked. Its window opens.
+    pub follows: Option<Reference>,
     /// A visible editor can use an image of the clipboard. The window reads it for the next frame.
     pub takes_images: bool,
     /// An image that another thread took from the clipboard.
@@ -171,6 +179,8 @@ impl Ui {
         self.copied = None;
         self.opened = None;
         self.listens = None;
+        self.card = Tooltip::default();
+        self.follows = None;
         self.takes_images = false;
         self.accept = true;
         self.clips.clear();
@@ -188,6 +198,7 @@ impl Ui {
             self.theme = theme.clone();
         }
         self.field = FieldColors::of(theme);
+        self.chips = refs::ChipColors::of(theme);
     }
 
     pub fn fill(&mut self, area: Rect, color: Color) {

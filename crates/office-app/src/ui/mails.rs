@@ -160,6 +160,10 @@ impl Mails {
         self.select(Some(mail));
     }
 
+    pub fn view(&self) -> &View {
+        &self.view
+    }
+
     /// Another window opens. An open question is then answered with no.
     pub fn leave(&mut self) -> View {
         self.confirms_delete = false;

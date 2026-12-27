@@ -256,6 +256,8 @@ paper card that follows the employee.
   can use more. A minimum of 3 history rows stays visible if there is space.
 - The header is "Name - state" and an `x` button, above a dashed line.
 - The history shows messages and memos only, not tool calls.
+- The numbers of entries are chips. See [9.9 References](#99-references). A click opens the
+  window of the entry, and the bubble closes. The way back is the computer of the agent.
 - The composer has Mic and a gold Send, or a red Stop while a turn runs.
 - A question from the employee shows as a yellow card with its options.
 - It opens below the employee if there is no space above.
@@ -415,6 +417,9 @@ The state "Compacting" and its card.
 | Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
 | --- | --- | --- |
 | ![computer-compacting, warm-amber](screenshots/computer-compacting-warm-amber.png) | ![computer-compacting, phosphor-green](screenshots/computer-compacting-phosphor-green.png) | ![computer-compacting, retro-90s](screenshots/computer-compacting-retro-90s.png) |
+
+**References.** The numbers of entries in a message or a memo are chips. See
+[9.9 References](#99-references).
 
 **Messages.** A message is a box with a maximum of 90% of the width. User
 messages are at the right in the accent colors. Agent messages are at the left
@@ -1399,6 +1404,43 @@ Loader status bar.
 
 ![host-status-bar](screenshots/host-status-bar.png)
 
+### 9.9 References
+
+New in v2, so it has no reference picture. Source: `ui/refs.rs`, and `ui/tooltip.rs` for the
+card. The command of section 12 draws them in the 3 themes as `target/captures/v2/v2-refs-*.png`.
+
+A number in the text of a mail, a ticket or a chat that names an entry is a chip: a thin box
+with the kind and the number, for example `Todo #33`. It uses one column more than its text.
+
+| Text | Entry |
+| --- | --- |
+| `#33`, `to-do #33`, `todo #33`, `task #33` | To-do |
+| `ticket #2` | Ticket |
+| `mail #24`, `email #24` | Mail |
+| `file #89`, `printer file #89`, `printer #89` | File in the Printer |
+| `job #3` | Background job of the agent that wrote the text, or whose chat it is |
+
+- Case and the plural make no difference. In `files #1, #2 and #3` and `file #5-#9`, each
+  number that is written is a chip for a file.
+- The text stays as it is if the entry does not exist, and in headings, code, links, colors
+  such as `#ffdd33`, and after words with other numbers, for example "message", "comment",
+  "agent" or "PR". The user has no jobs, so `job #3` in a text of the user in a mail or a
+  ticket is no chip.
+- The border and the text have the color of the state now: `ok_*` for a completed to-do and a
+  job without an error, `run_*` for work in progress and an active job, `err_*` for a blocked
+  to-do and a failed job. All others have the colors of a button. The bubble has the
+  same chips on its paper in all themes.
+- The pointer on a chip shows a card, above all windows. The first line has the kind, the
+  number and the title, on at most four lines. A click opens the window of the entry. See [14. Way back](#14-way-back).
+
+| Entry | Second line of the card |
+| --- | --- |
+| To-do | State, priority, agent. Then the tags in small boxes |
+| Ticket | State, source |
+| Mail | Author and time of the last message, "Unread", "Archived" |
+| File | Size, owner |
+| Job | State, duration, agent |
+
 ## 10. Keyboard and mouse summary
 
 | Context | Input | Result |
@@ -1506,6 +1548,8 @@ the ticket or gave no result, the last tab is Declined or "Needs you".
 - An image of the text shows in its place. Another file is a small button. A click on
   one of them opens the Printer at that file. A link to a file that is not there shows "Missing attachment: <name>".
 - A line of the text is also a line of the view.
+- The numbers of entries in the text, the reason and the report are chips. See
+  [9.9 References](#99-references).
 - Steps that the transcript lost: "The transcript does not have these steps any more."
 - In a low window, the metadata scrolls with the text.
 - A to-do of a ticket has "Show ticket" on the Whiteboard. The form there keeps its
@@ -1591,7 +1635,8 @@ Unarchive, and Reply (primary). A click on the number in the title opens the tic
 
 The latest message is at the top. A message has the face, the name, "to <name>", the time
 ("Today, 11:52"), the text as a document, and its files. The user has a box with "You". A
-click on a file opens the Printer at that file. All messages scroll together.
+click on a file opens the Printer at that file. All messages scroll together. The numbers of
+entries in the text are chips. See [9.9 References](#99-references).
 
 "Delete..." has the question "Delete this mail?" in the row of the buttons, with Keep and
 "Yes, delete". Escape is Keep, and another selection also closes the question. The next mail
@@ -1632,6 +1677,7 @@ empty space for it.
 | Whiteboard | `< Whiteboard` |
 | Coffee table | `< Coffee Table` |
 | Work page of a computer | `< Work` |
+| Chat of a computer, or a bubble in the room | `< Chat` |
 
 The button, Escape and the back button of the mouse do the same. Escape first closes a menu
 or a list, or answers a question. In the first window, Escape closes it, and the back button
@@ -1647,7 +1693,10 @@ of the mouse does nothing. X and a click outside close all windows, from each de
   another to-do, it shows them with "Save or discard your changes first.". "Show on
   whiteboard" for another to-do also goes back to the changes with this message.
 - "Open chat with <name>" opens the computer in front of the Tickets window. If the agent is
-  gone, the ticket shows again. The only link of the computer is the to-do on its Work page.
+  gone, the ticket shows again.
+- The computer has links to the to-do on its Work page, and from the chips in its chat. The way
+  back to the chat restores the scroll position.
+- A chip of a job opens the Server Rack at that job.
 - A window from the room, or another floor, starts with an empty stack.
 
 ## 15. Work

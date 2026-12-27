@@ -13,6 +13,7 @@ use super::canvas::{Color, Rect};
 use super::cards::{self, CARD_GAP, CARET_COLUMNS, News, Painter, People};
 use super::chat::{SIDE_COMMAND, Style};
 use super::markdown::{self, Glyph, Rows, Style as TextStyle};
+use super::refs::{Kind as Entity, Library};
 use super::scroll::Drag;
 use super::{GAP, Ui};
 use crate::input::Key;
@@ -276,6 +277,14 @@ impl Entry {
         }
     }
 
+    /// The agent whose jobs the text means.
+    fn author(&self, people: &People) -> Option<AgentId> {
+        match &self.record.body {
+            RecordBody::PeerIn(memo) => people.only(&memo.sender),
+            _ => Some(people.own),
+        }
+    }
+
     /// The complete content of a card.
     fn read(&self, people: &People) -> Body {
         match &self.record.body {
@@ -346,7 +355,12 @@ impl Entry {
     }
 
     fn place(&mut self, ui: &Ui, work: bool, people: &People, width: i32, shown: bool) {
-        if self.width == width && self.shown == shown {
+        let library = Library {
+            floor: people.floor,
+            agent: self.author(people),
+        };
+        let find = |kind: Entity, number: u32| library.find(kind, number);
+        if self.width == width && self.shown == shown && self.rows.is_current(&find) {
             return;
         }
         (self.width, self.shown) = (width, shown);
@@ -360,9 +374,11 @@ impl Entry {
         let message = ((part - (2 * pad) as f32) as i32 / ui.cell).max(1);
         let details = ((width - 2 * pad) / ui.cell - CARET_COLUMNS - 1).max(1);
         match self.kind {
-            Kind::Memo { .. } => self.rows = markdown::layout(self.text(), details as usize),
+            Kind::Memo { .. } => {
+                self.rows = markdown::message(self.text(), details as usize, &find);
+            }
             Kind::Message { user, queued } => {
-                self.rows = markdown::layout(self.text(), message as usize);
+                self.rows = markdown::message(self.text(), message as usize, &find);
                 let head = cards::head_columns(ui, self, (user, queued), work, people);
                 self.columns = head.min(message);
                 for glyph in &self.rows.glyphs {
@@ -373,6 +389,9 @@ impl Entry {
                         glyph.column as i32 + 1
                     };
                     self.columns = self.columns.max(used);
+                }
+                for chip in &self.rows.blocks {
+                    self.columns = self.columns.max((chip.column + chip.columns) as i32);
                 }
             }
             Kind::Call | Kind::Side | Kind::Files => {
@@ -435,7 +454,8 @@ fn printer_call(entries: &[Entry], files: usize) -> Option<usize> {
 impl History {
     /// Take the records. An entry that did not change keeps its layout.
     pub fn update(&mut self, agent: AgentId, records: &[Arc<Record>], work: bool) {
-        if self.agent != Some(agent) {
+        // A new history can have a scroll position already.
+        if self.agent.replace(agent).is_some_and(|old| old != agent) {
             *self = Self {
                 agent: Some(agent),
                 ..Self::default()
@@ -539,7 +559,8 @@ impl History {
             .sum();
         // Keep the same text in view while the agent writes below it, and the row that the user opened.
         let keeps_row = std::mem::take(&mut self.keeps_row);
-        if self.scroll > 0 || keeps_row {
+        let is_open = self.content > 0;
+        if is_open && (self.scroll > 0 || keeps_row) {
             self.scroll = (self.scroll + content - self.content).max(0);
         }
         self.content = content;

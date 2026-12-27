@@ -268,7 +268,7 @@ impl Stage {
         self.steps.push(Step::Open(x, y));
     }
 
-    fn open(&mut self, x: f32, y: f32) {
+    pub fn open(&mut self, x: f32, y: f32) {
         self.pointer = Some((x, y));
         self.steps.push(Step::Click(x, y));
     }

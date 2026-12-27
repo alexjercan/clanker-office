@@ -84,6 +84,8 @@ pub struct Jobs {
     list: ListState,
     viewer: Editor,
     follow: bool,
+    /// Scroll the list to the selected job.
+    reveals: bool,
     output: String,
     revision: Option<u64>,
 }
@@ -95,6 +97,7 @@ impl Default for Jobs {
             list: ListState::default(),
             viewer: Editor::default(),
             follow: true,
+            reveals: false,
             output: String::new(),
             revision: None,
         }
@@ -102,6 +105,19 @@ impl Default for Jobs {
 }
 
 impl Jobs {
+    /// The rack with one job.
+    pub fn at(agent: AgentId, job: JobId) -> Self {
+        Self {
+            selected: Some((agent, job)),
+            reveals: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn selected(&self) -> Option<(AgentId, JobId)> {
+        self.selected
+    }
+
     pub fn update(&mut self, ui: &mut Ui, frame: Frame) {
         let Frame {
             place,
@@ -127,6 +143,11 @@ impl Jobs {
         };
         let selected = self.selected.and_then(position);
         self.list.selected = selected.or((!rows.is_empty()).then_some(0));
+        if std::mem::take(&mut self.reveals)
+            && let Some(selected) = selected
+        {
+            self.list.scroll = selected as i32;
+        }
         let keys = !self.viewer.focused;
         let list = ui.list(left, rows.len(), true, keys, &mut self.list);
         if rows.is_empty() {

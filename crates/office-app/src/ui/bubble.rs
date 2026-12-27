@@ -9,6 +9,7 @@ use super::canvas::{Color, Point, Rect, Shade, WHITE, rgb};
 use super::chat::{Chat, Context, Role, Style};
 use super::history::{Ink, MemoColors};
 use super::paper::{INK, PAPER, PAPER_SHADE, anchor};
+use super::refs::{BoxColors, ChipColors};
 use super::tooltip::state_text;
 use super::{FieldColors, GAP, MARGIN, PAD, Ui, columns};
 use crate::input::Key;
@@ -87,6 +88,30 @@ const FIELD: FieldColors = FieldColors {
     caret: INK,
     selection: USER_FILL,
     selection_strong: USER_SHADE,
+};
+
+const fn chip(border: Color, fill: Color, text: Color) -> BoxColors {
+    BoxColors { border, fill, text }
+}
+
+const CHIPS: ChipColors = ChipColors {
+    hovered: chip(LINK_INK, USER_FILL, USER_INK),
+    plain: chip(FADED_INK, CONTROL, INK),
+    active: chip(
+        rgb(0xf5, 0x9e, 0x0b),
+        rgb(0xfe, 0xf3, 0xc7),
+        rgb(0x92, 0x40, 0x0e),
+    ),
+    good: chip(
+        rgb(0x4a, 0xde, 0x80),
+        rgb(0xdc, 0xfc, 0xe7),
+        rgb(0x16, 0x65, 0x34),
+    ),
+    bad: chip(
+        rgb(0xf8, 0x71, 0x71),
+        rgb(0xfe, 0xe2, 0xe2),
+        rgb(0x99, 0x1b, 0x1b),
+    ),
 };
 
 fn button(ui: &mut Ui, label: &str, area: Rect, enabled: bool, fill: Color, text: Color) -> bool {
@@ -171,13 +196,13 @@ impl Bubble {
             return false;
         }
         let theme = std::mem::replace(&mut ui.field, FIELD);
+        let chips = std::mem::replace(&mut ui.chips, CHIPS);
         let view = place.floor.view();
         let context = Context {
             floor: place.floor,
             settings: place.settings,
             agent,
-            agents: &view.agents,
-            printer: &view.printer,
+            view: &view,
         };
         self.chat.begin(ui, &context, &STYLE);
 
@@ -236,6 +261,7 @@ impl Bubble {
         self.chat.update(ui, &context, &STYLE, areas, enabled);
         self.opening = false;
         ui.field = theme;
+        ui.chips = chips;
         !closes
     }
 }

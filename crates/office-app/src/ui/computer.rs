@@ -9,7 +9,7 @@ use super::chat::{Chat, Context, Role, Style};
 use super::controls::{ButtonKind, FIELD_PAD};
 use super::form::{Form, Source};
 use super::history::{Ink, MemoColors};
-use super::prop::draw_back;
+use super::prop::{Go, draw_back};
 use super::tooltip::{return_text, state_text};
 use super::work::Work;
 use super::{GAP, Ui, columns};
@@ -150,8 +150,34 @@ pub enum Next {
     Back,
     /// Close it, and also the windows behind it.
     Close,
-    /// Show the to-do on the whiteboard in place of the computer.
-    Todo(TodoId),
+    /// Show another window in place of the computer. The seat is the way back.
+    Go(Seat, Go),
+}
+
+/// A place at the computer of an agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seat {
+    /// `scroll` is in pixels from the end.
+    Chat {
+        agent: AgentId,
+        scroll: i32,
+    },
+    Work {
+        agent: AgentId,
+        todo: TodoId,
+    },
+}
+
+impl Seat {
+    pub const fn chat(agent: AgentId) -> Self {
+        Self::Chat { agent, scroll: 0 }
+    }
+
+    pub const fn agent(self) -> AgentId {
+        match self {
+            Self::Chat { agent, .. } | Self::Work { agent, .. } => agent,
+        }
+    }
 }
 
 /// The open computer.
@@ -191,11 +217,17 @@ impl Computer {
         }
     }
 
-    /// Show the page with the work of the agent. `todo` selects one.
-    pub fn show_work(&mut self, work: &mut Work, todo: TodoId) {
-        if let Some(agent) = self.agent() {
-            work.open(agent, Some(todo));
-            self.page = Page::Work;
+    /// Show a place of the agent.
+    pub fn show(&mut self, work: &mut Work, seat: Seat) {
+        let Some(chat) = &mut self.chat else {
+            return;
+        };
+        match seat {
+            Seat::Chat { scroll, .. } => chat.history.scroll = scroll,
+            Seat::Work { todo, .. } => {
+                work.open(chat.agent, Some(todo));
+                self.page = Page::Work;
+            }
         }
     }
 
@@ -307,8 +339,7 @@ impl Computer {
             floor: place.floor,
             settings: place.settings,
             agent,
-            agents: &place.view.agents,
-            printer: &place.view.printer,
+            view: place.view,
         });
         if let (Some(chat), Some(context)) = (&mut self.chat, &context) {
             chat.begin(ui, context, &style);
@@ -367,12 +398,16 @@ impl Computer {
             (Some(_), Some(context)) if self.page == Page::Work => {
                 let agent = context.agent.summary.id;
                 if let Some(todo) = work.update(ui, place, agent, body) {
-                    next = Next::Todo(todo);
+                    next = Next::Go(Seat::Work { agent, todo }, Go::Whiteboard(todo));
                 }
             }
             (Some(chat), Some(context)) if !is_form => {
                 let notice = self.notice.as_ref().map(|notice| notice.text.as_str());
                 draw_activity(ui, chat, context, &style, notice, body);
+                if let Some(reference) = ui.follows.take() {
+                    let (agent, scroll) = (chat.agent, chat.history.scroll);
+                    next = Next::Go(Seat::Chat { agent, scroll }, reference.into());
+                }
             }
             _ => self.form.update(ui, &place.source(), summary, body, screen),
         }

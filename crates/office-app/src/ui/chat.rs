@@ -1,9 +1,10 @@
 //! A conversation with an agent: the messages, the open question, and the text field.
 
 use office_core::agent::TurnState;
-use office_core::api::{AgentView, Command, DictationEvent, FloorApi, Outcome, SettingsApi};
+use office_core::api::{
+    AgentView, Command, DictationEvent, FloorApi, FloorView, Outcome, SettingsApi,
+};
 use office_core::ids::AgentId;
-use office_core::printer::PrinterView;
 use office_core::question::{Answer, Question};
 
 use super::canvas::{Color, Rect};
@@ -89,17 +90,13 @@ pub struct Context<'a> {
     pub floor: &'a dyn FloorApi,
     pub settings: &'a dyn SettingsApi,
     pub agent: &'a AgentView,
-    /// All agents of the floor.
-    pub agents: &'a [AgentView],
-    pub printer: &'a PrinterView,
+    pub view: &'a FloorView,
 }
 
 impl<'a> Context<'a> {
     pub fn people(&self) -> People<'a> {
         People {
-            agents: self.agents,
-            printer: self.printer,
-
+            floor: self.view,
             own: self.agent.summary.id,
         }
     }

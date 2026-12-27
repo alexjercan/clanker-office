@@ -7,6 +7,7 @@ use super::canvas::{self, Draw, Picture, Rect, Shade};
 use super::controls::{LIST_BAR_SPACE, Scroll};
 use super::history::Ink;
 use super::markdown::{self, Block, BlockKind, Embed, Rows};
+use super::refs::{Find, Kind, Library};
 use super::scroll::Drag;
 use super::{GAP, Ui, columns};
 use crate::assets;
@@ -79,6 +80,8 @@ pub struct Paper<'a> {
     pub text: &'a str,
     pub files: &'a [File<'a>],
     pub head: Option<Head<'a>>,
+    /// `None` for a text without chips for its references.
+    pub library: Option<Library<'a>>,
 }
 
 impl<'a> Paper<'a> {
@@ -88,6 +91,7 @@ impl<'a> Paper<'a> {
             text,
             files,
             head: None,
+            library: None,
         }
     }
 }
@@ -132,7 +136,14 @@ fn embed(ui: &Ui, file: &File, width: f32) -> Embed {
 
 impl Document {
     /// Break the text into rows. Returns the height.
-    pub fn layout(&mut self, ui: &Ui, width: i32, text: &str, files: &[File]) -> i32 {
+    pub fn layout(
+        &mut self,
+        ui: &Ui,
+        width: i32,
+        text: &str,
+        files: &[File],
+        library: Option<Library>,
+    ) -> i32 {
         let embeds = files.iter();
         let embeds = embeds.map(|file| (file.name.to_owned(), embed(ui, file, width as f32)));
         let source = Source {
@@ -140,13 +151,17 @@ impl Document {
             columns: (width / ui.cell).max(1) as usize,
             embeds: embeds.collect(),
         };
-        if self.source != source {
+        let entry =
+            library.map(|library| move |kind: Kind, number: u32| library.find(kind, number));
+        let entry = entry.as_ref().map(|entry| entry as Find);
+        let is_current = entry.is_none_or(|entry| self.rows.is_current(entry));
+        if self.source != source || !is_current {
             let find = |name: &str| {
                 let mut embeds = source.embeds.iter();
                 let found = embeds.find(|(known, _)| known == name);
                 found.map_or(Embed::Missing, |(_, embed)| *embed)
             };
-            self.rows = markdown::document(text, source.columns, &find);
+            self.rows = markdown::document(text, source.columns, &find, entry);
             self.source = source;
         }
         let rows = &self.rows;
@@ -166,22 +181,30 @@ impl Document {
             text,
             files,
             head,
+            library,
         } = paper;
         let above = head.as_ref().map_or(0, |(height, _)| *height);
-        let content = above + self.layout(ui, ui.scroll_width(area), text, files);
+        let content = above + self.layout(ui, ui.scroll_width(area), text, files, library);
         let view = ui.scroll_area(name, area, content, false, &mut self.scroll);
         let start = view.y as i32 - self.scroll.offset;
         if let Some((height, draw)) = head {
             let (y, height) = (start as f32, height as f32);
             draw(ui, Rect { y, height, ..view });
         }
-        let clicked = self.draw_rows(ui, view, start + above, files);
+        let clicked = self.draw_rows(ui, view, start + above, files, library);
         ui.end_scroll();
         clicked
     }
 
     /// Draw the rows of the last layout from `y` on. Only the part in `view` is visible.
-    pub fn draw_rows(&self, ui: &mut Ui, view: Rect, y: i32, files: &[File]) -> Option<usize> {
+    pub fn draw_rows(
+        &self,
+        ui: &mut Ui,
+        view: Rect,
+        y: i32,
+        files: &[File],
+        library: Option<Library>,
+    ) -> Option<usize> {
         let rows = &self.rows;
         let origin = (view.x as i32, y + self.top);
         let mut clicked = None;
@@ -201,7 +224,7 @@ impl Document {
             {
                 continue;
             }
-            clicked = clicked.or(draw_block(ui, block, place, files));
+            clicked = clicked.or(draw_block(ui, block, place, files, library));
         }
         let theme = &ui.theme;
         let ink = Ink {
@@ -218,7 +241,13 @@ impl Document {
 }
 
 /// Returns the index of its file after a click.
-fn draw_block(ui: &mut Ui, block: &Block, place: Rect, files: &[File]) -> Option<usize> {
+fn draw_block(
+    ui: &mut Ui,
+    block: &Block,
+    place: Rect,
+    files: &[File],
+    library: Option<Library>,
+) -> Option<usize> {
     let index = files.iter().position(|file| file.name == block.name);
     let file = index.map(|index| &files[index]);
     match block.kind {
@@ -231,6 +260,12 @@ fn draw_block(ui: &mut Ui, block: &Block, place: Rect, files: &[File]) -> Option
             };
             let color = ui.theme.border;
             ui.outline(area, (ui.border / 2).max(1), color);
+            None
+        }
+        BlockKind::Reference(reference) => {
+            if let Some(library) = library {
+                ui.reference(library.floor, reference, &block.name, place);
+            }
             None
         }
         BlockKind::File { is_start } => {

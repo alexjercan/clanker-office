@@ -15,18 +15,18 @@ const CLEO: u32 = 3;
 const PYTHON: &str = "/nix/store/phzh0ymkfypfmmcgcdmj6rhd73iypiax-python3-3.14.10/bin/python3";
 
 /// The parts of a job that differ.
-struct Job<'a> {
-    id: u32,
-    state: JobState,
+pub struct Job<'a> {
+    pub id: u32,
+    pub state: JobState,
     /// Minutes after 12 o'clock.
-    at: i64,
-    ms: u64,
-    exit_code: Option<i32>,
-    argv: &'a [&'a str],
+    pub at: i64,
+    pub ms: u64,
+    pub exit_code: Option<i32>,
+    pub argv: &'a [&'a str],
 }
 
 impl Stage {
-    fn work(&self, agent: u32, job: &Job) {
+    pub fn work(&self, agent: u32, job: &Job) {
         let at = Some(self.now() - (self.minute - job.at) * 60);
         let is_active = job.state.is_active();
         self.floor.change_agent(agent, |agent| {

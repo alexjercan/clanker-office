@@ -118,7 +118,7 @@ pub fn image() -> Pasted {
 }
 
 impl Desktop {
-    fn open_tickets(&mut self) {
+    pub fn open_tickets(&mut self) {
         let kind = PropKind::Machine(builtin::id::TICKETS.parse().unwrap(), Bay::TICKETS);
         self.open(&kind);
         assert!(matches!(self.app.prop().unwrap().page(), Page::Tickets));

@@ -43,7 +43,7 @@ impl Stage {
     }
 
     /// The key of the desk opens its computer.
-    fn open_desk(&mut self, desk: usize) {
+    pub fn open_desk(&mut self, desk: usize) {
         self.is_window = true;
         self.steps.push(Step::Key(DESK_KEYS[desk - 1]));
     }
@@ -76,7 +76,7 @@ impl Stage {
     }
 
     /// Set the conversation. All records have the time of the scene.
-    fn talk(&self, id: u32, mut records: Vec<Value>) {
+    pub fn talk(&self, id: u32, mut records: Vec<Value>) {
         let at = (self.hour * 60 + self.minute) * 60;
         records
             .iter_mut()

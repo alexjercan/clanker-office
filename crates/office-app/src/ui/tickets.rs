@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use office_core::api::{Command, TicketChange};
+use office_core::api::{Command, FloorView, TicketChange};
 use office_core::ids::{AgentId, TicketId, TodoId};
 use office_core::mail::MailView;
 use office_core::ticket::{
@@ -22,6 +22,7 @@ use super::document::{ChipAction, Chips, Document, File, Paper};
 use super::mails::{self, REPLY};
 use super::menu::Menu;
 use super::prop::{Frame, Go, Message, agent_name, agents_by_desk};
+use super::refs::Library;
 use super::todos::{self, take_row};
 use super::{GAP, Ui, columns};
 use crate::preview::Gallery;
@@ -754,7 +755,7 @@ impl Tickets {
         let mail = mail.and_then(|mail| place.view.mails.get(mail));
         match stage {
             _ if let Some(mail) = mail => self.draw_mail(ui, place, mail, space, effects),
-            TicketStatus::New => self.draw_new(ui, view, space, effects.go),
+            TicketStatus::New => self.draw_new(ui, place.view, view, space, effects.go),
             TicketStatus::Planning => self.draw_planning(ui, place, view, space),
             TicketStatus::Planned | TicketStatus::Done => {
                 self.draw_todos(ui, place, view, stage, space);
@@ -962,7 +963,14 @@ impl Tickets {
         open
     }
 
-    fn draw_new(&mut self, ui: &mut Ui, view: &TicketView, mut space: Rect, go: &mut Option<Go>) {
+    fn draw_new(
+        &mut self,
+        ui: &mut Ui,
+        floor: &FloorView,
+        view: &TicketView,
+        mut space: Rect,
+        go: &mut Option<Go>,
+    ) {
         let ticket = &view.ticket;
         let source = &ticket.source;
         let time = ui.clock.text(ticket.created_at, TimeFormat::Message);
@@ -1004,6 +1012,7 @@ impl Tickets {
             text: &ticket.body,
             files: &files,
             head: None,
+            library: Some(Library { floor, agent: None }),
         };
         let mut head = |ui: &mut Ui, mut space: Rect| {
             draw_facts(ui, &mut space, &facts);
@@ -1158,9 +1167,12 @@ impl Tickets {
         };
         draw_facts(ui, &mut space, &[(label, fact, String::new())]);
         let reason = view.reason.as_deref().unwrap_or_default();
-        self.view
-            .document
-            .draw(ui, space, Paper::new(REASON, reason, &[]));
+        let mut paper = Paper::new(REASON, reason, &[]);
+        paper.library = Some(Library {
+            floor: place.view,
+            agent: view.ticket.handler(),
+        });
+        self.view.document.draw(ui, space, paper);
     }
 }
 
