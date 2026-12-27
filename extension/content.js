@@ -7,13 +7,12 @@
     // The Office has the same limits, see crates/office-mcp/src/browser/comment.rs.
     const TEXT_LIMIT = 4000;
     const HTML_LIMIT = 20000;
-    const COMPOSER_WIDTH = 360;
+    const BOX_WIDTH = 480;
     const MARGIN = 8;
     const SENT_NOTICE_MS = 2000;
     // At most this many window scroll positions per screenshot. Tall elements lose their bottom rows first.
     const TILE_LIMIT = 12;
     const TRUNCATED_NOTE = `The screenshot shows only the first ${TILE_LIMIT} screens of the element.`;
-    const HINT = 'Enter sends. Shift+Enter adds a line. Esc cancels.';
     // The Office transcribes parts of 3 seconds, see CHUNK_BYTES in crates/office-harnesses/src/voice.rs. While the user
     // speaks, the next text comes within this time.
     const SPEECH_PART_MS = 4000;
@@ -30,6 +29,7 @@
     });
     const OVERLAY_POSITIONS = ['fixed', 'sticky'];
     const BLOCKED_EVENTS = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'dblclick', 'auxclick', 'contextmenu'];
+    const OWN_EVENTS = [...BLOCKED_EVENTS, 'click', 'pointermove', 'mousemove', 'touchstart', 'touchend'];
 
     const host = document.createElement(ELEMENT);
     const root = host.attachShadow({mode: 'closed'});
@@ -38,20 +38,31 @@
         * { box-sizing: border-box; font: 13px/1.4 system-ui, sans-serif; }
         #outline { position: fixed; pointer-events: none; border: 2px solid #ffdd33; background: #ffdd3322;
                    z-index: 2147483646; display: none; }
-        #toast { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; max-width: 360px; padding: 6px 12px;
+        #toast { position: fixed; z-index: 2147483647; width: max-content; max-width: 360px; padding: 6px 12px;
                  border-left: 3px solid #ffdd33; border-radius: 4px; background: #181818; color: #e4e4e4;
                  box-shadow: 0 2px 8px #0008; pointer-events: none; display: none; }
         button { cursor: pointer; color: #e4e4e4; background: #282828; border: 1px solid #555; border-radius: 3px;
                  padding: 2px 8px; }
-        #composer { position: fixed; z-index: 2147483647; width: ${COMPOSER_WIDTH}px; padding: 10px;
-                    border-radius: 6px; background: #181818; color: #e4e4e4; box-shadow: 0 4px 16px #000a;
-                    display: none; }
+        #palette, #composer { position: fixed; z-index: 2147483647; width: ${BOX_WIDTH}px; max-width: calc(100vw - 16px);
+                              border-radius: 6px; background: #181818; color: #e4e4e4; box-shadow: 0 4px 16px #000a; }
+        #composer { padding: 10px; display: none; }
+        #bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 10px; cursor: grab; touch-action: none;
+               user-select: none; -webkit-user-select: none; }
+        #bar.dragged { cursor: grabbing; }
+        #bar > svg { flex: none; width: 8px; color: #808080; }
+        #bar button { flex: none; }
+        #office { flex: 1 1 60px; min-width: 0; color: #ffdd33; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #mode { flex: none; display: flex; }
+        #controls { flex: none; display: flex; gap: 8px; margin-left: auto; }
+        #mode button:first-child { border-radius: 3px 0 0 3px; border-right: 0; }
+        #mode button:last-child { border-radius: 0 3px 3px 0; }
+        #mode button[aria-pressed="true"] { background: #ffdd33; border-color: #ffdd33; color: #181818; }
+        #builder { padding: 10px; border-top: 1px solid #333; display: none; }
         #target { color: #a0a0a0; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         #shot { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 6px; }
         #shot[hidden] { display: none; }
         #shot img { max-width: 160px; max-height: 90px; border: 1px solid #444; background: #fff; }
-        #field { display: flex; gap: 6px; align-items: flex-end; }
-        textarea { flex: 1; min-width: 0; min-height: 64px; resize: vertical; color: #e4e4e4; background: #282828;
+        textarea { display: block; width: 100%; min-height: 64px; max-height: 60vh; resize: vertical; color: #e4e4e4; background: #282828;
                    border: 1px solid #555; border-radius: 3px; padding: 6px; }
         textarea:focus { outline: 1px solid #ffdd33; }
         #mic, #speak { flex: none; width: 30px; height: 30px; padding: 0; display: flex; align-items: center;
@@ -65,50 +76,65 @@
         button:disabled { cursor: default; color: #a0a0a0; }
         .status { color: #a0a0a0; }
         .status.error { color: #f43841; }
-        #status { margin-top: 6px; }
-        #builder { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; width: ${COMPOSER_WIDTH}px;
-                   max-width: calc(100vw - 32px); padding: 10px; border-radius: 6px; background: #181818; color: #e4e4e4;
-                   box-shadow: 0 4px 16px #000a; display: none; }
-        #text { display: block; width: 100%; height: 110px; max-height: 60vh; }
+        #text { height: 110px; }
         #elements { display: flex; flex-wrap: wrap; gap: 4px; max-height: 84px; overflow-y: auto; }
         #elements div { display: flex; align-items: center; gap: 6px; max-width: 100%; margin-bottom: 6px;
                         padding-left: 6px; border: 1px solid #555; border-radius: 3px; }
         #elements span { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         #elements button { padding: 0 6px; border: 0; background: none; }
-        #actions { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
-        #result { flex: 1; min-width: 0; }
+        .actions { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+        .status { flex: 1; min-width: 0; }
     </style>
     <div id="outline"></div>
     <div id="toast" role="status"></div>
+    <div id="palette" role="dialog" aria-label="Review with Office">
+        <div id="bar">
+            <svg viewBox="0 0 8 16" fill="currentColor" aria-hidden="true">
+                <circle cx="2" cy="3" r="1.2"/><circle cx="6" cy="3" r="1.2"/><circle cx="2" cy="8" r="1.2"/>
+                <circle cx="6" cy="8" r="1.2"/><circle cx="2" cy="13" r="1.2"/><circle cx="6" cy="13" r="1.2"/>
+            </svg>
+            <span id="office"></span>
+            <div id="mode" role="group" aria-label="Mode">
+                <button id="single" type="button">Single</button><button id="build" type="button">Prompt Builder</button>
+            </div>
+            <div id="controls">
+                <button id="toggle" type="button"></button><button id="stop" type="button">Stop</button>
+            </div>
+        </div>
+        <div id="builder">
+            <div id="elements"></div>
+            <textarea id="text" placeholder="Prompt" aria-label="Prompt"></textarea>
+            <div class="actions">
+                <button id="speak" type="button">
+                    ${MIC_ICON}
+                </button>
+                <div id="result" class="status"></div>
+                <button id="clear" type="button">Clear</button>
+                <button id="send" type="button">Send</button>
+            </div>
+        </div>
+    </div>
     <div id="composer" role="dialog" aria-label="Send feedback to the Office">
         <div id="target"></div>
         <div id="shot"><img id="thumb" alt="Screenshot of the target"><button id="remove" type="button">Remove</button></div>
-        <div id="field">
-            <textarea id="prompt" placeholder="Feedback"></textarea>
+        <textarea id="prompt" placeholder="Feedback" aria-label="Feedback"></textarea>
+        <div class="actions">
             <button id="mic" type="button">
                 ${MIC_ICON}
             </button>
-        </div>
-        <div id="status" class="status">${HINT}</div>
-    </div>
-    <div id="builder" role="dialog" aria-label="Prompt Builder">
-        <div id="elements"></div>
-        <textarea id="text" placeholder="Prompt" aria-label="Prompt"></textarea>
-        <div id="actions">
-            <button id="speak" type="button">
-                ${MIC_ICON}
-            </button>
-            <div id="result" class="status"></div>
-            <button id="clear" type="button">Clear</button>
-            <button id="send" type="button">Send</button>
+            <div id="status" class="status"></div>
+            <button id="cancel" type="button">Cancel</button>
+            <button id="submit" type="button">Send</button>
         </div>
     </div>`;
     const $ = id => root.getElementById(id);
     const outline = $('outline'), composer = $('composer'), toast = $('toast'), prompt = $('prompt'), mic = $('mic');
-    const builder = $('builder');
+    const palette = $('palette'), bar = $('bar'), builder = $('builder');
 
     let active = false; // Pinned and not paused. Only then does the page lose its clicks.
     let officeName = '';
+    let spot = null; // Where the user moved the palette: {x, y}. It can be outside of a window that is now smaller.
+    let drag = null; // The pointer on the palette, from its corner: {x, y}.
     let hovered = null;
     let draft = null;
     let builds = false; // The tab uses the Prompt Builder.
@@ -122,7 +148,7 @@
     // The two places for a text. Each has a field, a microphone button and a line for its state.
     const comment = {
         field: prompt, mic, status: $('status'), send,
-        note: () => draft?.note ?? {text: HINT, error: false},
+        note: () => draft?.note ?? {text: '', error: false},
         changed() {},
     };
     const report = {
@@ -188,15 +214,32 @@
         let top = rect.bottom + MARGIN;
         if (top + height > innerHeight - MARGIN) top = rect.top - height - MARGIN;
         top = Math.min(Math.max(MARGIN, top), Math.max(MARGIN, innerHeight - height - MARGIN));
-        const left = Math.min(Math.max(MARGIN, rect.left), Math.max(MARGIN, innerWidth - COMPOSER_WIDTH - MARGIN));
+        const left = Math.min(Math.max(MARGIN, rect.left), Math.max(MARGIN, innerWidth - composer.offsetWidth - MARGIN));
         composer.style.left = left + 'px';
         composer.style.top = top + 'px';
     }
 
-    // Show a short result after the composer has closed.
+    // Keep the palette in the window. Without a spot, it is at the bottom right.
+    function placePalette() {
+        const right = Math.max(0, innerWidth - palette.offsetWidth), bottom = Math.max(0, innerHeight - palette.offsetHeight);
+        const {x, y} = spot ?? {x: right - 2 * MARGIN, y: bottom - 2 * MARGIN};
+        palette.style.left = Math.min(Math.max(0, x), right) + 'px';
+        palette.style.top = Math.min(Math.max(0, y), bottom) + 'px';
+        placeNotice();
+    }
+
+    function placeNotice() {
+        const {right, top, bottom} = palette.getBoundingClientRect();
+        const above = top - toast.offsetHeight - MARGIN;
+        toast.style.left = Math.max(MARGIN, right - toast.offsetWidth) + 'px';
+        toast.style.top = (above < 0 ? bottom + MARGIN : above) + 'px';
+    }
+
+    // Show a short result next to the palette, after the composer has closed.
     function notice(text) {
         toast.textContent = text;
         toast.style.display = 'block';
+        placeNotice();
         clearTimeout(notice.timer);
         notice.timer = setTimeout(() => {
             toast.style.display = 'none';
@@ -318,14 +361,13 @@
 
     async function openComposer(target, rect, element = null) {
         outline.style.display = 'none';
-        showBuilder();
-        draft = {target, rect, image: null, nonce: newNonce(), sending: false, note: {text: HINT, error: false}};
+        draft = {target, rect, image: null, nonce: newNonce(), sending: false, note: null};
         const own = draft;
         $('target').textContent = element ? target.selector : '"' + clip(target.text, 80) + '"';
         $('target').title = target.text;
         $('shot').hidden = true;
         prompt.value = '';
-        prompt.disabled = false;
+        lockComment(false);
         showMic(comment, MIC.idle);
         if (element) {
             const {shot, error, truncated} = await captureElement(element);
@@ -344,7 +386,7 @@
         prompt.focus();
     }
 
-    // The text below the field while nothing happens: the keys, or a problem with the screenshot.
+    // The text below the field while nothing happens, for example a problem with the screenshot.
     function showNote(box) {
         const {text, error} = box.note();
         setStatus(box, text, error);
@@ -437,8 +479,13 @@
     // The heading of the element in the ticket has the same number.
     const marker = index => `[Element #${index + 1}]`;
 
-    function showBuilder() {
+    function showPalette() {
+        $('office').textContent = $('office').title = (active ? '' : 'Paused: ') + officeName;
+        $('single').setAttribute('aria-pressed', String(!builds));
+        $('build').setAttribute('aria-pressed', String(builds));
+        $('toggle').textContent = active ? 'Pause' : 'Resume';
         builder.style.display = active && builds && !draft ? 'block' : 'none';
+        placePalette();
     }
 
     function showElements() {
@@ -599,7 +646,11 @@
         draft = null;
         composer.style.display = 'none';
         getSelection()?.removeAllRanges();
-        showBuilder();
+        showPalette();
+    }
+
+    function lockComment(value) {
+        for (const control of [prompt, mic, $('remove'), $('cancel'), $('submit')]) control.disabled = value;
     }
 
     function send() {
@@ -609,8 +660,7 @@
         if (!text) return setStatus(comment, 'Type feedback first.', true);
         const own = draft;
         own.sending = true;
-        prompt.disabled = true;
-        mic.disabled = true;
+        lockComment(true);
         setStatus(comment, 'Sending to ' + officeName + '...');
         const port = chrome.runtime.connect({name: SEND_PORT});
         let finished = false;
@@ -619,8 +669,7 @@
             finished = true;
             own.sending = false;
             if (draft !== own) return notice(`Not sent to ${officeName}: ${error}`);
-            prompt.disabled = false;
-            mic.disabled = false;
+            lockComment(false);
             prompt.focus();
             setStatus(comment, error, true);
         };
@@ -736,15 +785,23 @@
     function setMode(value) {
         if (builds !== value && voice?.box === report) onLeave();
         builds = value;
-        showBuilder();
+        showPalette();
         if (value) loadBuilder();
     }
 
-    function activate(name, mode) {
-        officeName = name;
+    // Ask the background script to change the pin. It tells this page and the badge.
+    function control(type, more = {}) {
+        ask({type, ...more}).catch(error => notice(error.message));
+    }
+
+    function activate({office, paused, builder, place}) {
+        officeName = String(office);
+        spot = place ?? null;
         document.documentElement.append(host);
-        resume();
-        setMode(mode);
+        addEventListener('resize', placePalette);
+        if (paused) pause();
+        else resume();
+        setMode(Boolean(builder));
     }
 
     function resume() {
@@ -761,14 +818,14 @@
         addEventListener('pageshow', onShow, true);
     }
 
-    // The page gets its clicks back. The host stays for the result of a message that is still on its way.
+    // The page gets its clicks back. The palette stays.
     function pause() {
         if (!active) return;
         active = false;
         if (draft) closeComposer();
         onLeave();
         newest = null;
-        showBuilder();
+        showPalette();
         outline.style.display = 'none';
         hovered = null;
         removeEventListener('mousemove', onMove, true);
@@ -786,7 +843,55 @@
         // Stop also deletes the draft in the background script.
         emptyBuilder();
         builds = false;
+        removeEventListener('resize', placePalette);
         host.remove();
+    }
+
+    // The elements and a larger field change the size of the palette.
+    new ResizeObserver(placePalette).observe(palette);
+
+    // A menu of the page that closes on a click outside of it stays open while the user works in the palette. Only the
+    // listeners of the page for the capture phase still get these events.
+    for (const type of OWN_EVENTS) host.addEventListener(type, event => event.stopPropagation());
+
+    // The bar moves the palette. The pointer is captured, so a fast move does not lose it.
+    bar.addEventListener('pointerdown', event => {
+        if (!event.isTrusted || event.button !== 0 || event.target.closest('button')) return;
+        const {left, top} = palette.getBoundingClientRect();
+        drag = {x: event.clientX - left, y: event.clientY - top};
+        bar.setPointerCapture(event.pointerId);
+        bar.className = 'dragged';
+    });
+    // Without this, the field loses its focus.
+    bar.addEventListener('mousedown', event => event.preventDefault());
+    bar.addEventListener('pointermove', event => {
+        if (!drag) return;
+        spot = {x: event.clientX - drag.x, y: event.clientY - drag.y};
+        placePalette();
+    });
+    bar.addEventListener('lostpointercapture', () => {
+        bar.className = '';
+        if (!drag) return;
+        drag = null;
+        if (!spot) return;
+        const {left, top} = palette.getBoundingClientRect();
+        spot = {x: left, y: top};
+        control(MESSAGE.place, spot);
+    });
+    const buttons = {
+        single: () => control(MESSAGE.mode, {builder: false}),
+        build: () => control(MESSAGE.mode, {builder: true}),
+        toggle: () => control(active ? MESSAGE.pause : MESSAGE.resume),
+        stop: () => control(MESSAGE.unpin),
+        cancel: () => {
+            if (draft && !draft.sending) closeComposer();
+        },
+        submit: send,
+    };
+    for (const [id, run] of Object.entries(buttons)) {
+        $(id).addEventListener('click', event => {
+            if (event.isTrusted) run();
+        });
     }
 
     for (const type of ['keydown', 'keyup', 'keypress']) {
@@ -825,7 +930,7 @@
     });
 
     chrome.runtime.onMessage.addListener(message => {
-        if (message?.type === MESSAGE.activate) activate(String(message.office), Boolean(message.builder));
+        if (message?.type === MESSAGE.activate) activate(message);
         else if (message?.type === MESSAGE.mode) setMode(Boolean(message.builder));
         else if (message?.type === MESSAGE.pause) pause();
         else if (message?.type === MESSAGE.deactivate) deactivate();

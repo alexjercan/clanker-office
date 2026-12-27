@@ -50,12 +50,27 @@ new place.
    office.
 3. Move the pointer to an element and click it, or drag to select text. The page does not get these
    clicks.
-4. Type a comment. **Enter** sends it. **Shift+Enter** adds a line. **Esc** cancels it.
+4. Type a comment. **Enter** or **Send** sends it. **Shift+Enter** adds a line. **Esc** or **Cancel**
+   cancels it.
 
 A comment on an element has a screenshot of the element. Click **Remove** to send the comment without
 it. For a large element, the extension scrolls the page and puts at most 12 parts together. Each
 comment also has the HTML of its element. For selected text, this is the element around the text. The
 HTML can have hidden values, for example of a form. All agents of the office can read them.
+
+### The palette
+
+The palette is on the page while the tab has an office. Drag its bar to move it. It stays inside the window
+and keeps its place on the next page of the tab. It has the same controls as the popup:
+
+- **Single** and **Prompt Builder** change the mode of the tab.
+- **Pause** gives the clicks back to the page, and closes an open comment. The tab keeps its office.
+- **Resume** starts the review again.
+- **Stop** ends the review of the tab, and deletes the draft of the Prompt Builder.
+
+After a reload or on a new page of the tab, the palette comes back if the browser permits it. The browser does
+not permit it after a change to another site, and Firefox can refuse it on each new page. Then click the
+toolbar button and **Resume**.
 
 ### Speak a comment
 
@@ -72,11 +87,11 @@ the dictation in the settings of the Office first.
 
 ### Prompt Builder
 
-Use the Prompt Builder to write one ticket about many elements. Click the toolbar button and choose the
-mode of the tab:
+Use the Prompt Builder to write one ticket about many elements. Choose the mode in the palette or in the
+popup:
 
 - **Single** sends each comment at once as its own ticket. This is the mode of a new tab.
-- **Prompt Builder** opens a box at the bottom right of the page. The box stays open while you review.
+- **Prompt Builder** opens a box below the bar of the palette. The box stays open while you review.
 
 1. Type the prompt, or click the microphone button and speak. The recording goes on while you click in
    the page.
@@ -91,8 +106,7 @@ The Office transcribes parts of 3 seconds. If you speak during a click, the next
 marker. A few words can still be on the wrong side. You can correct the prompt at any time.
 
 The draft belongs to the tab. It stays when you close the popup, change the mode, choose another office or
-open another page. After you open another page, click **Resume** to continue. If you see an error after
-**Send**, the draft also stays. Send it again: the same draft never makes two tickets. **Stop**, the end of
+open another page. If you see an error after **Send**, the draft also stays. Send it again: the same draft never makes two tickets. **Stop**, the end of
 the tab and the end of the browser delete the draft.
 
 A ticket has at most 50 elements and 8 screenshots. After the 8th screenshot, an element has no screenshot,
@@ -107,11 +121,7 @@ again. The same comment never makes two tickets.
 The team lead of the office reads the ticket and makes to-dos from it. In the Tickets machine, you
 can choose another agent.
 
-Click the button again to change the review of the tab:
-
-- **Pause** gives the clicks back to the page. The tab keeps its office.
-- **Resume** starts the review again. Use it also after you reload the page or open another one.
-- **Stop** ends the review of the tab.
+Click the toolbar button again to choose another office for the tab.
 
 Other scripts of the page can see the keys that you press in the box. Do not type secrets there.
 

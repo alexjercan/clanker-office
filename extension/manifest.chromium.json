@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Clanker Office Design",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Point at an element or select text on a page and make a ticket in an office.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtgl9GwnLPssfxlAFA5ViQZOrGKa72HIDQzXzLGVV5Jr8YKtKN0C/QI2ha3s72gCqvaqXuia60fq2JtupxBG2KhhQeiBVdzI87FK7dwwuR5vmlxI2wrWgNgEayitaQiofh1IdodzpGCsBgn8QpLQ0OXwEOqUwmdv4s7c4bI2DdJmHPXDcacZ1LsV3ROy1G5VqC6wSDMPx9IZsNaSHR+KelpW07oVtEw3DVs0nIKKms8trL/Ivjrs8tsf/V4iy2aBgkqx73m1LKdP4Qh+8P2dPSNXIqn9zgm4IrkXcuqHLCcg1XJ7kgqTf/E8hVEbRhxIH97J+1KljpAgrBagQO7EvxQIDAQAB",
   "permissions": [

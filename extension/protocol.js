@@ -26,6 +26,7 @@ globalThis.ClankerOfficeDesignProtocol = Object.freeze({
         pause: 'clanker-office-design-pause',
         resume: 'clanker-office-design-resume',
         mode: 'clanker-office-design-mode',
+        place: 'clanker-office-design-place', // The user moved the palette.
         activate: 'clanker-office-design-activate',
         deactivate: 'clanker-office-design-deactivate',
         // A screenshot is one start, one tile per scroll position, and one finish.

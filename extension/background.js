@@ -4,7 +4,7 @@
 if (typeof importScripts === 'function') importScripts('protocol.js');
 const {HOST, NATIVE, STATUS, MESSAGE, SEND_PORT, VOICE_PORT, CONTENT_SCRIPTS, PIN_PREFIX, DRAFT_PREFIX, SCREENSHOTS,
     DRAFT_SCREENSHOTS, ERROR} = ClankerOfficeDesignProtocol;
-// Toolbar badge of a tab. The browser clears it when the tab opens another page, which also ends the review there.
+// Toolbar badge of a tab. The browser clears it when the tab opens another page.
 const BADGE = Object.freeze({
     off: {text: '', color: '#606060'},
     on: {text: 'ON', color: '#ffdd33'},
@@ -80,39 +80,47 @@ async function setBadge(tabId, {text, color}) {
     await chrome.action.setBadgeText({tabId, text});
 }
 
-async function pin(tabId, floor) {
-    const builder = (await readPin(tabId))?.builder ?? false;
-    await chrome.storage.session.set({[pinKey(tabId)]: {floor, paused: false, builder}});
-    // The page can be new since the last pin or pause. The content script ignores a second load.
+// The pin of a tab is {floor, paused, builder, place}. place is where the user moved the palette, or null.
+async function savePin(tabId, change) {
+    const pinned = await readPin(tabId);
+    if (!pinned) throw new Error(ERROR.unpinned);
+    await chrome.storage.session.set({[pinKey(tabId)]: {...pinned, ...change}});
+}
+
+// Show the palette in the page of the tab. The content script ignores a second load.
+async function show(tabId) {
+    const {floor, paused, builder, place} = await readPin(tabId);
     await chrome.scripting.executeScript({target: {tabId}, files: CONTENT_SCRIPTS});
-    await chrome.tabs.sendMessage(tabId, {type: MESSAGE.activate, office: floor.name, builder});
-    await setBadge(tabId, BADGE.on);
+    await chrome.tabs.sendMessage(tabId, {type: MESSAGE.activate, office: floor.name, paused, builder, place});
+    await setBadge(tabId, paused ? BADGE.paused : BADGE.on);
+}
+
+async function pin(tabId, floor) {
+    const {builder = false, place = null} = await readPin(tabId) ?? {};
+    await chrome.storage.session.set({[pinKey(tabId)]: {floor, paused: false, builder, place}});
+    await show(tabId);
 }
 
 async function pause(tabId) {
-    const pinned = await readPin(tabId);
-    if (!pinned) throw new Error(ERROR.unpinned);
-    await chrome.storage.session.set({[pinKey(tabId)]: {...pinned, paused: true}});
+    await savePin(tabId, {paused: true});
     await chrome.tabs.sendMessage(tabId, {type: MESSAGE.pause});
     await setBadge(tabId, BADGE.paused);
 }
 
 async function resume(tabId) {
-    const pinned = await readPin(tabId);
-    if (!pinned) throw new Error(ERROR.unpinned);
-    await pin(tabId, pinned.floor);
+    await savePin(tabId, {paused: false});
+    // The page can be new since the pause.
+    await show(tabId);
 }
 
 // Use the Prompt Builder in the tab, or send each comment at once.
 async function setMode(tabId, builder) {
-    const pinned = await readPin(tabId);
-    if (!pinned) throw new Error(ERROR.unpinned);
-    await chrome.storage.session.set({[pinKey(tabId)]: {...pinned, builder}});
-    // After a navigation the page has no review. It gets the mode with Resume.
+    await savePin(tabId, {builder});
+    // A page without the palette gets the mode with Resume.
     await chrome.tabs.sendMessage(tabId, {type: MESSAGE.mode, builder}).catch(() => {});
 }
 
-// The pin for the popup. A tab without a badge has opened another page, so Resume must start the review there.
+// The pin for the popup. A tab without a badge has a page without the palette, so Resume must start the review there.
 async function pinned(tabId) {
     const pin = await readPin(tabId);
     if (!pin) return null;
@@ -123,7 +131,8 @@ async function unpin(tabId) {
     await chrome.storage.session.remove(pinKey(tabId));
     await setBadge(tabId, BADGE.off);
     await chrome.tabs.sendMessage(tabId, {type: MESSAGE.deactivate}).catch(() => {});
-    await inOrder(tabId, () => clearDraft(tabId));
+    // Do not wait for a draft that is on its way to the Office. The next pin reads its draft after this.
+    inOrder(draftKey(tabId), () => clearDraft(tabId)).catch(() => {});
 }
 
 // The draft of a tab is {prompt, nonce, elements}. It is in the session storage, so it stays when the page changes or
@@ -141,14 +150,14 @@ async function saveDraft(tabId, draft, nonce = null) {
     await chrome.storage.session.set({[draftKey(tabId)]: {...draft, nonce}});
 }
 
-// Changes of a draft run one at a time, also with its sending.
-const draftQueues = new Map();
-function inOrder(tabId, change) {
-    const run = (draftQueues.get(tabId) ?? Promise.resolve()).then(change);
+// Changes with the same key run one at a time: those of a draft, also with its sending, and those of a pin.
+const queues = new Map();
+function inOrder(key, change) {
+    const run = (queues.get(key) ?? Promise.resolve()).then(change);
     const settled = run.catch(() => {}).then(() => {
-        if (draftQueues.get(tabId) === settled) draftQueues.delete(tabId);
+        if (queues.get(key) === settled) queues.delete(key);
     });
-    draftQueues.set(tabId, settled);
+    queues.set(key, settled);
     return run;
 }
 
@@ -329,31 +338,37 @@ function transparent(context, canvas) {
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
     const run = async () => {
-        // Extension pages manage pins. Content scripts can only capture their own tab and change its draft.
-        const page = sender.url?.startsWith(chrome.runtime.getURL(''));
-        if (sender.tab && !page) {
-            const tab = sender.tab;
-            switch (message?.type) {
-            case MESSAGE.captureStart: return captureStart(tab.id, message.size, message.viewport);
-            case MESSAGE.captureTile: return captureTile(tab.id, tab.windowId, message.rect, message.at);
-            case MESSAGE.captureFinish: return captureFinish(tab.id);
-            case MESSAGE.draftRead: return inOrder(tab.id, () => showDraft(tab.id));
-            case MESSAGE.draftPrompt: return inOrder(tab.id, () => setPrompt(tab.id, String(message.prompt)));
-            case MESSAGE.draftAdd: return inOrder(tab.id, () => addElement(tab.id, sender.url, message.element));
-            case MESSAGE.draftRemove: return inOrder(tab.id, () => removeElement(tab.id, message.id));
-            case MESSAGE.draftClear: return inOrder(tab.id, () => clearDraft(tab.id));
-            case MESSAGE.draftSend: return inOrder(tab.id, () => sendDraft(tab.id, sender.url, message.title));
-            }
-        }
-        if (!page) throw new Error('Unsupported request.');
+        // The popup names a tab. A content script can only change its own one, so its message cannot name another.
+        const popup = sender.url?.startsWith(chrome.runtime.getURL(''));
+        if (!popup && !sender.tab) throw new Error('Unsupported request.');
+        const tabId = popup ? message?.tabId : sender.tab.id;
+        const change = run => inOrder(pinKey(tabId), run);
         switch (message?.type) {
-        case MESSAGE.floors: return listFloors();
-        case MESSAGE.pinned: return pinned(message.tabId);
-        case MESSAGE.pin: return pin(message.tabId, message.floor);
-        case MESSAGE.unpin: return unpin(message.tabId);
-        case MESSAGE.pause: return pause(message.tabId);
-        case MESSAGE.resume: return resume(message.tabId);
-        case MESSAGE.mode: return setMode(message.tabId, message.builder);
+        case MESSAGE.unpin: return change(() => unpin(tabId));
+        case MESSAGE.pause: return change(() => pause(tabId));
+        case MESSAGE.resume: return change(() => resume(tabId));
+        case MESSAGE.mode: return change(() => setMode(tabId, Boolean(message.builder)));
+        }
+        if (popup) {
+            switch (message?.type) {
+            case MESSAGE.floors: return listFloors();
+            case MESSAGE.pinned: return pinned(tabId);
+            case MESSAGE.pin: return change(() => pin(tabId, message.floor));
+            }
+        } else {
+            const tab = sender.tab, draft = run => inOrder(draftKey(tabId), run);
+            switch (message?.type) {
+            case MESSAGE.place: return change(() => savePin(tabId, {place: {x: Number(message.x), y: Number(message.y)}}));
+            case MESSAGE.captureStart: return captureStart(tabId, message.size, message.viewport);
+            case MESSAGE.captureTile: return captureTile(tabId, tab.windowId, message.rect, message.at);
+            case MESSAGE.captureFinish: return captureFinish(tabId);
+            case MESSAGE.draftRead: return draft(() => showDraft(tabId));
+            case MESSAGE.draftPrompt: return draft(() => setPrompt(tabId, String(message.prompt)));
+            case MESSAGE.draftAdd: return draft(() => addElement(tabId, sender.url, message.element));
+            case MESSAGE.draftRemove: return draft(() => removeElement(tabId, message.id));
+            case MESSAGE.draftClear: return draft(() => clearDraft(tabId));
+            case MESSAGE.draftSend: return draft(() => sendDraft(tabId, sender.url, message.title));
+            }
         }
         throw new Error('Unsupported request.');
     };
@@ -437,10 +452,21 @@ chrome.runtime.onConnect.addListener(port => {
     });
 });
 
+// The palette comes back on a new page of the tab. A page without a badge is new. The browser refuses this after a change
+// to another site, because the user did not click the button there. The popup then shows Resume.
+// With the Back button, the browser can show an old page with its palette. After a Stop, this palette must go.
+chrome.tabs.onUpdated.addListener((tabId, {status}) => {
+    if (status !== 'complete') return;
+    inOrder(pinKey(tabId), async () => {
+        if (!await readPin(tabId)) await chrome.tabs.sendMessage(tabId, {type: MESSAGE.deactivate});
+        else if (!await chrome.action.getBadgeText({tabId})) await show(tabId);
+    }).catch(() => {});
+});
+
 chrome.tabs.onRemoved.addListener(tabId => {
     stitches.delete(tabId);
     chrome.storage.session.remove(pinKey(tabId));
-    inOrder(tabId, () => clearDraft(tabId));
+    inOrder(draftKey(tabId), () => clearDraft(tabId)).catch(() => {});
 });
 
 // The session storage is empty after a start of the browser or an update of the extension. The database is not.

@@ -19,7 +19,7 @@ class Element {
     constructor(localName = 'div') {
         const classes = new Set();
         Object.assign(this, {localName, nodeType: 1, style: {}, listeners: [], parentElement: null, value: '', id: '',
-            children: [], textContent: '', selectionStart: 0, selectionEnd: 0, outerHTML: `<${localName}></${localName}>`, classList: {add: name => classes.add(name), contains: name => classes.has(name)}});
+            children: [], textContent: '', selectionStart: 0, selectionEnd: 0, offsetWidth: 0, offsetHeight: 0, outerHTML: `<${localName}></${localName}>`, classList: {add: name => classes.add(name), contains: name => classes.has(name)}});
     }
     attachShadow() {
         this.parts = parts();
@@ -35,6 +35,8 @@ class Element {
     }
     getBoundingClientRect() { return {x: 10, y: 10, left: 10, top: 10, right: 60, bottom: 30, width: 50, height: 20}; }
     focus() {}
+    closest() { return null; }
+    setPointerCapture() {}
     append(...children) { this.children.push(...children); }
     replaceChildren() { this.children = []; }
     // Call the listeners as a browser does for an event of the user.
@@ -90,6 +92,7 @@ function world(page) {
         },
     }};
     return vm.createContext(Object.assign(context, {
+        ResizeObserver: class { constructor(run) { context.resized = run; } observe() {} },
         Element, crypto, document: page.document, Node: {ELEMENT_NODE: 1}, CSS: {escape: text => text},
         innerWidth: 800, innerHeight: 600, scrollX: 0, scrollY: 0, setTimeout: () => 0, clearTimeout: () => {},
         getSelection: () => page.selection ?? null, requestAnimationFrame: run => queueMicrotask(run),
@@ -192,9 +195,9 @@ function background(extension, storage, native, answer = () => ({type: 'floors',
             set: async values => { for (const [key, value] of Object.entries(values)) storage.set(key, value); },
             remove: async key => storage.delete(key),
         }},
-        action: {setBadgeBackgroundColor: async () => {}, setBadgeText: async ({text}) => { badge.push(text); }, getBadgeText: async () => 'ON'},
+        action: {setBadgeBackgroundColor: async () => {}, setBadgeText: async ({text}) => { badge.push(text); }, getBadgeText: async () => badge.at(-1) ?? ''},
         scripting: {executeScript: async () => {}},
-        tabs: {sendMessage: async (tabId, sent) => { told.push(plain(sent)); }, onRemoved: event('removed')},
+        tabs: {sendMessage: async (tabId, sent) => { told.push(plain(sent)); }, onRemoved: event('removed'), onUpdated: event('updated')},
         runtime: {
             getURL: () => 'chrome-extension://own/', onMessage: event('message'), onConnect: event('connect'),
             onStartup: event('startup'), onInstalled: event('installed'),
@@ -301,7 +304,7 @@ async function comment() {
         shown: () => [part('mic').className, part('status').textContent, part('status').className.replace(/^status ?/, '')]};
 }
 
-const HINT = 'Enter sends. Shift+Enter adds a line. Esc cancels.';
+const HINT = '';
 const STOP = [{type: 'voice_stop'}];
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -750,6 +753,144 @@ test('the Prompt Builder keeps its draft', async () => {
     assert.equal(part('result').textContent, 'Type feedback first.');
     tell([context], message(OFFICE, 'pause'));
     assert.equal(part('builder').style.display, 'none');
+});
+
+// A page can do this only for its own tab.
+test('the palette controls its own tab', async () => {
+    const storage = new Map(), badge = [], told = [];
+    const office = background(OFFICE, storage, [], undefined, badge, new Map(), told);
+    const floor = {id: 1, path: '/work/shop', name: 'shop'};
+    for (const tabId of [7, 8]) await office(message(OFFICE, 'pin', {tabId, floor}));
+    const other = plain(storage.get('clanker-office-design-pin:8'));
+    const page = (action, more = {}) => new Promise(resolve => office.context.events.message(message(OFFICE, action, {tabId: 8, ...more}),
+        {tab: {id: 7}, url: 'https://example.com/'}, answer => resolve(plain(answer))));
+    const mine = async () => plain((await office(message(OFFICE, 'pinned', {tabId: 7}))).value);
+    assert.ok((await page('pause')).ok);
+    assert.deepEqual([(await mine()).paused, badge.at(-1), told.at(-1).type], [true, '||', 'clanker-office-design-pause']);
+    await page('mode', {builder: true});
+    await page('place', {x: 30, y: 40});
+    assert.deepEqual(await mine(), {floor, paused: true, builder: true, place: {x: 30, y: 40}});
+    assert.ok((await page('resume')).ok);
+    assert.equal(badge.at(-1), 'ON');
+    assert.deepEqual(told.at(-1), {type: 'clanker-office-design-activate', office: 'shop', paused: false, builder: true, place: {x: 30, y: 40}});
+    // The palette comes back on a new page, also when it is paused.
+    await page('pause');
+    const count = told.length, updated = async change => {
+        office.context.events.updated(7, change);
+        await new Promise(resolve => setImmediate(resolve));
+    };
+    await updated({status: 'complete'});
+    assert.equal(told.length, count, 'the page is not new');
+    badge.push('');
+    await updated({status: 'loading'});
+    assert.equal(told.length, count);
+    await updated({status: 'complete'});
+    assert.deepEqual([told.at(-1).type, told.at(-1).paused, badge.at(-1)], ['clanker-office-design-activate', true, '||']);
+    assert.ok((await page('unpin')).ok);
+    assert.deepEqual([await mine(), badge.at(-1)], [null, '']);
+    // The Back button can show an old page, and its palette is still active.
+    const stopped = told.length;
+    await updated({status: 'loading'});
+    assert.equal(told.length, stopped);
+    await updated({status: 'complete'});
+    assert.deepEqual(told.slice(stopped), [{type: 'clanker-office-design-deactivate'}]);
+    office.context.chrome.tabs.sendMessage = async () => { throw new Error('No script in the page.'); };
+    await updated({status: 'complete'});
+    assert.ok((await office(message(OFFICE, 'pinned', {tabId: 7}))).ok, 'a page without the script is no error');
+    assert.equal((await page('pause')).error, 'Choose an office for this tab first.');
+    for (const action of ['pin', 'pinned', 'floors']) assert.equal((await page(action, {floor})).error, 'Unsupported request.', action);
+    assert.deepEqual(plain(storage.get('clanker-office-design-pin:8')), other, 'the other tab did not change');
+});
+
+test('the palette stays on the page and shows its state', async () => {
+    const {page, context, part, click} = await builder();
+    const asked = [];
+    context.chrome.runtime.sendMessage = async sent => { asked.push(plain(sent)); return {ok: true, value: {prompt: '', elements: []}}; };
+    const shown = () => [part('office').textContent, part('toggle').textContent, part('single')['aria-pressed'], part('builder').style.display];
+    assert.deepEqual(shown(), ['shop', 'Pause', 'false', 'block']);
+    tell([context], message(OFFICE, 'mode', {builder: false}));
+    assert.deepEqual(shown(), ['shop', 'Pause', 'true', 'none']);
+    tell([context], message(OFFICE, 'pause'));
+    assert.deepEqual(shown(), ['Paused: shop', 'Resume', 'true', 'none']);
+    assert.deepEqual(page.names(), [OFFICE.element]);
+    assert.ok(!page.fire('click', new Element()).prevented, 'the page has its clicks');
+    asked.length = 0;
+    part('stop').fire('click', {isTrusted: false});
+    assert.deepEqual(asked, [], 'a script does not stop the review');
+    for (const id of ['toggle', 'build', 'single', 'stop']) part(id).fire('click');
+    assert.deepEqual(asked.map(({type, builder}) => [type.replace('clanker-office-design-', ''), builder]),
+        [['resume', undefined], ['mode', true], ['mode', false], ['unpin', undefined]]);
+    tell([context], message(OFFICE, 'activate', {office: 'blog', paused: true, builder: false}));
+    assert.deepEqual(shown(), ['Paused: blog', 'Resume', 'true', 'none']);
+    await click('p');
+    assert.notEqual(part('composer').style.display, 'block');
+    tell([context], message(OFFICE, 'deactivate'));
+    assert.deepEqual([page.names(), page.listeners.length], [[], 0]);
+});
+
+test('the page does not get the pointer events of the palette', async () => {
+    const {page} = await builder();
+    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'mousedown', 'mousemove', 'mouseup', 'click', 'dblclick', 'contextmenu']) {
+        let stopped = false;
+        page.hosts[0].fire(type, {stopPropagation: () => { stopped = true; }});
+        assert.ok(stopped, type);
+    }
+});
+
+test('the user moves the palette inside the window', async () => {
+    const {context, part} = await builder();
+    const palette = part('palette'), bar = part('bar'), places = [];
+    context.chrome.runtime.sendMessage = async sent => { places.push(plain(sent)); return {ok: true, value: {prompt: '', elements: []}}; };
+    Object.assign(palette, {offsetWidth: 420, offsetHeight: 200, getBoundingClientRect() {
+        const left = parseFloat(this.style.left), top = parseFloat(this.style.top);
+        return {left, top, right: left + 420, bottom: top + 200};
+    }});
+    const at = () => [palette.style.left, palette.style.top];
+    context.resized();
+    assert.deepEqual(at(), ['364px', '384px'], 'at the bottom right of 800 x 600');
+    const pointer = (type, clientX, clientY, more = {}) => bar.fire(type, {clientX, clientY, button: 0, pointerId: 1, target: bar, ...more});
+    pointer('pointermove', 0, 0);
+    pointer('pointerdown', 374, 394, {target: {closest: () => part('stop')}});
+    pointer('pointermove', 0, 0);
+    pointer('pointerdown', 374, 394);
+    pointer('lostpointercapture', 374, 394);
+    assert.deepEqual([at(), places], [['364px', '384px'], []], 'a click on the bar moves nothing');
+    pointer('pointerdown', 374, 394);
+    pointer('pointermove', 110, 60);
+    assert.deepEqual(at(), ['100px', '50px']);
+    pointer('pointermove', -500, 900);
+    assert.deepEqual(at(), ['0px', '400px']);
+    pointer('lostpointercapture', -500, 900);
+    assert.deepEqual(places, [{type: 'clanker-office-design-place', x: 0, y: 400}]);
+    pointer('pointermove', 300, 300);
+    assert.deepEqual(at(), ['0px', '400px'], 'the user let go');
+    // A smaller window moves the palette, and a larger one moves it back.
+    context.innerHeight = 300;
+    context.resized();
+    assert.deepEqual(at(), ['0px', '100px']);
+    context.innerHeight = 600;
+    tell([context], message(OFFICE, 'pause'));
+    assert.deepEqual(at(), ['0px', '400px']);
+    tell([context], message(OFFICE, 'activate', {office: 'shop', builder: true, place: {x: 20, y: 30}}));
+    assert.deepEqual(at(), ['20px', '30px'], 'the place of the last page');
+});
+
+test('the box for one comment has buttons', async () => {
+    const {part, type, ports} = await comment();
+    part('submit').fire('click');
+    assert.equal(part('status').textContent, 'Type feedback first.');
+    type('Make it red');
+    part('submit').fire('click', {isTrusted: false});
+    assert.equal(ports.length, 0, 'a script does not send');
+    part('submit').fire('click');
+    assert.equal(ports[0].sent[0].prompt, 'Make it red');
+    assert.ok(part('submit').disabled && part('cancel').disabled);
+    part('cancel').fire('click');
+    assert.equal(part('composer').style.display, 'block', 'the comment is on its way');
+    ports[0].answer({status: 'failed', error: 'Lost.'});
+    assert.ok(!part('submit').disabled);
+    part('cancel').fire('click');
+    assert.equal(part('composer').style.display, 'none');
 });
 
 test('the popup changes the mode', async () => {
