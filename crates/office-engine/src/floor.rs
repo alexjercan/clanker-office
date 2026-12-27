@@ -947,6 +947,22 @@ impl FloorApi for Shared {
         })
     }
 
+    fn send_user_mail(
+        &self,
+        to: AgentId,
+        subject: String,
+        form: MailForm,
+    ) -> Receiver<Result<MailId, String>> {
+        self.answer_later(move |floor| {
+            floor.write_mail(
+                form,
+                &FileOwner::User,
+                |state, form| state.check_user_mail(to, &subject, form),
+                |state, form, files| state.send_user_mail(to, subject.clone(), form, files),
+            )
+        })
+    }
+
     fn reply_mail(&self, mail: MailId, form: MailForm) -> Receiver<Result<(), String>> {
         self.answer_later(move |floor| {
             floor.write_mail(
@@ -1197,7 +1213,7 @@ impl FloorHost for Shared {
         self.write_mail(
             form,
             &FileOwner::Agent { id: agent, name },
-            |state, form| state.check_mail(&target, form),
+            |state, form| state.check_agent_mail(agent, &target, form),
             |state, form, files| {
                 let id = state.send_mail(agent, target.clone(), form, files)?;
                 Ok((Arc::clone(&state.mails), id))

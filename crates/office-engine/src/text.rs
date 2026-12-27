@@ -167,6 +167,7 @@ pub fn ticket_reminder(id: TicketId) -> String {
 /// then, or only the new messages. `ticket`: the agent can plan this ticket again.
 pub fn mail_prompt(
     id: MailId,
+    first: bool,
     author: Option<&str>,
     chain: &str,
     ticket: Option<(TicketId, TicketStatus)>,
@@ -181,8 +182,9 @@ pub fn mail_prompt(
             and call ticket_plan with ticket #{id}.\n"
         )
     });
+    let opening = if first { "sent" } else { "answered in" };
     format!(
-        "The user answered in mail #{id}.{author}\n\n{chain}\n{ticket}\
+        "The user {opening} mail #{id}.{author}\n\n{chain}\n{ticket}\
         Do what the user wants. Use mail_reply with mail #{id} if the user needs an answer. \
         The user does not read this chat."
     )

@@ -274,6 +274,14 @@ pub trait FloorApi: Send + Sync {
         form: TicketForm,
     ) -> Receiver<Result<TicketId, String>>;
 
+    /// Start mail to an agent. The result comes after the engine copies the files and saves the mail.
+    fn send_user_mail(
+        &self,
+        to: AgentId,
+        subject: String,
+        form: MailForm,
+    ) -> Receiver<Result<MailId, String>>;
+
     /// Write to the agent of a mail. The engine copies the files and saves the message on another thread.
     /// The result comes when the message is on the disk. After an error nothing changed, and the text is for the user.
     fn reply_mail(&self, mail: MailId, form: MailForm) -> Receiver<Result<(), String>>;

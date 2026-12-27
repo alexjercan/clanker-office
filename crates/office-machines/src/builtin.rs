@@ -393,7 +393,7 @@ const MAIL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: MAIL_REPLY,
         description: "Add a message for the user to a mail. It returns at once and does not end your turn. \
-            The fields are the same as in mail_send.",
+            Only the recipient can reply to mail started by the user. The fields are the same as in mail_send.",
         fields: &[
             required(mail::ID, Kind::Id),
             required(mail::BODY, Kind::Text),

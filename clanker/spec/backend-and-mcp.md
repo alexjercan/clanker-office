@@ -597,7 +597,15 @@ empty", "the text has control characters". N and M start at 1.
   not wait for an answer.
 - `mail_send` takes `ticket_id` or `todo_id`, but not both: "Use only one of ticket_id and
   todo_id."
-- Each agent can write a mail, read all mails and reply in each of them.
+- Each agent can write a mail and read all mails. Only the selected recipient can
+  reply to a mail started by the user. If that recipient leaves, delivery stays pending.
+- The user can start a mail from the Mail window. It starts under Updates and uses
+  the existing delivery queue once it is saved. The first delivery says that the
+  user sent the mail.
+- The floor saves mail in `mail.json` version 2. A user-started thread begins with
+  a user message and stores a `recipient` object with the selected agent's `id`
+  and saved `name`. Agent-started threads omit `recipient`. In tool results,
+  `agent_id` and `agent_name` identify the recipient of a user-started thread.
 - `paths` and `file_ids` are the attachments, with the rules of `attach_files`.
 
 

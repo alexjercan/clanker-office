@@ -8,8 +8,8 @@ use office_core::event::Activity;
 use office_core::host::MailTarget;
 use office_core::ids::{AgentId, FileId, MailId, TicketId, TodoId};
 use office_core::mail::{
-    EndedWork, Mail, MailAuthor, MailError, MailForm, MailList, ReportRequest, RequestStep, Topic,
-    ended_work,
+    EndedWork, Mail, MailAuthor, MailError, MailForm, MailList, MailRecipient, ReportRequest,
+    RequestStep, Topic, ended_work,
 };
 use office_core::text::first_line;
 use office_core::ticket::{NewAttachment, TicketList, TicketState, TicketStatus};
@@ -64,6 +64,52 @@ impl State {
             }
             MailTarget::Reply(id) => self.mails.get(*id).map(|_| ()).ok_or(MailError::NotFound),
         }
+    }
+
+    pub fn check_agent_mail(
+        &self,
+        agent: AgentId,
+        target: &MailTarget,
+        form: &MailForm,
+    ) -> Result<(), MailError> {
+        self.check_mail(target, form)?;
+        if let MailTarget::Reply(id) = target {
+            self.mails
+                .get(*id)
+                .ok_or(MailError::NotFound)?
+                .check_reply(agent)?;
+        }
+        Ok(())
+    }
+
+    pub fn check_user_mail(
+        &self,
+        to: AgentId,
+        subject: &str,
+        form: &MailForm,
+    ) -> Result<(), String> {
+        self.agent(to).ok_or(text::UNKNOWN_AGENT)?;
+        office_core::mail::check_subject(subject).map_err(|error| error.to_string())?;
+        form.check().map_err(|error| error.to_string())
+    }
+
+    pub fn send_user_mail(
+        &mut self,
+        to: AgentId,
+        subject: String,
+        form: MailForm,
+        files: Vec<FileId>,
+    ) -> Result<MailId, String> {
+        let name = self.name_of(to).ok_or(text::UNKNOWN_AGENT)?;
+        self.check_attached(&form.attach, &files)
+            .map_err(|error| error.to_string())?;
+        let recipient = MailRecipient { id: to, name };
+        let id = Arc::make_mut(&mut self.mails)
+            .send_user(subject, recipient, form, files, time::now())
+            .map_err(|error| error.to_string())?;
+        self.settle_files();
+        self.touch();
+        Ok(id)
     }
 
     /// An agent writes to the user. Then the agent goes on with its work.
@@ -251,11 +297,14 @@ impl State {
 
     // The answers of the user.
 
-    /// The agent that gets the answers in a mail. If its agent left, it is the team lead.
+    /// Only agent-started mail goes to the team lead if its agent left.
     fn mail_target(&self, mail: &Mail) -> Option<AgentId> {
         let (author, _) = mail.agent()?;
-        let agent = self.agent(author).or_else(|| self.team_lead())?;
-        Some(agent.id)
+        match (self.agent(author), &mail.recipient) {
+            (Some(agent), _) => Some(agent.id),
+            (None, None) => self.team_lead().map(|lead| lead.id),
+            (None, Some(_)) => None,
+        }
     }
 
     /// The prompt of the ticket has its mails, so the answer goes with it.
@@ -308,7 +357,9 @@ impl State {
         let status = ticket.map(|ticket| (ticket.id, ticket.status(&self.todos).0));
         let status = status.filter(|(_, status)| can_plan_again(*status));
 
-        let prompt = text::mail_prompt(mail.id, author.map(|(_, name)| name), &chain, status);
+        let first = mail.recipient.is_some() && mail.messages[0].waits;
+        let prompt =
+            text::mail_prompt(mail.id, first, author.map(|(_, name)| name), &chain, status);
         if let Err(error) = self.submit(id, &prompt, Origin::Event, None) {
             // The mail still waits.
             self.set_status(id, error);

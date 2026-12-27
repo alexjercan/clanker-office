@@ -1,4 +1,4 @@
-//! The mail of one floor, `mail.json`. The agents write to the user and do not wait for the answer.
+//! The mail of one floor, `mail.json`. The user and agents exchange messages.
 
 use std::collections::BTreeSet;
 use std::fmt::{self, Write as _};
@@ -20,7 +20,7 @@ use crate::time;
 use crate::todo::{Todo, TodoStatus, TodoTree, check_title};
 
 pub const MAIL_FILE: &str = "mail.json";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The keys of the mail JSON that the agents see.
 pub mod key {
@@ -47,6 +47,8 @@ pub enum MailError {
     NotFound,
     #[error("Invalid subject: use one line of 1 to 256 UTF-8 bytes without control characters.")]
     Subject,
+    #[error("Only the recipient can reply to this mail.")]
+    WrongRecipient,
     #[error("Invalid body: the text is empty.")]
     BodyEmpty,
     #[error(
@@ -179,6 +181,14 @@ impl MailMessage {
     }
 }
 
+/// The selected agent of a user-started mail. The name stays when the agent leaves.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MailRecipient {
+    pub id: AgentId,
+    pub name: String,
+}
+
 /// A chain of messages.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -187,7 +197,9 @@ pub struct Mail {
     pub subject: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<Topic>,
-    /// The oldest first. An agent wrote the first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<MailRecipient>,
+    /// The oldest first.
     pub messages: Vec<MailMessage>,
     /// The user did not see the last message of an agent yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -202,9 +214,19 @@ pub struct Mail {
 impl Mail {
     /// The agent that gets an answer of the user, with its name.
     pub fn agent(&self) -> Option<(AgentId, &str)> {
+        if let Some(recipient) = &self.recipient {
+            return Some((recipient.id, &recipient.name));
+        }
         let agent = |message: &MailMessage| message.author.agent();
         let last = self.messages.iter().rev().find(|m| agent(m).is_some())?;
         Some((agent(last)?, last.author.label()))
+    }
+
+    pub fn check_reply(&self, agent: AgentId) -> Result<(), MailError> {
+        match &self.recipient {
+            Some(recipient) if recipient.id != agent => Err(MailError::WrongRecipient),
+            _ => Ok(()),
+        }
     }
 
     pub fn last(&self) -> &MailMessage {
@@ -447,11 +469,32 @@ impl MailList {
             }
             check_subject(&mail.subject)
                 .map_err(|problem| error("subject", &problem.to_string()))?;
-            if mail.agent().is_none() {
-                return Err(error("messages", "there is no message of an agent"));
+            let first = mail
+                .messages
+                .first()
+                .ok_or_else(|| error("messages", "expected a message"))?;
+            match (&first.author, &mail.recipient) {
+                (MailAuthor::User, None) => {
+                    return Err(error("recipient", "required for user-started mail"));
+                }
+                (MailAuthor::Agent { .. }, Some(_)) => {
+                    return Err(error("recipient", "only user-started mail has a recipient"));
+                }
+                (MailAuthor::User, Some(_)) if mail.topic.is_some() || mail.report => {
+                    return Err(error(
+                        "topic",
+                        "user-started mail cannot have a topic or report",
+                    ));
+                }
+                _ => {}
             }
             for (number, message) in mail.messages.iter().enumerate() {
                 let field = format!("messages[{number}]");
+                if let Some(agent) = message.author.agent() {
+                    mail.check_reply(agent).map_err(|problem| {
+                        error(&format!("{field}.author"), &problem.to_string())
+                    })?;
+                }
                 check_body(&message.body)
                     .map_err(|problem| error(&format!("{field}.body"), &problem.to_string()))?;
                 let files = &message.attachments;
@@ -572,17 +615,49 @@ impl MailList {
         author: MailAuthor,
         now: i64,
     ) -> Result<MailId, MailError> {
-        debug_assert_ne!(author, MailAuthor::User, "an agent starts each mail");
+        debug_assert_ne!(author, MailAuthor::User, "an agent starts this mail");
         check_subject(&subject)?;
         form.check()?;
+        self.insert(subject, topic, None, form.message(author, files, now))
+    }
+
+    pub fn send_user(
+        &mut self,
+        subject: String,
+        recipient: MailRecipient,
+        form: MailForm,
+        files: Vec<FileId>,
+        now: i64,
+    ) -> Result<MailId, MailError> {
+        check_subject(&subject)?;
+        form.check()?;
+        self.insert(
+            subject,
+            None,
+            Some(recipient),
+            form.message(MailAuthor::User, files, now),
+        )
+    }
+
+    fn insert(
+        &mut self,
+        subject: String,
+        topic: Option<Topic>,
+        recipient: Option<MailRecipient>,
+        message: MailMessage,
+    ) -> Result<MailId, MailError> {
         let id = MailId::after(self.last_id).ok_or(MailError::Limit)?;
         self.last_id = Some(id);
+        if message.waits {
+            self.waiting.insert(id);
+        }
         self.mails.push(Arc::new(Mail {
             id,
             subject,
             topic,
-            messages: vec![form.message(author, files, now)],
-            unread: true,
+            recipient,
+            unread: message.author != MailAuthor::User,
+            messages: vec![message],
             archived: false,
             report: false,
         }));
@@ -600,6 +675,9 @@ impl MailList {
     ) -> Result<(), MailError> {
         form.check()?;
         let index = self.index(id)?;
+        if let Some(agent) = author.agent() {
+            self.mails[index].check_reply(agent)?;
+        }
         let mail = Arc::make_mut(&mut self.mails[index]);
         mail.archived = false;
         mail.unread = author != MailAuthor::User;
@@ -876,6 +954,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn user_mail_preserves_the_recipient_and_waits_for_delivery() {
+        let mut list = MailList::default();
+        let recipient = MailRecipient {
+            id: AgentId::FIRST,
+            name: "Ada".into(),
+        };
+        let (draft, files) = with_file("");
+        let id = list
+            .send_user("New".into(), recipient, draft, files, 7)
+            .unwrap();
+        let mail = list.waiting().next().unwrap();
+        assert_eq!(mail.id, id);
+        assert_eq!(mail.agent(), Some((AgentId::FIRST, "Ada")));
+        assert_eq!(mail.last().author, MailAuthor::User);
+        assert!(!mail.unread && !mail.needs_answer() && !mail.report && mail.topic.is_none());
+        let other = MailAuthor::Agent {
+            id: AgentId::new(2).unwrap(),
+            name: "Bob".into(),
+        };
+        assert_eq!(
+            list.reply(id, form("No"), vec![], other, 8),
+            Err(MailError::WrongRecipient)
+        );
+        assert_eq!(parse(&list.to_json()).unwrap(), list);
+        let mut saved: Value = serde_json::from_slice(&list.to_json()).unwrap();
+        saved["mails"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("recipient");
+        assert!(
+            parse(saved.to_string().as_bytes())
+                .unwrap_err()
+                .contains("required for user-started mail")
+        );
+        list.delivered(id);
+        list.reply(id, form("Yes"), vec![], ada(), 8).unwrap();
+        assert!(list.get(id).unwrap().unread);
+        assert_eq!(list.waiting().count(), 0);
+    }
+
+    #[test]
     fn a_deleted_mail_leaves_nothing() {
         let mut list = list();
         list.reply(id(2), form("Red"), vec![], MailAuthor::User, 7)
@@ -1040,7 +1159,7 @@ pub(crate) mod tests {
     fn a_damaged_file_names_the_mail() {
         let good: Value = serde_json::from_slice(&list().to_json()).unwrap();
         for (path, value, error) in [
-            ("/version", json!(3), "version: 3 is not supported. Use 1."),
+            ("/version", json!(1), "version: 1 is not supported. Use 2."),
             (
                 "/mails/1/id",
                 json!(1),
@@ -1059,7 +1178,7 @@ pub(crate) mod tests {
             (
                 "/mails/0/messages",
                 json!([]),
-                "mails[0].messages (mail #1): there is no message of an agent",
+                "mails[0].messages (mail #1): expected a message",
             ),
             (
                 "/mails/0/messages/0/attachments/0/file",

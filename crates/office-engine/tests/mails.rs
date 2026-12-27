@@ -97,6 +97,65 @@ fn ticket_mail(floor: &Floor<'_>, id: u32) -> Option<u32> {
 }
 
 #[test]
+fn new_mail_wakes_the_selected_agent_and_does_not_follow_the_lead() {
+    let world = World::with_sleep(SLEEP);
+    let floor = world.open();
+    let lead = floor.hire("Lead", Harness::Claude, None);
+    let bob = floor.hire("Bob", Harness::Codex, None);
+    floor.wait_asleep(bob);
+    let hold = Hold::new(&world);
+    floor.prompt(lead, "Check mail permissions.");
+    wait_prompt(&world, Harness::Claude, &["Check mail permissions."]);
+    let image = world.path("shot.png");
+    fs::write(&image, "image").unwrap();
+    let mut draft = answer("Please review.");
+    draft.attach = vec![NewAttachment::from_file(image, &[])];
+    let result = floor.api.send_user_mail(bob, "Review".into(), draft);
+    let id = result.recv_timeout(common::LIMIT).unwrap().unwrap();
+    let saved = fs::read(floor.state_folder().join(MAIL_FILE)).unwrap();
+    let saved = MailList::parse(&saved, |_| true).unwrap();
+    assert_eq!(saved.get(id).unwrap().agent(), Some((bob, "Bob")));
+    let view = mail(&floor, id.get());
+    let file = &view.files[0][0];
+    assert_eq!(fs::read_to_string(&file.path).unwrap(), "image");
+    let printer = floor.view().printer.clone();
+    assert_eq!(printer.get(file.file).unwrap().file.owner, FileOwner::User);
+    wait_mail_row(&floor, bob, "#1: Review");
+    wait_prompt(
+        &world,
+        Harness::Codex,
+        &["The user sent mail #1", "Please review."],
+    );
+    assert!(!mail(&floor, 1).mail.waits());
+    let change = json!({"id": id, "body": "Reviewed."});
+    let wrong = world
+        .mcp(Harness::Claude)
+        .error("mail_reply", change.clone());
+    assert_eq!(wrong, "Only the recipient can reply to this mail.");
+    world.mcp(Harness::Codex).ok("mail_reply", change);
+    drop(hold);
+    reply(&floor, 1, answer("Thanks.")).unwrap();
+    wait_prompt(
+        &world,
+        Harness::Codex,
+        &["The user answered in mail #1", "Thanks."],
+    );
+    floor.wait_asleep(bob);
+    floor.run(Command::Fire { agent: bob });
+    reply(&floor, 1, answer("Follow-up.")).unwrap();
+    assert!(mail(&floor, 1).mail.waits());
+    assert_eq!(mail(&floor, 1).mail.agent(), Some((bob, "Bob")));
+    assert!(mail_rows(&floor, lead).is_empty());
+    let result = floor
+        .api
+        .send_user_mail(bob, "Gone".into(), answer("Hello"));
+    assert_eq!(
+        result.recv_timeout(common::LIMIT).unwrap().unwrap_err(),
+        "Unknown agent"
+    );
+}
+
+#[test]
 fn a_question_frees_the_lead_and_the_answer_brings_the_ticket_back() {
     let world = World::new();
     let floor = world.open();

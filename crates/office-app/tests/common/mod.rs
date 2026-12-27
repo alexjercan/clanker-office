@@ -888,6 +888,42 @@ impl FloorApi for FakeFloor {
         receiver
     }
 
+    fn send_user_mail(
+        &self,
+        to: AgentId,
+        subject: String,
+        form: MailForm,
+    ) -> Receiver<Result<MailId, String>> {
+        let (sender, receiver) = channel();
+        let result = (|| {
+            let time = {
+                let mut state = lock(&self.state);
+                if let Some(error) = state.error.take() {
+                    return Err(error);
+                }
+                state.ticket_time.unwrap_or(NOON)
+            };
+            let view = self.view();
+            let agent = view.agent(to).ok_or("Unknown agent")?;
+            let recipient = office_core::mail::MailRecipient {
+                id: to,
+                name: agent.summary.name.clone(),
+            };
+            office_core::mail::check_subject(&subject).map_err(|error| error.to_string())?;
+            form.check().map_err(|error| error.to_string())?;
+            let files = self.attach(&form.attach, &FileOwner::User, time)?;
+            let mut result = Err("Could not save the mails.".to_owned());
+            self.change_office(|_, mails| {
+                result = mails
+                    .send_user(subject, recipient, form, files, time)
+                    .map_err(|error| error.to_string());
+            });
+            result
+        })();
+        sender.send(result).unwrap();
+        receiver
+    }
+
     fn reply_mail(&self, mail: MailId, form: MailForm) -> Receiver<Result<(), String>> {
         let (sender, receiver) = channel();
         let mut state = lock(&self.state);
