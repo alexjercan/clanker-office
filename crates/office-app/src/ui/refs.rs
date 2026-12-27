@@ -55,6 +55,7 @@ const OTHER_NOUNS: &[&str] = &[
     "image",
     "point",
     "item",
+    "element",
     "part",
     "phase",
     "test",
@@ -422,6 +423,7 @@ mod tests {
             "step #7",
             "Finding #7",
             "screenshots #7",
+            "Make [Element #5] red",
         ] {
             assert_eq!(found(text), [], "{text}");
         }

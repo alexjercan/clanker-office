@@ -979,7 +979,9 @@ impl Tickets {
         if let Some(page) = source.page() {
             let title = page.title.clone().unwrap_or_default();
             facts.push((PAGE, title, page.url.clone()));
-            facts.push((ELEMENT, page.selector.clone(), String::new()));
+            if !page.selector.is_empty() {
+                facts.push((ELEMENT, page.selector.clone(), String::new()));
+            }
         }
         if let Some(report) = source.report() {
             facts.push((GAME, report.game.clone(), String::new()));

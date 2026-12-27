@@ -4,21 +4,15 @@
 
 use std::fmt::Write as _;
 
-use office_core::printer::FileData;
-use office_core::ticket::{
-    ATTACHMENT_LINK, AttachmentData, GameReport, NewAttachment, TicketForm, TicketSource,
-    check_names, title_of,
-};
+use office_core::ticket::{ATTACHMENT_LINK, GameReport, TicketForm, TicketSource, title_of};
 use serde_json::Value;
 
 use super::bridge::ERROR_INVALID;
-use super::comment::{decode_file, is_png, line};
+use super::comment::line;
+use super::files::{Files, is_picture};
 
 const PATH_MAX: usize = 4096;
 const LINE_MAX: usize = 512;
-const FILES_MAX: usize = 8;
-const PICTURE_END: &str = ".png";
-const ERROR_IMAGE: &str = "A picture of the report is not a PNG image.";
 
 pub struct Report {
     /// The folder of the game. The office with this project gets the ticket.
@@ -26,8 +20,7 @@ pub struct Report {
     nonce: String,
     form: TicketForm,
     source: GameReport,
-    /// The names of the files that must still come, the next one last.
-    missing: Vec<String>,
+    files: Files,
 }
 
 impl Report {
@@ -40,21 +33,12 @@ impl Report {
             Some(_) => Some(line(message, "scene", LINE_MAX)?.to_owned()),
             None => None,
         };
-        let files = message["files"].as_array()?;
-        let mut missing = files
-            .iter()
-            .map(|name| name.as_str().map(str::to_owned))
-            .collect::<Option<Vec<_>>>()?;
-        if missing.len() > FILES_MAX {
-            return None;
-        }
-        check_names(missing.iter().map(String::as_str)).ok()?;
+        let files = Files::read(&message["files"])?;
         let prompt = message["prompt"].as_str()?.trim();
         let mut body = prompt.to_owned();
-        for name in missing.iter().filter(|name| name.ends_with(PICTURE_END)) {
+        for name in files.names().filter(|name| is_picture(name)) {
             let _ = write!(body, "\n\n![{name}]({ATTACHMENT_LINK}{name})");
         }
-        missing.reverse();
         let form = TicketForm {
             title: title_of(prompt),
             body,
@@ -69,12 +53,12 @@ impl Report {
                 game: line(message, "game", LINE_MAX)?.to_owned(),
                 scene,
             },
-            missing,
+            files,
         })
     }
 
     pub const fn is_complete(&self) -> bool {
-        self.missing.is_empty()
+        self.files.is_complete()
     }
 
     pub fn nonce(&self) -> &str {
@@ -83,22 +67,10 @@ impl Report {
 
     /// Take the next file. The files come in the order of their names in the report.
     pub fn add(&mut self, nonce: &str, message: &Value) -> Result<(), String> {
-        let name = self
-            .missing
-            .pop()
-            .filter(|name| nonce == self.nonce && message["name"] == name.as_str())
-            .ok_or(ERROR_INVALID)?;
-        let data = message["data"]
-            .as_str()
-            .and_then(decode_file)
-            .ok_or(ERROR_INVALID)?;
-        if name.ends_with(PICTURE_END) && !is_png(&data) {
-            return Err(ERROR_IMAGE.to_owned());
+        if nonce != self.nonce() {
+            return Err(ERROR_INVALID.to_owned());
         }
-        self.form.attach.push(NewAttachment {
-            name,
-            data: AttachmentData::New(FileData::Bytes(data)),
-        });
+        self.form.attach.push(self.files.add(message)?);
         Ok(())
     }
 
@@ -165,7 +137,10 @@ mod tests {
             ("files", json!([1])),
             ("files", json!(["a.txt", "a.txt"])),
             ("files", json!(["sub/file.txt"])),
-            ("files", json!(vec!["a"; FILES_MAX + 1])),
+            (
+                "files",
+                json!((0..9).map(|id| format!("{id}.txt")).collect::<Vec<_>>()),
+            ),
         ] {
             let mut message = message();
             message[key] = value;
@@ -175,6 +150,7 @@ mod tests {
 
     #[test]
     fn wrong_files_are_refused() {
+        const ERROR_IMAGE: &str = "A picture of the report is not a PNG image.";
         for (nonce, file, error) in [
             ("n", file("log.txt", b"a"), ERROR_INVALID),
             ("other", file("screenshot.png", b""), ERROR_INVALID),

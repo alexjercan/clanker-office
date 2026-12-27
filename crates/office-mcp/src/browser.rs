@@ -5,8 +5,10 @@
 //!
 //! A game that the user develops makes tickets on the same connection. It reads the address itself.
 
+mod batch;
 pub mod bridge;
 mod comment;
+mod files;
 pub mod install;
 pub mod native;
 mod report;

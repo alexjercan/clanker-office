@@ -213,6 +213,131 @@ fn comment(number: u32) -> Value {
     })
 }
 
+fn batch(number: u32) -> Value {
+    let item = comment(number);
+    json!({
+        "type": "batch", "nonce": nonce(number), "floor": FLOOR.to_string(), "path": PROJECT,
+        "items": [{"prompt": item["prompt"], "url": item["url"],
+                   "title": item["title"], "target": item["target"]}],
+    })
+}
+
+#[tokio::test]
+async fn browser_batches_make_one_ticket_and_share_comment_retry_identity() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
+    let app = App::new();
+    let bridge = app.start();
+    claimed(&bridge).await;
+    let mut browser = app.browser(&[CHROMIUM_ORIGIN, PARENT_WINDOW]);
+    browser.send(&batch(1)).await;
+    assert_eq!(browser.result().await, Ok(1));
+
+    let mut header = batch(2);
+    header["floor"] = json!(FLOOR);
+    header["title"] = json!(" Shop feedback ");
+    header["prompt"] = json!("Overall shop feedback");
+    header["items"][0]["screenshot"] = json!("first.png");
+    let mut second = header["items"][0].clone();
+    second["url"] = json!("https://example.com/cart");
+    second["prompt"] = json!("Cart feedback");
+    second["screenshot"] = json!("second.png");
+    header["items"][0].as_object_mut().unwrap().remove("prompt");
+    header["items"].as_array_mut().unwrap().push(second);
+    header["files"] = json!(["first.png", "second.png"]);
+    for _ in 0..2 {
+        browser.send(&header).await;
+        browser
+            .send(&json!({
+                "type": "report", "nonce": nonce(3), "path": PROJECT,
+                "prompt": "The door is red", "game": "Game 1.0", "files": [],
+            }))
+            .await;
+        assert_eq!(
+            browser.result().await,
+            Err("The app rejected the request.".to_owned())
+        );
+        for name in ["first.png", "second.png"] {
+            browser
+                .send(&json!({"type": "file", "nonce": nonce(2), "name": name, "data": PNG}))
+                .await;
+        }
+        assert_eq!(browser.result().await, Ok(2));
+    }
+    browser.send(&comment(2)).await;
+    assert_eq!(browser.result().await, Ok(2));
+    let tickets = app.host.tickets.lock().unwrap();
+    assert_eq!(tickets.len(), 2);
+    let (_, form, source) = &tickets[1];
+    let page = source.page().unwrap();
+    assert_eq!(page.url, "https://example.com/");
+    assert_eq!(page.selector, "2 elements");
+    assert_eq!(form.title, "Shop feedback");
+    assert!(
+        form.body
+            .starts_with("Overall shop feedback\n\n## Element #1")
+    );
+    assert!(form.body.contains("URL: https://example.com/cart"));
+    assert!(form.body.contains("![second.png](attachment:second.png)"));
+    assert!(form.body.find("## Element #1").unwrap() < form.body.find("Cart feedback").unwrap());
+    assert_eq!(
+        form.attach
+            .iter()
+            .map(|file| file.name.as_str())
+            .collect::<Vec<_>>(),
+        ["first.png", "second.png"]
+    );
+}
+
+#[tokio::test]
+async fn a_browser_batch_can_submit_an_overall_prompt_without_elements() {
+    let app = App::new();
+    let bridge = app.start();
+    claimed(&bridge).await;
+    let mut browser = app.browser(&[CHROMIUM_ORIGIN, PARENT_WINDOW]);
+    browser
+        .send(&json!({
+            "type": "batch", "nonce": nonce(1), "floor": FLOOR, "path": PROJECT,
+            "prompt": "The page is hard to read", "url": "https://example.com/",
+            "page_title": "Shop", "items": [],
+        }))
+        .await;
+    assert_eq!(browser.result().await, Ok(1));
+    let tickets = app.host.tickets.lock().unwrap();
+    let (_, form, source) = &tickets[0];
+    assert_eq!(form.body, "The page is hard to read");
+    assert!(form.attach.is_empty());
+    assert_eq!(source.page().unwrap().title.as_deref(), Some("Shop"));
+}
+
+#[tokio::test]
+async fn browser_batches_refuse_invalid_headers_and_file_frames() {
+    let app = App::new();
+    let bridge = app.start();
+    claimed(&bridge).await;
+    let mut browser = app.browser(&[CHROMIUM_ORIGIN, PARENT_WINDOW]);
+    let mut header = batch(1);
+    header["path"] = json!("/closed");
+    browser.send(&header).await;
+    assert!(browser.result().await.unwrap_err().contains("is not open"));
+    header = batch(1);
+    header["items"][0]["prompt"] = json!(" ");
+    browser.send(&header).await;
+    assert!(browser.result().await.is_err());
+    header = batch(1);
+    header["files"] = json!(["shot.png"]);
+    for (name, reason) in [
+        ("other.png", "The app rejected the request."),
+        ("shot.png", "A picture of the report is not a PNG image."),
+    ] {
+        browser.send(&header).await;
+        browser
+            .send(&json!({"type": "file", "nonce": nonce(1), "name": name, "data": "YQ=="}))
+            .await;
+        assert_eq!(browser.result().await, Err(reason.to_owned()));
+    }
+    assert!(app.host.tickets.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn a_comment_makes_one_ticket() {
     let app = App::new();

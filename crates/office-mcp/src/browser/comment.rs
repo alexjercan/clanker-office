@@ -13,8 +13,8 @@ use serde_json::Value;
 
 use super::bridge::ERROR_INVALID;
 
-const URL_MAX: usize = 4096;
-const TITLE_MAX: usize = 512;
+pub(super) const URL_MAX: usize = 4096;
+pub(super) const TITLE_MAX: usize = 512;
 const SELECTOR_MAX: usize = 1024;
 /// The extension counts UTF-16 units. One unit has at most 3 bytes.
 const UNIT_BYTES: usize = 3;
@@ -44,7 +44,16 @@ pub(super) fn line<'a>(object: &'a Value, key: &str, max: usize) -> Option<&'a s
 
 /// The ticket and its page. The error is for the user.
 pub fn read(nonce: &str, message: &Value) -> Result<(TicketForm, BrowserPage), String> {
-    let (mut form, page) = fields(nonce, message).ok_or(ERROR_INVALID)?;
+    let page = page(nonce, message).ok_or(ERROR_INVALID)?;
+    let prompt = message["prompt"].as_str().ok_or(ERROR_INVALID)?;
+    let title = title_of(prompt);
+    if title.is_empty() {
+        return Err(ERROR_INVALID.to_owned());
+    }
+    let mut form = TicketForm {
+        title,
+        ..TicketForm::default()
+    };
     if message.get("image").is_some() {
         let image = message["image"].as_str().ok_or(ERROR_INVALID)?;
         form.attach.push(NewAttachment {
@@ -52,32 +61,32 @@ pub fn read(nonce: &str, message: &Value) -> Result<(TicketForm, BrowserPage), S
             data: AttachmentData::New(FileData::Bytes(png(image).ok_or(ERROR_IMAGE)?)),
         });
     }
-    form.body = body(message, !form.attach.is_empty()).ok_or(ERROR_INVALID)?;
+    let screenshot = (!form.attach.is_empty()).then_some(SCREENSHOT);
+    form.body = body(message, prompt, screenshot).ok_or(ERROR_INVALID)?;
     Ok((form, page))
 }
 
-fn fields(nonce: &str, message: &Value) -> Option<(TicketForm, BrowserPage)> {
+fn page(nonce: &str, message: &Value) -> Option<BrowserPage> {
     // A page can have no title, and a title can be too long.
     let title = line(message, "title", TITLE_MAX);
-    let page = BrowserPage {
+    Some(BrowserPage {
         nonce: nonce.to_owned(),
         url: line(message, "url", URL_MAX)?.to_owned(),
         title: title.map(str::to_owned),
-        selector: line(&message["target"], "selector", SELECTOR_MAX)?.to_owned(),
-    };
-    let form = TicketForm {
-        title: title_of(message["prompt"].as_str()?),
-        ..TicketForm::default()
-    };
-    (!form.title.is_empty()).then_some((form, page))
+        selector: selector(message)?.to_owned(),
+    })
+}
+
+pub(super) fn selector(message: &Value) -> Option<&str> {
+    line(&message["target"], "selector", SELECTOR_MAX)
 }
 
 /// The comment, the screenshot, the text of the page as a quote, and the HTML of the element.
-fn body(message: &Value, has_screenshot: bool) -> Option<String> {
+pub(super) fn body(message: &Value, prompt: &str, screenshot: Option<&str>) -> Option<String> {
     let target = &message["target"];
-    let mut body = message["prompt"].as_str()?.trim().to_owned();
-    if has_screenshot {
-        let _ = write!(body, "\n\n![{SCREENSHOT}]({ATTACHMENT_LINK}{SCREENSHOT})");
+    let mut body = prompt.trim().to_owned();
+    if let Some(name) = screenshot {
+        let _ = write!(body, "\n\n![{name}]({ATTACHMENT_LINK}{name})");
     }
     // An image has no text.
     if let Some(quoted) = target.get("text") {
@@ -115,7 +124,7 @@ fn clean(text: &str) -> String {
 }
 
 /// A fence that is longer than each row of the same character in the content, so the content cannot close it.
-fn fence(content: &str) -> String {
+pub(super) fn fence(content: &str) -> String {
     let rows = content.split(|c| c != FENCE).map(str::len);
     let longest = rows.max().unwrap_or_default();
     FENCE.to_string().repeat(FENCE_MIN.max(longest + 1))

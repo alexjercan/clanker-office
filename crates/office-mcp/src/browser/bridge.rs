@@ -14,6 +14,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use super::batch::Batch;
 use super::comment;
 use super::install::BrowserFolders;
 use super::report::Report;
@@ -38,6 +39,7 @@ const ERROR_FLOOR: &str = "The office of this tab is not open. Open it, or choos
 mod kind {
     pub const FLOORS: &str = "floors";
     pub const SEND: &str = "send";
+    pub const BATCH: &str = "batch";
     /// The text of a report from a game, and the names of its files.
     pub const REPORT: &str = "report";
     /// The next file of the report.
@@ -200,7 +202,7 @@ async fn run(options: BridgeOptions, issue: Arc<Mutex<Option<&'static str>>>) {
                     let task = serve(stream, Arc::clone(&token), last_client, sender.clone(), messages);
                     office.clients.insert(last_client, Client {
                         outgoing,
-                        report: None,
+                        submission: None,
                         voice: None,
                         task: tokio::spawn(task),
                     });
@@ -241,11 +243,49 @@ enum Voice {
 
 struct Client {
     outgoing: mpsc::UnboundedSender<Value>,
-    /// The report whose files arrive now.
-    report: Option<Report>,
+    /// The submission whose files arrive now.
+    submission: Option<Submission>,
     /// One for each connection. The game closes the connection to cancel.
     voice: Option<Voice>,
     task: JoinHandle<()>,
+}
+
+enum Submission {
+    Game(Report),
+    Browser(Batch),
+}
+
+impl Submission {
+    fn nonce(&self) -> &str {
+        match self {
+            Self::Game(report) => report.nonce(),
+            Self::Browser(batch) => &batch.page.nonce,
+        }
+    }
+
+    fn add(&mut self, nonce: &str, message: &Value) -> Result<(), String> {
+        match self {
+            Self::Game(report) => report.add(nonce, message),
+            Self::Browser(batch) => batch.add(message),
+        }
+    }
+
+    fn is_complete(&self) -> bool {
+        match self {
+            Self::Game(report) => report.is_complete(),
+            Self::Browser(batch) => batch.is_complete(),
+        }
+    }
+
+    fn accept(self, host: &dyn ReviewHost, nonce: &str) -> Value {
+        match self {
+            Self::Game(report) => accept_report(host, nonce, report),
+            Self::Browser(batch) => status(
+                nonce,
+                accept_browser(host, batch.floor, &batch.path, batch.form, batch.page),
+            ),
+        }
+    }
 }
 
 impl Drop for Client {
@@ -339,32 +379,37 @@ impl Office {
                 });
                 return;
             }
-            (Some(kind @ (kind::REPORT | kind::FILE)), Some(nonce)) => {
-                let report = if kind == kind::REPORT {
-                    if client.report.is_some() {
+            (Some(kind @ (kind::REPORT | kind::BATCH | kind::FILE)), Some(nonce)) => {
+                let submission = if kind != kind::FILE {
+                    if client.submission.is_some() {
                         // A repeated header invalidates that submission. Keep a different report.
-                        let _ = client.report.take_if(|pending| pending.nonce() == nonce);
+                        let _ = client
+                            .submission
+                            .take_if(|pending| pending.nonce() == nonce);
                         Err(ERROR_INVALID.to_owned())
+                    } else if kind == kind::BATCH {
+                        Batch::read(nonce, &message).map(Submission::Browser)
                     } else {
-                        Report::read(nonce, &message)
+                        Report::read(nonce, &message).map(Submission::Game)
                     }
-                } else if let Some(mut report) =
-                    client.report.take_if(|pending| pending.nonce() == nonce)
+                } else if let Some(mut pending) = client
+                    .submission
+                    .take_if(|pending| pending.nonce() == nonce)
                 {
-                    report.add(nonce, &message).map(|()| report)
+                    pending.add(nonce, &message).map(|()| pending)
                 } else {
                     Err(ERROR_INVALID.to_owned())
                 };
-                match report {
-                    Ok(report) if report.is_complete() => {
+                match submission {
+                    Ok(submission) if submission.is_complete() => {
                         let (host, nonce) = (Arc::clone(&self.host), nonce.to_owned());
                         tokio::task::spawn_blocking(move || {
-                            let _ = outgoing.send(accept_report(host.as_ref(), &nonce, report));
+                            let _ = outgoing.send(submission.accept(host.as_ref(), &nonce));
                         });
                         return;
                     }
-                    Ok(report) => {
-                        client.report = Some(report);
+                    Ok(submission) => {
+                        client.submission = Some(submission);
                         return;
                     }
                     Err(error) => status(nonce, Err(error)),
@@ -393,7 +438,7 @@ impl Office {
                 }
                 return;
             }
-            (Some(kind::REPORT | kind::FILE), _) => {
+            (Some(kind::REPORT | kind::BATCH | kind::FILE), _) => {
                 let Some(nonce) = supplied.filter(|nonce| nonce.len() <= NONCE_LENGTH) else {
                     self.clients.remove(&id);
                     return;
@@ -504,6 +549,16 @@ fn accept(host: &dyn ReviewHost, nonce: &str, message: &Value) -> Result<Created
     let (Some(id), Some(path)) = (message["floor"].as_u64(), message["path"].as_str()) else {
         return Err(ERROR_INVALID.to_owned());
     };
+    accept_browser(host, id, path, form, page)
+}
+
+fn accept_browser(
+    host: &dyn ReviewHost,
+    id: u64,
+    path: &str,
+    form: TicketForm,
+    page: office_core::ticket::BrowserPage,
+) -> Result<Created, String> {
     // Another project can have the number after a restart of the app.
     let floor = host
         .floors()

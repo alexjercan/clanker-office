@@ -664,6 +664,8 @@ name and no file with the Clanker Review extension of the C apps.
 | `floors` (request) | none |
 | `floors` (reply) | `floors:[{id, path, name}]` |
 | `send` | `nonce` (36 characters), `floor`, `path`, `prompt` (no limit), `url` (4096), `title` (512), `target`, `image` (PNG data URL, 8 MiB) |
+| `batch` | `nonce` (lowercase 36-character UUID), `floor`, `path`, optional `title` (512 bytes), optional overall `prompt`, optional `url` (4096) and `page_title` (512), `items` (0 to 50), optional `files` (up to 8 names) |
+| `file` | `nonce`, `name`, `data` (raw base64 of at most 8 MiB of PNG data) |
 | `status` | `nonce`, `status`: `created` with `ticket` and `office`, or `failed` with `error` |
 | `voice`, `voice_stop` | As for a game, see 2.10 |
 | `error` | `error` |
@@ -674,6 +676,26 @@ name and no file with the Clanker Review extension of the C apps.
   bytes, text 12000 bytes (4000 units), html 60000 bytes (20000 units).
 - The answer `created` comes after the ticket is on the disk. The same nonce gives
   the same ticket again.
+- A batch makes one browser ticket. Send the floor ID as an integer or decimal
+  string, with the path returned by `floors`. A closed or mismatched floor gives
+  `failed`. Each item has a `target` and can supply `prompt`, `url`, and page
+  `title`, with the same field limits as `send`. An item can name a
+  `screenshot` from `files`. Each screenshot name can appear on one item.
+- Supply an overall prompt, or at least one item with a non-empty comment on
+  every item. The first item URL or the top-level URL identifies the page.
+  An item without a URL uses that page. Without items, the top-level URL
+  and optional page title provide the metadata. The overall prompt is
+  limited by the frame size.
+- The batch title uses the header title, then the first line of the overall
+  prompt, then the first line of the first comment. The stored title follows
+  the ticket limit of 256 UTF-8 bytes. The body starts with the overall prompt
+  if supplied and then has numbered element sections in item order.
+- File names follow the rules in 2.10 and end in lowercase `.png`. Send one
+  `file` frame per declared name, in order, with the batch nonce. Without
+  files, the header is enough. Wait for status before starting the next
+  submission. A game report and a browser batch share the pending file slot.
+  A retry of the same batch uses the same nonce as the original. Batches and
+  individual browser comments share the same nonce namespace on the floor.
 - The microphone button in the box uses `voice` and `voice_stop`. The recording has its own
   host and connection. The extension closes them to cancel: with Esc, Pause, Stop, or when
   the page goes away. Enter sends `voice_stop`, and then `send` after the last text. An error

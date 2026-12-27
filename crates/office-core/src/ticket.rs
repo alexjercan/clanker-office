@@ -586,7 +586,9 @@ impl Ticket {
             if let Some(title) = &page.title {
                 let _ = writeln!(text, "Page title: {title}");
             }
-            let _ = writeln!(text, "Element: {}", page.selector);
+            if !page.selector.is_empty() {
+                let _ = writeln!(text, "Element: {}", page.selector);
+            }
         }
         if let Some(report) = self.source.report() {
             let _ = writeln!(text, "Game: {}", report.game);
@@ -1871,6 +1873,20 @@ pub(crate) mod tests {
                 "attachments": [{"name": "shot.png", "file_id": 1, "path": path}],
                 "page": {"url": "https://example.com/", "title": "Shop", "element": "button"}})
         );
+    }
+
+    #[test]
+    fn a_browser_ticket_without_elements_omits_the_selector_line() {
+        let mut list = TicketList::default();
+        let mut page = page("p-1");
+        page.selector.clear();
+        let form = form("Page feedback", "Make the page easier to read.");
+        add(&mut list, form, TicketSource::Browser(page)).unwrap();
+        let printer = PrinterView::new(&files(), &list, &MailList::default(), Path::new("/"));
+        let text = list.get(id(1)).unwrap().text(&printer);
+        assert!(text.contains("URL: https://example.com/\nPage title: Shop\n"));
+        assert!(text.contains("Make the page easier to read."));
+        assert!(!text.contains("Element:"));
     }
 
     #[test]
