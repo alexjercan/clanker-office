@@ -1,13 +1,14 @@
-//! The side of the app: it makes a ticket from each comment of the extension.
+//! The side of the app: it makes a ticket from each comment of the extension and from each report of a game.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use office_core::api::DictationEvent;
 use office_core::ids::{FloorId, TicketId};
 use office_core::state::{Folders, StateLock};
-use office_core::ticket::{BrowserPage, TicketForm};
+use office_core::ticket::{TicketForm, TicketSource};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -15,6 +16,7 @@ use tokio::task::JoinHandle;
 
 use super::comment;
 use super::install::BrowserFolders;
+use super::report::Report;
 use super::{
     ADDRESS_FILE, Address, FRAME_MAX, HELLO, HELLO_MAX, LOCK_FILE, TOKEN_LENGTH, key, read_frame,
     state_folder, write_frame,
@@ -36,12 +38,21 @@ const ERROR_FLOOR: &str = "The office of this tab is not open. Open it, or choos
 mod kind {
     pub const FLOORS: &str = "floors";
     pub const SEND: &str = "send";
+    /// The text of a report from a game, and the names of its files.
+    pub const REPORT: &str = "report";
+    /// The next file of the report.
+    pub const FILE: &str = "file";
     pub const STATUS: &str = "status";
+    /// A game starts the microphone. The texts and the end have the same type.
+    pub const VOICE: &str = "voice";
+    pub const VOICE_STOP: &str = "voice_stop";
 }
 
-/// The result of a comment.
+/// The result of a comment or a report.
 mod result {
     pub const CREATED: &str = "created";
+    /// Only for a report: its office is not open. The game keeps the report and sends it later.
+    pub const CLOSED: &str = "closed";
     pub const FAILED: &str = "failed";
 }
 
@@ -55,18 +66,31 @@ pub struct ReviewFloor {
 /// The live floors, as the bridge sees them. The bridge calls the functions with files on threads that can wait.
 pub trait ReviewHost: Send + Sync {
     fn floors(&self) -> Vec<ReviewFloor>;
-    /// Make a ticket, and wait until it is on the disk. The same comment gives the same ticket again.
+    /// Make a ticket, and wait until it is on the disk. The same comment or report gives the same ticket again.
     fn create_ticket(
         &self,
         floor: FloorId,
         form: TicketForm,
-        page: BrowserPage,
+        source: TicketSource,
     ) -> Result<TicketId, String>;
+    /// Start the microphone with the settings of the user. The channel closes after the last text.
+    fn start_speech(&self) -> Result<Speech, String>;
+}
+
+/// A recording for a game. It ends early when `recording` goes away.
+pub struct Speech {
+    pub recording: Box<dyn Recording>,
+    pub events: mpsc::UnboundedReceiver<DictationEvent>,
+}
+
+pub trait Recording: Send {
+    /// End the recording. The rest of the text still comes.
+    fn stop(&self);
 }
 
 pub struct BridgeOptions {
     pub folders: Folders,
-    /// `None`: browser review is off, or the user has no folder for the files.
+    /// `None`: the user has no folder for the files. Only games can then make tickets.
     pub browsers: Option<BrowserFolders>,
     pub host: Arc<dyn ReviewHost>,
     /// It gets problems with the files for the browsers.
@@ -113,20 +137,18 @@ fn new_token() -> Result<String, String> {
 }
 
 /// `None` if another Office has the connection.
-async fn claim(
-    options: &BridgeOptions,
-    browsers: &BrowserFolders,
-) -> Result<Option<Claim>, String> {
+async fn claim(options: &BridgeOptions) -> Result<Option<Claim>, String> {
     let text = |error: &dyn std::fmt::Display| error.to_string();
     let folder = state_folder(&options.folders).map_err(|error| text(&error))?;
     let Some(lock) = folder.try_lock(LOCK_FILE).map_err(|error| text(&error))? else {
         return Ok(None);
     };
     // The app with the connection registers its files. The other Office can be gone later.
-    let browsers = browsers.clone();
-    let install = tokio::task::spawn_blocking(move || browsers.install());
-    for problem in install.await.map_err(|error| text(&error))? {
-        (options.notify)(problem);
+    if let Some(browsers) = options.browsers.clone() {
+        let install = tokio::task::spawn_blocking(move || browsers.install());
+        for problem in install.await.map_err(|error| text(&error))? {
+            (options.notify)(problem);
+        }
     }
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
@@ -150,11 +172,8 @@ async fn claim(
 
 async fn run(options: BridgeOptions, issue: Arc<Mutex<Option<&'static str>>>) {
     let report = |text| *issue.lock().unwrap_or_else(PoisonError::into_inner) = text;
-    let Some(browsers) = &options.browsers else {
-        return report(Some(ISSUE_UNAVAILABLE));
-    };
     let claim = loop {
-        match claim(&options, browsers).await {
+        match claim(&options).await {
             Ok(Some(claim)) => break claim,
             Ok(None) => tokio::time::sleep(CLAIM_INTERVAL).await,
             Err(error) => {
@@ -163,12 +182,13 @@ async fn run(options: BridgeOptions, issue: Arc<Mutex<Option<&'static str>>>) {
             }
         }
     };
-    report(None);
+    report(options.browsers.is_none().then_some(ISSUE_UNAVAILABLE));
+    let (sender, mut events) = mpsc::channel(CLIENT_LIMIT);
     let mut office = Office {
         host: options.host,
         clients: HashMap::new(),
+        events: sender.clone(),
     };
-    let (sender, mut events) = mpsc::channel(CLIENT_LIMIT);
     let token: Arc<str> = claim.token.into();
     let mut last_client = 0;
     loop {
@@ -180,14 +200,23 @@ async fn run(options: BridgeOptions, issue: Arc<Mutex<Option<&'static str>>>) {
                     let task = serve(stream, Arc::clone(&token), last_client, sender.clone(), messages);
                     office.clients.insert(last_client, Client {
                         outgoing,
+                        report: None,
+                        voice: None,
                         task: tokio::spawn(task),
                     });
                 }
             }
             // This task keeps one sender, so the channel stays open.
-            Some((client, frame)) = events.recv() => match frame {
-                Some(frame) => office.receive(client, &frame),
-                None => {
+            Some((client, event)) = events.recv() => match event {
+                ClientEvent::Frame(frame) => office.receive(client, &frame),
+                ClientEvent::SpeechStarted(result) => office.speech_started(client, result),
+                ClientEvent::SpeechFinished => {
+                    if let Some(client) = office.clients.get_mut(&client) {
+                        client.voice = None;
+                        let _ = client.outgoing.send(json!({key::TYPE: kind::VOICE}));
+                    }
+                }
+                ClientEvent::Closed => {
                     office.clients.remove(&client);
                 }
             },
@@ -196,9 +225,26 @@ async fn run(options: BridgeOptions, issue: Arc<Mutex<Option<&'static str>>>) {
 }
 
 type ClientId = u64;
+type ClientEvents = mpsc::Sender<(ClientId, ClientEvent)>;
+
+enum ClientEvent {
+    Frame(Vec<u8>),
+    SpeechStarted(Result<Speech, String>),
+    SpeechFinished,
+    Closed,
+}
+
+enum Voice {
+    Starting { stop_requested: bool },
+    Recording(Box<dyn Recording>),
+}
 
 struct Client {
     outgoing: mpsc::UnboundedSender<Value>,
+    /// The report whose files arrive now.
+    report: Option<Report>,
+    /// One for each connection. The game closes the connection to cancel.
+    voice: Option<Voice>,
     task: JoinHandle<()>,
 }
 
@@ -225,7 +271,7 @@ async fn serve(
     stream: TcpStream,
     token: Arc<str>,
     client: ClientId,
-    events: mpsc::Sender<(ClientId, Option<Vec<u8>>)>,
+    events: ClientEvents,
     mut messages: mpsc::UnboundedReceiver<Value>,
 ) {
     let (mut input, mut output) = stream.into_split();
@@ -235,7 +281,11 @@ async fn serve(
             return;
         }
         while let Ok(Some(frame)) = read_frame(&mut input, FRAME_MAX).await {
-            if events.send((client, Some(frame))).await.is_err() {
+            if events
+                .send((client, ClientEvent::Frame(frame)))
+                .await
+                .is_err()
+            {
                 return;
             }
         }
@@ -251,29 +301,32 @@ async fn serve(
         () = read => {}
         () = write => {}
     }
-    let _ = events.send((client, None)).await;
+    let _ = events.send((client, ClientEvent::Closed)).await;
 }
 
 struct Office {
     host: Arc<dyn ReviewHost>,
     clients: HashMap<ClientId, Client>,
+    events: ClientEvents,
 }
 
 fn is_nonce(text: &str) -> bool {
     text.len() == NONCE_LENGTH
-        && text
-            .bytes()
-            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f' | b'-'))
+        && text.bytes().enumerate().all(|(index, c)| match index {
+            8 | 13 | 18 | 23 => c == b'-',
+            _ => matches!(c, b'0'..=b'9' | b'a'..=b'f'),
+        })
 }
 
 impl Office {
     fn receive(&mut self, id: ClientId, frame: &[u8]) {
-        let Some(client) = self.clients.get(&id) else {
+        let Some(client) = self.clients.get_mut(&id) else {
             return;
         };
         let outgoing = client.outgoing.clone();
         let message: Value = serde_json::from_slice(frame).unwrap_or_default();
-        let nonce = message["nonce"].as_str().filter(|nonce| is_nonce(nonce));
+        let supplied = message["nonce"].as_str();
+        let nonce = supplied.filter(|nonce| is_nonce(nonce));
         let answer = match (message[key::TYPE].as_str(), nonce) {
             (Some(kind::FLOORS), _) => floors(self.host.as_ref()),
             (Some(kind::SEND), Some(nonce)) => {
@@ -286,7 +339,67 @@ impl Office {
                 });
                 return;
             }
-            // The extension never sends this.
+            (Some(kind @ (kind::REPORT | kind::FILE)), Some(nonce)) => {
+                let report = if kind == kind::REPORT {
+                    if client.report.is_some() {
+                        // A repeated header invalidates that submission. Keep a different report.
+                        let _ = client.report.take_if(|pending| pending.nonce() == nonce);
+                        Err(ERROR_INVALID.to_owned())
+                    } else {
+                        Report::read(nonce, &message)
+                    }
+                } else if let Some(mut report) =
+                    client.report.take_if(|pending| pending.nonce() == nonce)
+                {
+                    report.add(nonce, &message).map(|()| report)
+                } else {
+                    Err(ERROR_INVALID.to_owned())
+                };
+                match report {
+                    Ok(report) if report.is_complete() => {
+                        let (host, nonce) = (Arc::clone(&self.host), nonce.to_owned());
+                        tokio::task::spawn_blocking(move || {
+                            let _ = outgoing.send(accept_report(host.as_ref(), &nonce, report));
+                        });
+                        return;
+                    }
+                    Ok(report) => {
+                        client.report = Some(report);
+                        return;
+                    }
+                    Err(error) => status(nonce, Err(error)),
+                }
+            }
+            (Some(kind::VOICE), _) if client.voice.is_none() => {
+                client.voice = Some(Voice::Starting {
+                    stop_requested: false,
+                });
+                let host = Arc::clone(&self.host);
+                let events = self.events.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = host.start_speech();
+                    let _ = events.blocking_send((id, ClientEvent::SpeechStarted(result)));
+                });
+                return;
+            }
+            (Some(kind::VOICE), _) => {
+                json!({key::TYPE: kind::VOICE, key::ERROR: "A recording is already in progress."})
+            }
+            (Some(kind::VOICE_STOP), _) => {
+                match &mut client.voice {
+                    Some(Voice::Starting { stop_requested }) => *stop_requested = true,
+                    Some(Voice::Recording(recording)) => recording.stop(),
+                    None => {}
+                }
+                return;
+            }
+            (Some(kind::REPORT | kind::FILE), _) => {
+                let Some(nonce) = supplied.filter(|nonce| nonce.len() <= NONCE_LENGTH) else {
+                    self.clients.remove(&id);
+                    return;
+                };
+                status(nonce, Err(ERROR_INVALID.to_owned()))
+            }
             (Some(kind::SEND) | None, _) => {
                 self.clients.remove(&id);
                 return;
@@ -297,6 +410,51 @@ impl Office {
         // A closed client is removed with its last event.
         let _ = outgoing.send(answer);
     }
+
+    fn speech_started(&mut self, id: ClientId, result: Result<Speech, String>) {
+        let Some(client) = self.clients.get_mut(&id) else {
+            return;
+        };
+        let Some(Voice::Starting { stop_requested }) = client.voice.take() else {
+            return;
+        };
+        match result {
+            Ok(Speech { recording, events }) => {
+                if stop_requested {
+                    recording.stop();
+                }
+                client.voice = Some(Voice::Recording(recording));
+                tokio::spawn(send_speech(
+                    events,
+                    client.outgoing.clone(),
+                    self.events.clone(),
+                    id,
+                ));
+            }
+            Err(error) => {
+                let _ = client
+                    .outgoing
+                    .send(json!({key::TYPE: kind::VOICE, key::ERROR: error}));
+            }
+        }
+    }
+}
+
+/// The last message has no text and no error.
+async fn send_speech(
+    mut events: mpsc::UnboundedReceiver<DictationEvent>,
+    outgoing: mpsc::UnboundedSender<Value>,
+    bridge_events: ClientEvents,
+    id: ClientId,
+) {
+    while let Some(event) = events.recv().await {
+        let (key, text) = match event {
+            DictationEvent::Text(text) => ("text", text),
+            DictationEvent::Error(error) => (key::ERROR, error),
+        };
+        let _ = outgoing.send(json!({key::TYPE: kind::VOICE, key: text}));
+    }
+    let _ = bridge_events.send((id, ClientEvent::SpeechFinished)).await;
 }
 
 fn floors(host: &dyn ReviewHost) -> Value {
@@ -352,9 +510,21 @@ fn accept(host: &dyn ReviewHost, nonce: &str, message: &Value) -> Result<Created
         .into_iter()
         .find(|floor| u64::from(floor.id.get()) == id && floor.path.to_string_lossy() == path)
         .ok_or(ERROR_FLOOR)?;
-    let ticket = host.create_ticket(floor.id, form, page)?;
+    let ticket = host.create_ticket(floor.id, form, TicketSource::Browser(page))?;
     Ok(Created {
         ticket,
         office: office_name(&floor.path),
     })
+}
+
+/// A game names only its folder. It has no list of the offices to choose from.
+fn accept_report(host: &dyn ReviewHost, nonce: &str, report: Report) -> Value {
+    let path = Path::new(&report.path);
+    let Some(floor) = host.floors().into_iter().find(|floor| floor.path == path) else {
+        return json!({key::TYPE: kind::STATUS, "nonce": nonce, "status": result::CLOSED});
+    };
+    let (form, source) = report.into_ticket();
+    let ticket = host.create_ticket(floor.id, form, source);
+    let office = office_name(&floor.path);
+    status(nonce, ticket.map(|ticket| Created { ticket, office }))
 }

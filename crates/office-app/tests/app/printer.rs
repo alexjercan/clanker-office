@@ -352,6 +352,17 @@ fn a_file_of_the_browser_names_it() {
 }
 
 #[test]
+fn a_file_of_a_game_names_it() {
+    let files = Files::new();
+    let mut desktop = files.desktop();
+    let new = NewFile::from_path(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"));
+    let floor = &files.floor;
+    floor.store(&new, FileOwner::Game, desktop.now).unwrap();
+    desktop.open_printer();
+    desktop.sees(&["From  Game, today 12:00", "[package]"]);
+}
+
+#[test]
 fn the_bar_of_the_preview_follows_the_pointer() {
     let files = Files::new();
     let text: String = (0..LINES).map(|i| format!("Line {i:02}\n")).collect();

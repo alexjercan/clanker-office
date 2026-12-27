@@ -101,8 +101,38 @@ fn comment(list: &Value, floor: &Floor<'_>, nonce: u32) -> Value {
         "floor": mine["id"], "path": path, "prompt": "\nMake it red\nAnd bigger.",
         "url": "https://example.com/", "title": "Shop",
         "target": {"selector": "button", "text": "Buy now", "html": "<b>Buy</b>", "html_length": 10},
-        "image": "data:image/png;base64,iVBORw0KGgoA",
+        "image": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC",
     })
+}
+
+#[test]
+fn an_idle_office_retries_a_game_report_and_keeps_browser_nonces_separate() {
+    let world = browser_world(SLEEP);
+    let floor = world.open();
+    assert!(floor.view().agents.is_empty());
+    let mut bridge = browser(&world, &floor);
+    world.runtime.block_on(async {
+        let report = json!({
+            "type": "report", "nonce": "00000000-0000-0000-0000-000000000001",
+            "path": floor.view().path, "prompt": "The door is red", "game": "Game 1.0", "files": [],
+        });
+        send(&mut bridge, &report).await;
+        let created = next(&mut bridge).await;
+        assert_eq!(created["status"], "created");
+        send(&mut bridge, &report).await;
+        assert_eq!(next(&mut bridge).await, created);
+
+        send(&mut bridge, &json!({"type": "floors"})).await;
+        let list = next(&mut bridge).await;
+        let comment = comment(&list, &floor, 1);
+        send(&mut bridge, &comment).await;
+        let browser = next(&mut bridge).await;
+        assert_eq!(browser["status"], "created");
+        assert_ne!(browser["ticket"], created["ticket"]);
+        send(&mut bridge, &comment).await;
+        assert_eq!(next(&mut bridge).await, browser);
+    });
+    assert_eq!(floor.view().tickets.tickets.len(), 2);
 }
 
 #[test]
@@ -166,7 +196,9 @@ fn a_browser_comment_becomes_a_ticket_and_its_to_dos_end_it() {
     assert_eq!(stored.tickets, [ticket_id]);
     let screenshot = view.attachments[0].path.clone();
     assert_eq!(screenshot, stored.path);
-    assert_eq!(fs::read(&screenshot).unwrap(), b"\x89PNG\r\n\x1a\n\0");
+    let image = fs::read(&screenshot).unwrap();
+    assert_eq!(image.len(), 69);
+    assert!(image.starts_with(b"\x89PNG\r\n\x1a\n"));
     assert!(
         second.prompts(lead).is_empty(),
         "it is not a text of the user"

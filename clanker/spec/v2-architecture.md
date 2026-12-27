@@ -305,14 +305,15 @@ The machine is built in: ID `tickets`, name "Tickets", always in Bay 1. A
 Its picture and its times are in [room-sim-assets.md](room-sim-assets.md#ticket-machine),
 and its window is in [ui-catalog.md](ui-catalog.md#12-tickets).
 
-**Ticket.** All tickets have the same form, from the user and from the browser:
+**Ticket.** All tickets have the same form, from the user, the browser and a game:
 
 - ID: own numbers for each floor, never used again.
 - Title: the rules of a to-do title.
 - Body: Markdown without a length limit.
 - Attachments: files of any type, see below.
 - Metadata: source and time. A browser comment also has its URL, page title and
-  element selector. Only the metadata depends on the source.
+  element selector. A report from a game has the game with its version, and what the
+  user played. Only the metadata depends on the source.
 - Status, the agent that has it, and the history.
 
 Title, body and attachments can change only while the ticket is `new`.
@@ -407,11 +408,12 @@ of a deleted ticket stay. Its files are then dangling.
 ### 3.5 Printer
 
 The printer is the store for all files that get into the office: files that agents
-present, attachments of the user, pasted images and screenshots of the browser. The
+present, attachments of the user, pasted images, screenshots of the browser and files
+of game reports. The
 user attaches a file where it is needed, and the file goes to the printer by itself.
 
-**Entry.** ID, name, size, content hash, who added it (user, browser, or agent with its
-name), time, original path if there is one, kept or not, and since when it is dangling.
+**Entry.** ID, name, size, content hash, who added it (user, browser, game, or agent with
+its name), time, original path if there is one, kept or not, and since when it is dangling.
 IDs are never used again.
 
 **Copy.** `files/<ID>-<name>` in the state folder of the floor, read-only. A change or

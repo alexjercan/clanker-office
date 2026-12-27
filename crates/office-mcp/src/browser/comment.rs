@@ -22,7 +22,7 @@ const UNIT_BYTES: usize = 3;
 const TEXT_MAX: usize = 4000 * UNIT_BYTES;
 /// `HTML_LIMIT` in `extension/content.js`.
 const HTML_MAX: usize = 20_000 * UNIT_BYTES;
-const IMAGE_MAX: usize = 8 << 20;
+pub(super) const FILE_MAX: usize = 8 << 20;
 const PNG_URL: &str = "data:image/png;base64,";
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const SCREENSHOT: &str = "screenshot.png";
@@ -38,7 +38,7 @@ fn text<'a>(object: &'a Value, key: &str, max: usize) -> Option<&'a str> {
 }
 
 /// A field on one line. A second line could look like another field.
-fn line<'a>(object: &'a Value, key: &str, max: usize) -> Option<&'a str> {
+pub(super) fn line<'a>(object: &'a Value, key: &str, max: usize) -> Option<&'a str> {
     text(object, key, max).filter(|text| !text.contains(char::is_control))
 }
 
@@ -46,7 +46,7 @@ fn line<'a>(object: &'a Value, key: &str, max: usize) -> Option<&'a str> {
 pub fn read(nonce: &str, message: &Value) -> Result<(TicketForm, BrowserPage), String> {
     let (mut form, page) = fields(nonce, message).ok_or(ERROR_INVALID)?;
     if message.get("image").is_some() {
-        let image = text(message, "image", IMAGE_MAX).ok_or(ERROR_INVALID)?;
+        let image = message["image"].as_str().ok_or(ERROR_INVALID)?;
         form.attach.push(NewAttachment {
             name: SCREENSHOT.to_owned(),
             data: AttachmentData::New(FileData::Bytes(png(image).ok_or(ERROR_IMAGE)?)),
@@ -122,9 +122,55 @@ fn fence(content: &str) -> String {
 }
 
 fn png(url: &str) -> Option<Vec<u8>> {
-    let data = STANDARD.decode(url.strip_prefix(PNG_URL)?).ok()?;
-    (data.len() > PNG_SIGNATURE.len() && data.starts_with(PNG_SIGNATURE)).then_some(data)
+    let data = decode_file(url.strip_prefix(PNG_URL)?)?;
+    is_png(&data).then_some(data)
 }
+
+pub(super) fn decode_file(encoded: &str) -> Option<Vec<u8>> {
+    if encoded.len() > FILE_MAX.div_ceil(3) * 4 {
+        return None;
+    }
+    let data = STANDARD.decode(encoded).ok()?;
+    (data.len() <= FILE_MAX).then_some(data)
+}
+
+pub(super) fn is_png(data: &[u8]) -> bool {
+    let Some(header) = data
+        .strip_prefix(PNG_SIGNATURE)
+        .and_then(|png| png.get(..25))
+    else {
+        return false;
+    };
+    if &header[..8] != b"\0\0\0\x0dIHDR" || header[8..12] == [0; 4] || header[12..16] == [0; 4] {
+        return false;
+    }
+    // Check chunk framing without decoding or allocating the pixels.
+    let mut chunks = &data[PNG_SIGNATURE.len() + header.len()..];
+    let mut image = false;
+    while let Some((length, rest)) = chunks.split_first_chunk::<4>() {
+        let Ok(payload) = usize::try_from(u32::from_be_bytes(*length)) else {
+            return false;
+        };
+        let Some((chunk, remaining)) = payload
+            .checked_add(8)
+            .and_then(|n| rest.split_at_checked(n))
+        else {
+            return false;
+        };
+        match &chunk[..4] {
+            b"IHDR" => return false,
+            b"IDAT" => image |= payload > 0,
+            b"IEND" => return image && payload == 0 && remaining.is_empty(),
+            _ => {}
+        }
+        chunks = remaining;
+    }
+    false
+}
+
+#[cfg(test)]
+pub(super) const TEST_PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
 
 #[cfg(test)]
 mod tests {
@@ -142,10 +188,7 @@ mod tests {
     #[test]
     fn a_comment_becomes_a_ticket() {
         let mut message = message();
-        message["image"] = json!(format!(
-            "{PNG_URL}{}",
-            STANDARD.encode(b"\x89PNG\r\n\x1a\nabc")
-        ));
+        message["image"] = json!(format!("{PNG_URL}{TEST_PNG}"));
         let (form, page) = read("n", &message).unwrap();
         assert_eq!(form.title, "Make it red");
         assert_eq!(
@@ -220,7 +263,13 @@ mod tests {
             ),
             (json!(format!("{PNG_URL}%%")), ERROR_IMAGE),
             (json!(4), ERROR_INVALID),
-            (json!("a".repeat(IMAGE_MAX + 1)), ERROR_INVALID),
+            (
+                json!(format!(
+                    "{PNG_URL}{}",
+                    "a".repeat(FILE_MAX.div_ceil(3) * 4 + 1)
+                )),
+                ERROR_IMAGE,
+            ),
         ] {
             let mut message = message();
             message["image"] = image;

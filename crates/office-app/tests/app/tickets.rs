@@ -14,8 +14,8 @@ use office_core::ids::{TicketId, TodoId};
 use office_core::machine::{Bay, MachinesView};
 use office_core::printer::FileData;
 use office_core::ticket::{
-    AttachmentData, BrowserPage, NewAttachment, TicketForm, TicketHandler, TicketSource,
-    TicketStatus,
+    AttachmentData, BrowserPage, GameReport, NewAttachment, TicketForm, TicketHandler,
+    TicketSource, TicketStatus,
 };
 use office_core::todo::{TodoChange, TodoFields, TodoStatus};
 use office_machines::{OfficeMachine, builtin};
@@ -262,6 +262,27 @@ fn the_list_has_marks_and_hides_what_ended() {
     let change = TicketChange::Retry { ticket: id(3) };
     assert_eq!(floor.take_commands(), [Command::Ticket(change)]);
     desktop.sees(&["[*] #3 Silent", "From You, 12:00", "Edit"]);
+}
+
+#[test]
+fn a_ticket_from_a_game_names_the_game_and_the_scene() {
+    let floor = office();
+    for (nonce, scene) in [("one", None), ("two", Some("The wreck".into()))] {
+        let report = GameReport {
+            nonce: nonce.into(),
+            game: "Nova Protocol 0.19.0".into(),
+            scene,
+        };
+        floor
+            .save(None, form("Red door", ""), TicketSource::Game(report))
+            .unwrap();
+    }
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_tickets();
+    desktop.sees(&["Game, 12:00", "Nova Protocol 0.19.0", "Scene", "The wreck"]);
+    desktop.key(Key::KEY_DOWN);
+    desktop.sees(&["Game, 12:00", "Nova Protocol 0.19.0"]);
+    assert!(!desktop.shows("Scene"));
 }
 
 #[test]

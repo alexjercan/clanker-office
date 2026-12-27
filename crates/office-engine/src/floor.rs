@@ -602,16 +602,13 @@ impl Shared {
 // The functions for tickets and files wait for the disk. They must not run in the thread of the user interface.
 impl Shared {
     /// Make a ticket, and wait until it is on the disk.
-    /// The same comment of the browser gives the same ticket again.
+    /// The same comment of the browser or report of a game gives the same ticket again.
     pub fn create_ticket(
         &self,
         form: TicketForm,
         source: TicketSource,
     ) -> Result<TicketId, String> {
-        let known = |state: &State| {
-            let nonce = &source.page()?.nonce;
-            state.tickets.of_comment(nonce).map(|ticket| ticket.id)
-        };
+        let known = |state: &State| state.tickets.of_submission(&source).map(|ticket| ticket.id);
         let reserved = self.change_open(|state| match known(state) {
             Some(known) => Ok(Err((known, state.new_mark()))),
             None => state.reserve_ticket(&form).map(Ok),

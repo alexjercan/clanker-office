@@ -885,7 +885,7 @@ button of [14. Way back](#14-way-back) adds a row at the top.
 
 The list at the left has 48% of the width, with the newest file first. A row has the
 icon of the file kind, the name, the number of the newest ticket that uses it, who
-added it ("You", "Browser" or the name of the agent), and the time.
+added it ("You", "Browser", "Game" or the name of the agent), and the time.
 
 Empty list: "The printer is empty."
 
@@ -1485,7 +1485,7 @@ the ticket or gave no result, the last tab is Declined or "Needs you".
 
 | Tab | Content | Button |
 | --- | --- | --- |
-| New | From, and for the browser also Page and Element. The text with its images. The attachments | Edit, only while the ticket is new |
+| New | From, for the browser also Page and Element, and for a game Game, and Scene if the report has one. The text with its images. The attachments | Edit, only while the ticket is new |
 | Planning | Taken, "Working" or "Worked" for a time, and the steps with their times | "Open chat with <name>" |
 | Planned | When, a progress bar, and the to-dos as a tree with marks and agents | "Show on whiteboard" |
 | Done | The report mail with its files. Without a mail: when, and the same to-dos | "Show on whiteboard", Reply |

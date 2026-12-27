@@ -9,7 +9,9 @@ use office_core::api::FloorApi;
 use office_core::ids::{TicketId, TodoId};
 use office_core::machine::{Bay, MachinesView};
 use office_core::printer::FileData;
-use office_core::ticket::{AttachmentData, BrowserPage, NewAttachment, TicketForm, TicketSource};
+use office_core::ticket::{
+    AttachmentData, BrowserPage, GameReport, NewAttachment, TicketForm, TicketSource,
+};
 use office_core::todo::TodoStatus::{Completed, InProgress, Pending};
 use office_machines::{OfficeMachine, builtin};
 use serde_json::{Value, json};
@@ -323,6 +325,24 @@ fn delete(stage: &mut Stage) {
     stage.press("Delete...");
 }
 
+fn game(stage: &mut Stage) {
+    stage.install_tickets();
+    let files = vec![
+        bytes("marked.png", app_window()),
+        bytes("log.txt", vec![b'.'; 9000]),
+    ];
+    let report = GameReport {
+        nonce: "game".into(),
+        game: "Nova Protocol 0.19.0".into(),
+        scene: Some("Cadet: The wreck".into()),
+    };
+    let text = "The door stays red after the repair.\n\n\
+                ![marked.png](attachment:marked.png)";
+    let title = "The door stays red after the repair.";
+    stage.ticket(4, title, text, files, TicketSource::Game(report));
+    stage.open_tickets();
+}
+
 fn selector(stage: &mut Stage) {
     window(stage);
     stage.press("Goes to");
@@ -466,6 +486,7 @@ pub const TICKET_SCENES: &[Scene] = themes! {
     "v2-tickets-needs-you", needs_user, TEAM;
     "v2-tickets-delete", delete, TEAM;
     "v2-tickets-selector", selector, TEAM;
+    "v2-tickets-game", game, TEAM;
     "v2-tickets-empty", empty, TEAM;
     "v2-tickets-write", write, TEAM;
     "v2-tickets-mention", mention, TEAM;

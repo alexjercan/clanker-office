@@ -2,11 +2,14 @@
 //!
 //! The browser starts `clanker-office-design-host`. This small program reads the address of the running app from the
 //! state folder, and then moves frames between the extension and the app. Only one Office has the connection.
+//!
+//! A game that the user develops makes tickets on the same connection. It reads the address itself.
 
 pub mod bridge;
 mod comment;
 pub mod install;
 pub mod native;
+mod report;
 
 use std::io;
 
@@ -42,7 +45,7 @@ mod key {
 }
 const HELLO: &str = "hello";
 
-/// Where the native host finds the app.
+/// Where the native host or a game finds the app.
 #[derive(Serialize, Deserialize)]
 struct Address {
     port: u16,

@@ -39,6 +39,8 @@ pub mod key {
     pub const PAGE: &str = "page";
     pub const URL: &str = "url";
     pub const SELECTOR: &str = "element";
+    pub const GAME: &str = "game";
+    pub const SCENE: &str = "scene";
     pub const ATTACHMENTS: &str = "attachments";
     pub const NAME: &str = "name";
     /// The ID in the printer.
@@ -195,6 +197,19 @@ pub struct BrowserPage {
     pub selector: String,
 }
 
+/// The state of a game when the user made a report in it. The game wrote these texts, not the user.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GameReport {
+    /// The ID of the report. The same report makes only one ticket.
+    pub nonce: String,
+    /// The name and the version.
+    pub game: String,
+    /// What the user played. The game can also be in a menu.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
+}
+
 /// A file of a ticket or of a mail. The printer has it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -269,7 +284,8 @@ fn check_body(body: &str) -> Result<(), TicketError> {
     }
 }
 
-pub(crate) fn check_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<(), NameError> {
+/// Check that attachment names are safe and unique.
+pub fn check_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<(), NameError> {
     let mut known = HashSet::new();
     for name in names {
         if !is_safe_name(name) {
@@ -307,6 +323,8 @@ pub enum TicketSource {
     User,
     /// The user wrote it on a web page.
     Browser(BrowserPage),
+    /// The user wrote it in a game that they develop.
+    Game(GameReport),
 }
 
 /// The kind of a source, for the room.
@@ -314,6 +332,7 @@ pub enum TicketSource {
 pub enum TicketOrigin {
     User,
     Browser,
+    Game,
 }
 
 impl TicketOrigin {
@@ -321,6 +340,7 @@ impl TicketOrigin {
         match self {
             Self::User => "user",
             Self::Browser => "browser",
+            Self::Game => "game",
         }
     }
 
@@ -328,6 +348,7 @@ impl TicketOrigin {
         match self {
             Self::User => "You",
             Self::Browser => "Browser",
+            Self::Game => "Game",
         }
     }
 }
@@ -337,6 +358,7 @@ impl TicketSource {
         match self {
             Self::User => TicketOrigin::User,
             Self::Browser(_) => TicketOrigin::Browser,
+            Self::Game(_) => TicketOrigin::Game,
         }
     }
 
@@ -345,13 +367,30 @@ impl TicketSource {
         match self {
             Self::User => FileOwner::User,
             Self::Browser(_) => FileOwner::Browser,
+            Self::Game(_) => FileOwner::Game,
         }
     }
 
     pub const fn page(&self) -> Option<&BrowserPage> {
         match self {
-            Self::User => None,
             Self::Browser(page) => Some(page),
+            Self::User | Self::Game(_) => None,
+        }
+    }
+
+    pub const fn report(&self) -> Option<&GameReport> {
+        match self {
+            Self::Game(report) => Some(report),
+            Self::User | Self::Browser(_) => None,
+        }
+    }
+
+    /// The ID that a comment or a report has from its sender. A ticket of the app has none.
+    pub fn nonce(&self) -> Option<&str> {
+        match self {
+            Self::User => None,
+            Self::Browser(page) => Some(&page.nonce),
+            Self::Game(report) => Some(&report.nonce),
         }
     }
 }
@@ -549,6 +588,12 @@ impl Ticket {
             }
             let _ = writeln!(text, "Element: {}", page.selector);
         }
+        if let Some(report) = self.source.report() {
+            let _ = writeln!(text, "Game: {}", report.game);
+            if let Some(scene) = &report.scene {
+                let _ = writeln!(text, "Scene: {scene}");
+            }
+        }
         if !self.attachments.is_empty() {
             text.push_str("Attachments:\n");
             for file in self.files(printer) {
@@ -595,6 +640,12 @@ impl Ticket {
             value[key::PAGE] = json!({key::URL: page.url, key::SELECTOR: page.selector});
             if let Some(title) = &page.title {
                 value[key::PAGE][key::TITLE] = json!(title);
+            }
+        }
+        if let Some(report) = self.source.report() {
+            value[key::GAME] = json!({key::NAME: report.game});
+            if let Some(scene) = &report.scene {
+                value[key::GAME][key::SCENE] = json!(scene);
             }
         }
         value
@@ -721,12 +772,12 @@ impl TicketList {
             if let Some(mail) = ticket.state.mail().filter(|mail| !is_mail(*mail)) {
                 return Err(error("state.mail", &format!("there is no mail #{mail}")));
             }
-            if let Some(page) = ticket.source.page()
-                && !nonces.insert(&page.nonce)
+            if let Some(nonce) = ticket.source.nonce()
+                && !nonces.insert((ticket.source.origin(), nonce))
             {
                 return Err(error(
-                    "source.browser.nonce",
-                    "another ticket has the same comment",
+                    &format!("source.{}.nonce", ticket.source.origin().id()),
+                    "another ticket from this source has the same nonce",
                 ));
             }
         }
@@ -790,10 +841,12 @@ impl TicketList {
         self.index(id).ok().map(|index| &self.tickets[index])
     }
 
-    /// The ticket of a comment that arrived already.
-    pub fn of_comment(&self, nonce: &str) -> Option<&Arc<Ticket>> {
-        self.iter()
-            .find(|ticket| ticket.source.page().is_some_and(|page| page.nonce == nonce))
+    /// The ticket of a comment or a report that arrived already.
+    pub fn of_submission(&self, source: &TicketSource) -> Option<&Arc<Ticket>> {
+        let nonce = source.nonce()?;
+        self.iter().find(|ticket| {
+            ticket.source.origin() == source.origin() && ticket.source.nonce() == Some(nonce)
+        })
     }
 
     /// The oldest ticket that nobody has.
@@ -1818,6 +1871,34 @@ pub(crate) mod tests {
                 "attachments": [{"name": "shot.png", "file_id": 1, "path": path}],
                 "page": {"url": "https://example.com/", "title": "Shop", "element": "button"}})
         );
+    }
+
+    #[test]
+    fn a_game_report_says_what_the_user_played() {
+        let mut list = TicketList::default();
+        let report = GameReport {
+            nonce: "g-1".into(),
+            game: "Game 1.0".into(),
+            scene: Some("First level".into()),
+        };
+        let source = TicketSource::Game(report);
+        add(&mut list, form("Red door", ""), source.clone()).unwrap();
+        let printer = PrinterView::new(&files(), &list, &MailList::default(), Path::new("/"));
+        let ticket = list.get(id(1)).unwrap();
+        let created = time::local_text(5);
+        assert_eq!(
+            ticket.text(&printer),
+            format!(
+                "Ticket #1: Red door\n{EVIDENCE}\nSource: game\nCreated: {created}\n\
+                 Game: Game 1.0\nScene: First level\n"
+            )
+        );
+        assert_eq!(
+            ticket.json(&TodoTree::default(), &printer)["game"],
+            json!({"name": "Game 1.0", "scene": "First level"})
+        );
+        assert_eq!(list.of_submission(&source).unwrap().id, id(1));
+        assert_eq!(parse(&list.to_json()).unwrap(), list);
     }
 
     #[test]

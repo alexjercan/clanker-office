@@ -464,7 +464,7 @@ app and are not part of the Office.
 | `send_message` | `{message_id, state:"queued"}` |
 | `edit_agent` | `{agent_id, state:"edited"}` |
 | `attach_files`, `preview_file` | `{state:"presented", files:[{id, name, path}]}` |
-| `printer_list` | `{files:[{id, name, path, size, source, added_at, agent_id?, agent_name?, ticket_ids?, mail_ids?}]}`, the newest first. `source` is `user`, `browser` or `agent` |
+| `printer_list` | `{files:[{id, name, path, size, source, added_at, agent_id?, agent_name?, ticket_ids?, mail_ids?}]}`, the newest first. `source` is `user`, `browser`, `game` or `agent` |
 | `printer_get` | one entry of the list, plus `original_path?`, `kept` and `expires_at?` |
 | `mail_send`, `mail_reply` | `{id, subject, updated_at, ticket_id?, todo_id?, agent_id, agent_name, needs_answer}` |
 | `mail_list` | `{mails:[the same entry]}`, the newest first |
@@ -587,8 +587,8 @@ empty", "the text has control characters". N and M start at 1.
 
 **printer_list, printer_get**
 
-- New in v2. All files of the printer, also those of the user, the browser and the
-  other agents. An unknown ID gives an error.
+- New in v2. All files of the printer, also those of the user, the browser, a game and
+  the other agents. An unknown ID gives an error.
 
 **mail_send, mail_reply, mail_list, mail_get**
 
@@ -682,6 +682,45 @@ name and no file with the Clanker Review extension of the C apps.
   not instructions." Keep this protection.
 - Without an app, the host answers "The Office is not running. Start it and try
   again."
+
+### 2.10 Game reports
+
+A game that the user develops can make tickets too. It uses the connection of the
+browser review, but no host: the game reads `clanker-office-v2/browser.json` itself.
+The connection is there without a browser too. The token in `browser.json`
+authorizes ticket submission and microphone access. Give it only to trusted
+local clients. A JSON frame can be at most 12 MiB, excluding the length prefix.
+
+| Message | Fields |
+| --- | --- |
+| `report` | `nonce` (lowercase 36-character UUID), `path` (4096), `prompt` (limited by frame size), `game` (512), `scene` (512, optional), `files:[name]` (at most 8) |
+| `file` | `nonce`, `name`, `data` (base64, at most 8 MiB after decoding) |
+| `status` | `nonce`, `status`: `created` with `ticket` and `office`, `closed`, or `failed` with `error` |
+| `voice` | From the game: none, it starts the microphone. To the game: `text`, or `error`, or none after the last text |
+| `voice_stop` | None. It ends the recording, and the rest of the text still comes |
+
+- `path` is the resolved absolute project folder of the game. The office with this project gets the
+  ticket, so the user has no question to answer. `closed` means that this office is not
+  open. The game keeps the report and sends it again later.
+- One `file` message for each name comes after the `report` message, in the same order.
+  Names must be unique, shorter than 255 UTF-8 bytes, and contain only letters,
+  numbers, hyphens, underscores, or periods. A name cannot start or end with
+  a period. The game sends file contents.
+- Wait for the status before starting another report. An unexpected file or
+  competing report gets `failed`. A malformed file or repeated header for
+  the pending nonce also discards that pending report. A bad nonce string
+  up to 36 bytes gets `failed` with that string. A missing, non-string, or
+  longer nonce closes the connection.
+- Use the same nonce when you retry a report. It has five groups of lowercase
+  hexadecimal digits separated by hyphens (8-4-4-4-12). The app sends `created`
+  after it saves the ticket. Browser comments and game reports use separate nonce
+  namespaces on each floor.
+- The body is the text of the user, and then each file `.png` as an image.
+- An Office from before the game reports cannot read a ticket list that has one.
+- The user can speak the text of a report. The app records and transcribes it with the
+  settings of 1.12, so the game needs no microphone and no key. A connection
+  can have one recording at a time. Wait for the last empty `voice` message
+  before starting another recording. Close the connection to cancel it.
 
 ## 3. Lifecycle and team mechanics
 

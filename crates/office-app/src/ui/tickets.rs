@@ -59,6 +59,8 @@ const ROW: &str = "Ticket";
 const FROM: &str = "From";
 const PAGE: &str = "Page";
 const ELEMENT: &str = "Element";
+const GAME: &str = "Game";
+const SCENE: &str = "Scene";
 const TAKEN: &str = "Taken";
 const WORKING: &str = "Working";
 const WORKED: &str = "Worked";
@@ -970,6 +972,12 @@ impl Tickets {
             let title = page.title.clone().unwrap_or_default();
             facts.push((PAGE, title, page.url.clone()));
             facts.push((ELEMENT, page.selector.clone(), String::new()));
+        }
+        if let Some(report) = source.report() {
+            facts.push((GAME, report.game.clone(), String::new()));
+            if let Some(scene) = &report.scene {
+                facts.push((SCENE, scene.clone(), String::new()));
+            }
         }
         let is_low = space.height < (LOW_ROWS * ui.line) as f32;
         if !is_low {

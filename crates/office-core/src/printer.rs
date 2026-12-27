@@ -58,6 +58,8 @@ pub enum FileOwner {
     User,
     /// The user made it on a web page.
     Browser,
+    /// The user made it in a game.
+    Game,
     /// The name stays when the agent leaves.
     Agent {
         id: AgentId,
@@ -70,6 +72,7 @@ impl FileOwner {
         match self {
             Self::User => "user",
             Self::Browser => "browser",
+            Self::Game => "game",
             Self::Agent { .. } => "agent",
         }
     }
@@ -78,6 +81,7 @@ impl FileOwner {
         match self {
             Self::User => "You",
             Self::Browser => "Browser",
+            Self::Game => "Game",
             Self::Agent { name, .. } => name,
         }
     }
@@ -124,7 +128,7 @@ impl StoredFile {
     fn is_twin(&self, other: &Self) -> bool {
         let agent = |file: &Self| match file.owner {
             FileOwner::Agent { id, .. } => Some(id),
-            FileOwner::User | FileOwner::Browser => None,
+            FileOwner::User | FileOwner::Browser | FileOwner::Game => None,
         };
         agent(self).is_some()
             && agent(self) == agent(other)

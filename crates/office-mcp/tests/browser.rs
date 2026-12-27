@@ -9,17 +9,22 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use office_core::api::DictationEvent;
 use office_core::ids::{FloorId, TicketId};
 use office_core::printer::FileData;
 use office_core::state::{Folders, StateFolder, sha256_hex};
-use office_core::ticket::{AttachmentData, BrowserPage, TicketForm};
-use office_mcp::browser::bridge::{Bridge, BridgeOptions, ReviewFloor, ReviewHost};
+use office_core::ticket::{AttachmentData, GameReport, TicketForm, TicketSource};
+use office_mcp::browser::bridge::{
+    Bridge, BridgeOptions, Recording, ReviewFloor, ReviewHost, Speech,
+};
 use office_mcp::browser::install::BrowserFolders;
 use office_mcp::browser::{CHROMIUM_ORIGIN, FIREFOX_ID, HOST_NAME};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::mpsc;
 
 const LIMIT: Duration = Duration::from_secs(10);
 const HOST: &str = env!("CARGO_BIN_EXE_clanker-office-design-host");
@@ -34,8 +39,9 @@ struct FakeHost {
     /// The second project.
     second: Mutex<String>,
     error: Mutex<Option<String>>,
+    has_no_microphone: Mutex<bool>,
     /// The place in the list gives the ID.
-    tickets: Mutex<Vec<(FloorId, TicketForm, BrowserPage)>>,
+    tickets: Mutex<Vec<(FloorId, TicketForm, TicketSource)>>,
 }
 
 impl ReviewHost for FakeHost {
@@ -52,20 +58,43 @@ impl ReviewHost for FakeHost {
         &self,
         floor: FloorId,
         form: TicketForm,
-        page: BrowserPage,
+        source: TicketSource,
     ) -> Result<TicketId, String> {
         if let Some(error) = self.error.lock().unwrap().clone() {
             return Err(error);
         }
         let mut tickets = self.tickets.lock().unwrap();
-        let known = tickets
-            .iter()
-            .position(|(_, _, old)| old.nonce == page.nonce);
+        let known = tickets.iter().position(|(id, _, old)| {
+            *id == floor && old.origin() == source.origin() && old.nonce() == source.nonce()
+        });
         let index = known.unwrap_or_else(|| {
-            tickets.push((floor, form, page));
+            tickets.push((floor, form, source));
             tickets.len() - 1
         });
         Ok(TicketId::new(index as u32 + 1).unwrap())
+    }
+
+    /// The first word comes at once, and the last one after the end of the recording.
+    fn start_speech(&self) -> Result<Speech, String> {
+        if *self.has_no_microphone.lock().unwrap() {
+            return Err("No microphone.".to_owned());
+        }
+        let (sender, events) = mpsc::unbounded_channel();
+        sender.send(DictationEvent::Text("The".to_owned())).unwrap();
+        Ok(Speech {
+            recording: Box::new(FakeRecording(Mutex::new(Some(sender)))),
+            events,
+        })
+    }
+}
+
+struct FakeRecording(Mutex<Option<mpsc::UnboundedSender<DictationEvent>>>);
+
+impl Recording for FakeRecording {
+    fn stop(&self) {
+        if let Some(sender) = self.0.lock().unwrap().take() {
+            let _ = sender.send(DictationEvent::Text("door.".to_owned()));
+        }
     }
 }
 
@@ -203,19 +232,21 @@ async fn a_comment_makes_one_ticket() {
     // The user has no limit for the text.
     message["prompt"] = json!("a".repeat(100_000));
     // This is only the signature of an image, and one byte.
-    message["image"] = json!("data:image/png;base64,iVBORw0KGgoA");
+    message["image"] = json!(
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
+    );
     browser.send(&message).await;
     let created = json!({"type": "status", "nonce": nonce(1), "status": "created", "ticket": 1, "office": "shop"});
     assert_eq!(browser.next().await.unwrap(), created);
     {
         let tickets = app.host.tickets.lock().unwrap();
-        let (floor, form, page) = &tickets[0];
+        let (floor, form, source) = &tickets[0];
         assert_eq!(floor.get(), FLOOR);
         let body = "\n\n![screenshot.png](attachment:screenshot.png)\n\n> Buy\n\n```html\n<button>Buy</button>\n```";
         assert_eq!(form.body, "a".repeat(100_000) + body);
-        let image = AttachmentData::New(FileData::Bytes(b"\x89PNG\r\n\x1a\n\0".to_vec()));
+        let image = AttachmentData::New(FileData::Bytes(STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC").unwrap()));
         assert_eq!(form.attach[0].data, image);
-        assert_eq!(page.title.as_deref(), Some("Shop"));
+        assert_eq!(source.page().unwrap().title.as_deref(), Some("Shop"));
     }
 
     // The browser lost the answer and sends the comment again, on a new connection.
@@ -323,6 +354,172 @@ async fn a_client_without_the_token_gets_nothing() {
     let mut browser = app.browser(&[CHROMIUM_ORIGIN, PARENT_WINDOW]);
     browser.send(&json!({"type": "floors"})).await;
     assert_eq!(browser.next().await, None);
+}
+
+/// A game connects without the host of the browser.
+struct Game(TcpStream);
+
+impl Game {
+    async fn connect(app: &App) -> Self {
+        let folder = StateFolder::open(app.folders.app()).unwrap().unwrap();
+        let data = folder.read("browser.json").unwrap().unwrap();
+        let address: Value = serde_json::from_slice(&data).unwrap();
+        let port = u16::try_from(address["port"].as_u64().unwrap()).unwrap();
+        let mut game = Self(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+        game.send(&json!({"type": "hello", "token": address["token"]}))
+            .await;
+        game
+    }
+
+    async fn send(&mut self, message: &Value) {
+        let text = message.to_string();
+        let length = u32::try_from(text.len()).unwrap();
+        self.0.write_all(&length.to_le_bytes()).await.unwrap();
+        self.0.write_all(text.as_bytes()).await.unwrap();
+    }
+
+    async fn next(&mut self) -> Value {
+        let read = async {
+            let length = self.0.read_u32_le().await.unwrap();
+            let mut data = vec![0; length as usize];
+            self.0.read_exact(&mut data).await.unwrap();
+            serde_json::from_slice(&data).unwrap()
+        };
+        tokio::time::timeout(LIMIT, read).await.expect("too slow")
+    }
+
+    async fn report(&mut self, number: u32, path: &str) -> Value {
+        self.send(&json!({
+            "type": "report", "nonce": nonce(number), "path": path, "prompt": "The door is red",
+            "game": "Game 1.0", "scene": "First level", "files": ["screenshot.png", "log.txt"],
+        }))
+        .await;
+        for (name, data) in [
+            (
+                "screenshot.png",
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC",
+            ),
+            ("log.txt", "YQ=="),
+        ] {
+            self.send(&json!({"type": "file", "nonce": nonce(number), "name": name, "data": data}))
+                .await;
+        }
+        self.next().await
+    }
+}
+
+#[tokio::test]
+async fn a_game_makes_a_ticket_in_the_office_of_its_folder() {
+    let app = App::new();
+    // The user has no browser.
+    let bridge = Bridge::start(BridgeOptions {
+        folders: app.folders.clone(),
+        browsers: None,
+        host: Arc::<FakeHost>::clone(&app.host),
+        notify: Arc::new(|text| panic!("{text}")),
+    });
+    let state = app.folders.app().join("browser.json");
+    let wait = async {
+        while !state.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(LIMIT, wait).await.expect("no claim");
+
+    let mut game = Game::connect(&app).await;
+    let closed = json!({"type": "status", "nonce": nonce(1), "status": "closed"});
+    assert_eq!(game.report(1, "/work/other").await, closed);
+    assert!(app.host.tickets.lock().unwrap().is_empty());
+
+    let created = json!({"type": "status", "nonce": nonce(1), "status": "created", "ticket": 1, "office": "blog"});
+    assert_eq!(game.report(1, "/work/blog").await, created);
+    // The game lost the answer and sends the report again, on a new connection.
+    let mut game = Game::connect(&app).await;
+    assert_eq!(game.report(1, "/work/blog").await, created);
+    {
+        let tickets = app.host.tickets.lock().unwrap();
+        assert_eq!(tickets.len(), 1);
+        let (floor, form, source) = &tickets[0];
+        assert_eq!(floor.get(), 2);
+        assert_eq!(form.attach.len(), 2);
+        let expected = GameReport {
+            nonce: nonce(1),
+            game: "Game 1.0".to_owned(),
+            scene: Some("First level".to_owned()),
+        };
+        assert_eq!(*source, TicketSource::Game(expected));
+    }
+
+    // Both the bad header and the file without a pending report get a failure.
+    game.send(&json!({"type": "report", "nonce": nonce(2), "files": ["log.txt"]}))
+        .await;
+    game.send(&json!({"type": "file", "nonce": nonce(2), "name": "log.txt", "data": ""}))
+        .await;
+    assert_eq!(game.next().await["status"], "failed");
+    assert_eq!(game.next().await["status"], "failed");
+    assert_eq!(game.report(3, "/work/blog").await["ticket"], 2);
+    assert_eq!(bridge.issue(), Some("Browser review is not available."));
+}
+
+#[tokio::test]
+async fn invalid_report_frames_have_a_status_and_keep_other_pending_reports() {
+    let app = App::new();
+    let bridge = app.start();
+    claimed(&bridge).await;
+    let mut game = Game::connect(&app).await;
+    let header = |nonce: &str| {
+        json!({
+            "type": "report", "nonce": nonce, "path": "/work/blog", "prompt": "The door is red",
+            "game": "Game 1.0", "files": ["log.txt"],
+        })
+    };
+    let file = |nonce: &str, name: &str| json!({"type": "file", "nonce": nonce, "name": name, "data": "YQ=="});
+    let first = nonce(1);
+    let second = nonce(2);
+    let invalid = "A0000000-0000-0000-0000-000000000001";
+    game.send(&header(&first)).await;
+    for (message, nonce) in [
+        (header(invalid), invalid),
+        (header(&second), &second),
+        (file(&second, "log.txt"), &second),
+    ] {
+        game.send(&message).await;
+        let failed = game.next().await;
+        assert_eq!(failed["nonce"], nonce);
+        assert_eq!(failed["status"], "failed");
+    }
+    game.send(&file(&first, "log.txt")).await;
+    assert_eq!(game.next().await["status"], "created");
+
+    game.send(&header(&second)).await;
+    game.send(&file(&second, "wrong.txt")).await;
+    game.send(&file(&second, "log.txt")).await;
+    assert_eq!(game.next().await["status"], "failed");
+    assert_eq!(game.next().await["status"], "failed");
+}
+
+#[tokio::test]
+async fn a_game_gets_the_text_of_the_speech() {
+    let app = App::new();
+    let bridge = app.start();
+    claimed(&bridge).await;
+    let mut game = Game::connect(&app).await;
+    game.send(&json!({"type": "voice"})).await;
+    assert_eq!(game.next().await, json!({"type": "voice", "text": "The"}));
+    game.send(&json!({"type": "voice_stop"})).await;
+    assert_eq!(game.next().await, json!({"type": "voice", "text": "door."}));
+    assert_eq!(game.next().await, json!({"type": "voice"}));
+
+    game.send(&json!({"type": "voice"})).await;
+    game.send(&json!({"type": "voice_stop"})).await;
+    assert_eq!(game.next().await, json!({"type": "voice", "text": "The"}));
+    assert_eq!(game.next().await, json!({"type": "voice", "text": "door."}));
+    assert_eq!(game.next().await, json!({"type": "voice"}));
+
+    *app.host.has_no_microphone.lock().unwrap() = true;
+    game.send(&json!({"type": "voice"})).await;
+    let failed = json!({"type": "voice", "error": "No microphone."});
+    assert_eq!(game.next().await, failed);
 }
 
 /// A text mode of Windows changes these bytes, or it ends the input at the last one.

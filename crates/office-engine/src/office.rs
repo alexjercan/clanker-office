@@ -13,12 +13,15 @@ use office_core::api::{
 use office_core::ids::{FloorId, TicketId};
 use office_core::recent::{RecentFile, RecentFloors};
 use office_core::resources::Resources;
-use office_core::settings::{FloorSettings, Loaded};
+use office_core::settings::{FloorSettings, Loaded, VoiceSettings};
 use office_core::state::{Folders, StateFolder, resolve};
-use office_core::ticket::{BrowserPage, TicketForm, TicketSource};
+use office_core::ticket::{TicketForm, TicketSource};
 use office_harnesses::environment::Environment;
+use office_harnesses::voice::Dictation;
 use office_machines::TrustStore;
-use office_mcp::browser::bridge::{Bridge, BridgeOptions, ReviewFloor, ReviewHost};
+use office_mcp::browser::bridge::{
+    Bridge, BridgeOptions, Recording, ReviewFloor, ReviewHost, Speech,
+};
 use office_mcp::browser::install::BrowserFolders;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -557,9 +560,29 @@ impl ReviewHost for Reviews {
         &self,
         floor: FloorId,
         form: TicketForm,
-        page: BrowserPage,
+        source: TicketSource,
     ) -> Result<TicketId, String> {
-        let source = TicketSource::Browser(page);
         self.floor(floor)?.create_ticket(form, source)
+    }
+
+    fn start_speech(&self) -> Result<Speech, String> {
+        let office = self.0.upgrade().ok_or(text::NOT_OPEN)?;
+        let folders = &office.common.folders;
+        // The settings window can have changed them since the last recording.
+        let settings = VoiceSettings::load(folders).map_err(|error| error.to_string())?;
+        let started = Dictation::start(settings.value, &folders.app(), &office.common.environment);
+        let (dictation, events) = started.map_err(|error| error.to_string())?;
+        Ok(Speech {
+            recording: Box::new(GameSpeech(dictation)),
+            events,
+        })
+    }
+}
+
+struct GameSpeech(Dictation);
+
+impl Recording for GameSpeech {
+    fn stop(&self) {
+        self.0.stop();
     }
 }

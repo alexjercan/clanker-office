@@ -431,7 +431,7 @@ impl State {
             self.last_mark,
             SaveMark {
                 change: self.change,
-                saved: None,
+                saved: (self.change <= self.saved_change).then_some(true),
             },
         );
         self.urgent = true;
