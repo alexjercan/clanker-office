@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Clanker Office Design",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Point at an element or select text on a page and make a ticket in an office.",
   "browser_specific_settings": {
     "gecko": {

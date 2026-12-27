@@ -7,6 +7,8 @@ globalThis.ClankerOfficeDesignProtocol = Object.freeze({
         floors: 'floors',
         send: 'send',
         status: 'status',
+        voice: 'voice',
+        voiceStop: 'voice_stop',
         error: 'error',
     }),
     STATUS: Object.freeze({
@@ -31,6 +33,7 @@ globalThis.ClankerOfficeDesignProtocol = Object.freeze({
     ELEMENT: 'clanker-office-design', // The element of the review UI in the page.
     PIN_PREFIX: 'clanker-office-design-pin:',
     SEND_PORT: 'clanker-office-design-send',
+    VOICE_PORT: 'clanker-office-design-voice', // An open port is a recording. A closed port cancels it.
     CONTENT_SCRIPTS: ['protocol.js', 'content.js'],
     ERROR: Object.freeze({
         unavailable: 'The browser host is not registered. Start the Office and try again.',

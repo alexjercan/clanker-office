@@ -57,6 +57,21 @@ it. For a large element, the extension scrolls the page and puts at most 12 part
 comment also has the HTML of its element. For selected text, this is the element around the text. The
 HTML can have hidden values, for example of a form. All agents of the office can read them.
 
+### Speak a comment
+
+Click the microphone button in the box to start, and click it again to stop. The text comes at the end
+of the comment while you speak. The button is red during the recording, and shows `...` until the last
+text is there.
+
+- **Enter** also stops the recording. It sends the comment after the last text.
+- **Esc**, **Pause**, **Stop** and another page cancel the recording.
+- After an error, the comment stays in its box and is not sent.
+
+The Office records with its own microphone settings, so the browser asks for no permission. Set up
+the dictation in the settings of the Office first.
+
+### After Enter
+
 The page then shows the number of the ticket, for example "Ticket #12 created in shop". The ticket is
 on the disk at this moment. If you see an error, the comment stays in its box. Press Enter to try
 again. The same comment never makes two tickets.

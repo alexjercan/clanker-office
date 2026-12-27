@@ -2,7 +2,7 @@
 // Content scripts supply only the user's draft and the target they selected.
 // Chromium runs this as a service worker. Firefox loads protocol.js from the manifest instead.
 if (typeof importScripts === 'function') importScripts('protocol.js');
-const {HOST, NATIVE, STATUS, MESSAGE, SEND_PORT, CONTENT_SCRIPTS, PIN_PREFIX, ERROR} = ClankerOfficeDesignProtocol;
+const {HOST, NATIVE, STATUS, MESSAGE, SEND_PORT, VOICE_PORT, CONTENT_SCRIPTS, PIN_PREFIX, ERROR} = ClankerOfficeDesignProtocol;
 // Toolbar badge of a tab. The browser clears it when the tab opens another page, which also ends the review there.
 const BADGE = Object.freeze({
     off: {text: '', color: '#606060'},
@@ -24,6 +24,13 @@ const pinKey = tabId => PIN_PREFIX + tabId;
 async function readPin(tabId) {
     const key = pinKey(tabId);
     return (await chrome.storage.session.get(key))[key] ?? null;
+}
+
+// Why a native port closed. A missing host and a host that exits before it answers both mean that the Office is
+// unreachable. Firefox reports the reason on the port. Chromium reports it in lastError.
+function closeReason(closed) {
+    const reason = closed.error?.message ?? chrome.runtime.lastError?.message ?? '';
+    return /not found|forbidden|no such native application/i.test(reason) ? ERROR.unavailable : ERROR.lost;
 }
 
 // Start one native host for one exchange. finish returns the result, or undefined for a frame of another kind.
@@ -51,11 +58,7 @@ function exchange(message, finish) {
         port.onDisconnect.addListener(closed => {
             if (settled) return;
             settled = true;
-            // A missing host and a host that exits before it answers both mean that the Office is unreachable.
-            // Firefox reports the reason on the port. Chromium reports it in lastError.
-            const reason = closed.error?.message ?? chrome.runtime.lastError?.message ?? '';
-            const missing = /not found|forbidden|no such native application/i.test(reason);
-            reject(new Error(missing ? ERROR.unavailable : ERROR.lost));
+            reject(new Error(closeReason(closed)));
         });
         port.postMessage(message);
     });
@@ -211,7 +214,48 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     return true;
 });
 
+// Record with the microphone of the Office while the port of the page is open. The page gets {text} for each part,
+// and then {done: true} or {error}. Its only message is NATIVE.voiceStop: the rest of the text still comes.
+async function relayVoice(page) {
+    let native = null, open = true, stopped = false;
+    const finish = result => {
+        if (!open) return;
+        open = false;
+        native?.disconnect();
+        page.postMessage(result);
+        page.disconnect();
+    };
+    page.onDisconnect.addListener(() => {
+        open = false;
+        native?.disconnect();
+    });
+    page.onMessage.addListener(message => {
+        if (message?.type !== NATIVE.voiceStop || !open || stopped) return;
+        stopped = true;
+        native?.postMessage({type: NATIVE.voiceStop});
+    });
+    const pinned = await readPin(page.sender.tab.id);
+    if (!open) return;
+    if (!pinned) return finish({error: ERROR.unpinned});
+    try {
+        native = chrome.runtime.connectNative(HOST);
+    } catch {
+        return finish({error: ERROR.unavailable});
+    }
+    native.onMessage.addListener(frame => {
+        if (!open) return;
+        if (frame?.error !== undefined) return finish({error: String(frame.error)});
+        if (frame?.type !== NATIVE.voice) return;
+        if (frame.text === undefined) return finish({done: true});
+        page.postMessage({text: String(frame.text)});
+    });
+    native.onDisconnect.addListener(closed => finish({error: closeReason(closed)}));
+    native.postMessage({type: NATIVE.voice});
+    if (stopped) native.postMessage({type: NATIVE.voiceStop});
+}
+
 chrome.runtime.onConnect.addListener(port => {
+    if (port.name === VOICE_PORT && port.sender?.tab) return void relayVoice(port);
     if (port.name !== SEND_PORT || !port.sender?.tab) return port.disconnect();
     const tabId = port.sender.tab.id;
     const url = port.sender.url;

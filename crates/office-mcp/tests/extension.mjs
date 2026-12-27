@@ -27,6 +27,11 @@ class Element {
     }
     addEventListener(type, listener) { this.listeners.push([type, listener]); }
     getAttribute() { return null; }
+    setAttribute(name, value) { this[name] = value; }
+    setRangeText(text, start, end, mode) {
+        this.value = this.value.slice(0, start) + text + this.value.slice(end);
+        if (mode === 'end') this.selectionStart = this.selectionEnd = start + text.length;
+    }
     getBoundingClientRect() { return {x: 10, y: 10, left: 10, top: 10, right: 60, bottom: 30, width: 50, height: 20}; }
     focus() {}
     append(...children) { this.children.push(...children); }
@@ -75,7 +80,8 @@ function world(page) {
         onMessage: {addListener: listener => context.messages.push(listener)},
         sendMessage: async message => { context.asked.push(message.type); return {ok: true, value: null}; },
         connect: ({name}) => {
-            const port = {name, sent: [], onDisconnect: {addListener() {}}, disconnect() {},
+            const port = {name, sent: [], open: true, onDisconnect: {addListener: listener => { port.lose = listener; }},
+                disconnect() { port.open = false; },
                 onMessage: {addListener: listener => { port.answer = listener; }}};
             port.postMessage = message => port.sent.push(message);
             context.ports.push(port);
@@ -157,7 +163,7 @@ test('the names of the protocols are different', () => {
     for (const name of Object.values(mine.MESSAGE)) assert.ok(!used.has(name), name);
     assert.equal(mine.HOST, 'com.clanker.office_design');
     assert.notEqual(mine.HOST, old.HOST);
-    assert.notEqual(mine.SEND_PORT, old.SEND_PORT);
+    assert.equal(new Set([mine.SEND_PORT, mine.VOICE_PORT, old.SEND_PORT]).size, 3);
     assert.ok(mine.PIN_PREFIX.startsWith('clanker-office-design'));
 });
 
@@ -195,6 +201,7 @@ function background(extension, storage, native, answer = () => ({type: 'floors',
             onMessage: {addListener: added => { listener = added; }}, postMessage: resolve, disconnect() {}});
         listener(draft);
     });
+    ask.context = context;
     return ask;
 }
 
@@ -260,6 +267,177 @@ test('the page shows the number of the ticket, and a retry is the same comment',
     context.ports[1].answer({status: 'created', ticket: 12, office: 'shop'});
     assert.equal(part('toast').textContent, 'Ticket #12 created in shop');
     assert.equal(part('composer').style.display, 'none');
+});
+
+// A page with an open comment on a button.
+async function comment() {
+    const page = new Page();
+    const context = load(world(page), OFFICE, CONTENT);
+    tell([context], message(OFFICE, 'activate', {office: 'shop'}));
+    page.fire('click', new Element('button'));
+    await new Promise(resolve => setImmediate(resolve));
+    const [host] = page.hosts;
+    const part = id => host.parts.getElementById(id);
+    const type = text => Object.assign(part('prompt'), {value: text, selectionStart: text.length, selectionEnd: text.length});
+    type('');
+    return {page, context, part, type, ports: context.ports, key: key => part('prompt').fire('keydown', {key}),
+        shown: () => [part('mic').className, part('status').textContent, part('status').className]};
+}
+
+const HINT = 'Enter sends. Shift+Enter adds a line. Esc cancels.';
+const STOP = [{type: 'voice_stop'}];
+const plain = value => JSON.parse(JSON.stringify(value));
+
+test('the microphone button writes the speech into the comment', async () => {
+    const {part, type, ports, shown} = await comment();
+    assert.deepEqual(shown(), ['idle', HINT, '']);
+    part('mic').fire('click', {isTrusted: false});
+    assert.equal(ports.length, 0, 'a script does not start the microphone');
+    type('Make it');
+    part('mic').fire('click');
+    assert.equal(ports[0].name, 'clanker-office-design-voice');
+    assert.deepEqual(shown(), ['recording', 'Recording...', '']);
+    assert.equal(part('mic')['aria-pressed'], 'true');
+    ports[0].answer({text: ' red\nand '});
+    assert.equal(part('prompt').value, 'Make it red and');
+    assert.equal(part('prompt').selectionEnd, 15);
+    // The user goes back in the text. The caret stays there.
+    Object.assign(part('prompt'), {selectionStart: 4, selectionEnd: 4});
+    part('mic').fire('click');
+    assert.deepEqual(plain(ports[0].sent), STOP);
+    assert.deepEqual(shown(), ['finishing', 'Finishing...', '']);
+    assert.ok(part('mic').disabled && ports[0].open);
+    ports[0].answer({text: 'big.'});
+    ports[0].answer({text: '  '});
+    ports[0].answer({done: true});
+    assert.equal(part('prompt').value, 'Make it red and big.');
+    assert.equal(part('prompt').selectionEnd, 4);
+    assert.deepEqual(shown(), ['idle', HINT, '']);
+    assert.ok(!part('mic').disabled && !ports[0].open);
+    assert.equal(ports.length, 1, 'the comment waits for Enter');
+});
+
+test('Enter ends the recording and sends the comment after the last text', async () => {
+    let {part, ports, key, shown, type} = await comment();
+    part('mic').fire('click');
+    key('Enter');
+    key('Enter');
+    assert.deepEqual(plain(ports[0].sent), STOP);
+    assert.equal(ports.length, 1);
+    ports[0].answer({text: 'Make it red'});
+    ports[0].answer({done: true});
+    assert.equal(ports[1].name, 'clanker-office-design-send');
+    assert.equal(ports[1].sent[0].prompt, 'Make it red');
+    assert.ok(part('mic').disabled);
+    part('mic').fire('click');
+    assert.equal(ports.length, 2, 'no recording while the comment is on its way');
+    ports[1].answer({status: 'failed', error: 'Lost.'});
+    assert.ok(!part('mic').disabled);
+
+    // Enter also counts after the button stopped the recording.
+    ({part, ports, key, shown, type} = await comment());
+    part('mic').fire('click');
+    part('mic').fire('click');
+    key('Enter');
+    ports[0].answer({done: true});
+    assert.deepEqual(shown(), ['idle', 'No speech was heard.', 'error']);
+    assert.equal(ports.length, 1, 'there is no empty ticket');
+    type('Typed');
+    part('mic').fire('click');
+    key('Enter');
+    ports[1].answer({done: true});
+    assert.equal(ports[2].sent[0].prompt, 'Typed');
+});
+
+test('an error of the microphone keeps the comment', async () => {
+    const {part, type, ports, key, shown} = await comment();
+    type('Typed');
+    part('mic').fire('click');
+    key('Enter');
+    ports[0].answer({text: 'and spoken'});
+    ports[0].answer({error: 'No microphone.'});
+    assert.deepEqual(shown(), ['idle', 'No microphone.', 'error']);
+    assert.equal(part('prompt').value, 'Typed and spoken');
+    assert.equal(ports.length, 1, 'the comment is not sent');
+    part('mic').fire('click');
+    ports[1].lose();
+    assert.deepEqual(shown(), ['idle', 'Lost the connection. Check that the Office is running and try again.', 'error']);
+});
+
+test('the recording ends with its comment', async () => {
+    const ends = {
+        escape: ({key}) => key('Escape'),
+        pause: ({context}) => tell([context], message(OFFICE, 'pause')),
+        stop: ({context}) => tell([context], message(OFFICE, 'deactivate')),
+        leave: ({page}) => page.fire('pagehide', page.document),
+    };
+    for (const [name, end] of Object.entries(ends)) {
+        const view = await comment();
+        view.part('mic').fire('click');
+        end(view);
+        assert.ok(!view.ports[0].open, name);
+        view.ports[0].answer({text: 'late'});
+        assert.equal(view.part('prompt').value, '', name);
+        assert.equal(view.part('mic').className, 'idle', name);
+    }
+});
+
+// The voice port of a page, and the native ports that the background script opened for it.
+async function voice(pinned = true) {
+    const storage = new Map(), natives = [];
+    const office = background(OFFICE, storage, []);
+    if (pinned) await office(message(OFFICE, 'pin', {tabId: 7, floor: {id: 1, path: '/work/shop', name: 'shop'}}));
+    const port = () => {
+        const it = {sent: [], open: true, disconnect() { it.open = false; }, postMessage: sent => it.sent.push(plain(sent)),
+            onMessage: {addListener: listener => { it.receive = listener; }}, onDisconnect: {addListener: listener => { it.close = listener; }}};
+        return it;
+    };
+    office.context.chrome.runtime.connectNative = () => {
+        natives.push(port());
+        return natives.at(-1);
+    };
+    const page = Object.assign(port(), {name: 'clanker-office-design-voice', sender: {tab: {id: 7}}});
+    office.context.events.connect(page);
+    return {page, natives, wait: () => new Promise(resolve => setImmediate(resolve))};
+}
+
+test('the background script connects the page with the microphone of the Office', async () => {
+    let {page, natives, wait} = await voice();
+    // The user is faster than the connection.
+    page.receive({type: 'voice_stop'});
+    await wait();
+    assert.deepEqual(natives[0].sent, [{type: 'voice'}, {type: 'voice_stop'}]);
+    natives[0].receive({type: 'voice', text: 'Hello'});
+    natives[0].receive({type: 'voice'});
+    assert.deepEqual(page.sent, [{text: 'Hello'}, {done: true}]);
+    assert.ok(!natives[0].open && !page.open);
+
+    ({page, natives, wait} = await voice());
+    await wait();
+    page.receive({type: 'send'});
+    assert.deepEqual(natives[0].sent, [{type: 'voice'}]);
+    page.close();
+    assert.ok(!natives[0].open, 'the closed page cancels the recording');
+
+    for (const [frame, error] of [[{type: 'voice', error: 'No microphone.'}, 'No microphone.'], [{type: 'error', error: 'Not running.'}, 'Not running.']]) {
+        ({page, natives, wait} = await voice());
+        await wait();
+        natives[0].receive(frame);
+        assert.deepEqual(page.sent, [{error}]);
+        assert.ok(!natives[0].open);
+    }
+    ({page, natives, wait} = await voice());
+    await wait();
+    natives[0].close({error: {message: 'No such native application'}});
+    assert.match(page.sent[0].error, /not registered/);
+
+    ({page, natives, wait} = await voice());
+    page.close();
+    await wait();
+    assert.equal(natives.length, 0, 'the page closed before the start');
+    ({page, natives, wait} = await voice(false));
+    await wait();
+    assert.deepEqual([page.sent, natives.length], [[{error: 'Choose an office for this tab first.'}], 0]);
 });
 
 test('a comment has the text and the HTML of its element', async () => {

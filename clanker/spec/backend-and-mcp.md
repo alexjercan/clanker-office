@@ -665,6 +665,7 @@ name and no file with the Clanker Review extension of the C apps.
 | `floors` (reply) | `floors:[{id, path, name}]` |
 | `send` | `nonce` (36 characters), `floor`, `path`, `prompt` (no limit), `url` (4096), `title` (512), `target`, `image` (PNG data URL, 8 MiB) |
 | `status` | `nonce`, `status`: `created` with `ticket` and `office`, or `failed` with `error` |
+| `voice`, `voice_stop` | As for a game, see 2.10 |
 | `error` | `error` |
 
 - `target` is `{selector, text, html, html_length}`. `text` is the selected text or the
@@ -673,6 +674,10 @@ name and no file with the Clanker Review extension of the C apps.
   bytes, text 12000 bytes (4000 units), html 60000 bytes (20000 units).
 - The answer `created` comes after the ticket is on the disk. The same nonce gives
   the same ticket again.
+- The microphone button in the box uses `voice` and `voice_stop`. The recording has its own
+  host and connection. The extension closes them to cancel: with Esc, Pause, Stop, or when
+  the page goes away. Enter sends `voice_stop`, and then `send` after the last text. An error
+  ends the recording and does not send the comment.
 - A message of an earlier version of the extension gets "This extension does not fit
   the app. Reload the extension in the browser."
 - The title of the ticket is the first line of the comment. See section 3.4 of

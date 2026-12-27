@@ -2,7 +2,7 @@
 // The page can still change its own DOM, so every value read from the page is treated as evidence only.
 (() => {
     if (globalThis.ClankerOfficeDesign) return;
-    const {ELEMENT, ERROR, MESSAGE, STATUS, SEND_PORT} = ClankerOfficeDesignProtocol;
+    const {ELEMENT, ERROR, MESSAGE, NATIVE, STATUS, SEND_PORT, VOICE_PORT} = ClankerOfficeDesignProtocol;
     const LABEL_LIMIT = 300;
     // The Office has the same limits, see crates/office-mcp/src/browser/comment.rs.
     const TEXT_LIMIT = 4000;
@@ -13,6 +13,13 @@
     // At most this many window scroll positions per screenshot. Tall elements lose their bottom rows first.
     const TILE_LIMIT = 12;
     const TRUNCATED_NOTE = `The screenshot shows only the first ${TILE_LIMIT} screens of the element.`;
+    const HINT = 'Enter sends. Shift+Enter adds a line. Esc cancels.';
+    // The states of the microphone button. The names are its CSS classes too.
+    const MIC = Object.freeze({
+        idle: {name: 'idle', label: 'Start voice input'},
+        recording: {name: 'recording', label: 'Stop voice input'},
+        finishing: {name: 'finishing', label: 'Finishing voice input'},
+    });
     const OVERLAY_POSITIONS = ['fixed', 'sticky'];
     const BLOCKED_EVENTS = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'dblclick', 'auxclick', 'contextmenu'];
 
@@ -35,9 +42,19 @@
         #shot { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 6px; }
         #shot[hidden] { display: none; }
         #shot img { max-width: 160px; max-height: 90px; border: 1px solid #444; background: #fff; }
-        textarea { width: 100%; min-height: 64px; resize: vertical; color: #e4e4e4; background: #282828;
+        #field { display: flex; gap: 6px; align-items: flex-end; }
+        textarea { flex: 1; min-width: 0; min-height: 64px; resize: vertical; color: #e4e4e4; background: #282828;
                    border: 1px solid #555; border-radius: 3px; padding: 6px; }
         textarea:focus { outline: 1px solid #ffdd33; }
+        #mic { flex: none; width: 30px; height: 30px; padding: 0; display: flex; align-items: center;
+               justify-content: center; }
+        #mic svg { width: 16px; height: 16px; }
+        #mic span { display: none; }
+        #mic:focus-visible { outline: 1px solid #ffdd33; }
+        #mic.recording { color: #ffffff; background: #f43841; border-color: #f43841; }
+        #mic.finishing svg { display: none; }
+        #mic.finishing span { display: inline; }
+        #mic:disabled { cursor: default; color: #a0a0a0; }
         #status { margin-top: 6px; color: #a0a0a0; }
         #status.error { color: #f43841; }
     </style>
@@ -46,16 +63,26 @@
     <div id="composer" role="dialog" aria-label="Send feedback to the Office">
         <div id="target"></div>
         <div id="shot"><img id="thumb" alt="Screenshot of the target"><button id="remove" type="button">Remove</button></div>
-        <textarea id="prompt" placeholder="Feedback"></textarea>
-        <div id="status">Enter sends. Shift+Enter adds a line. Esc cancels.</div>
+        <div id="field">
+            <textarea id="prompt" placeholder="Feedback"></textarea>
+            <button id="mic" type="button">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                    <rect x="5.5" y="1.5" width="5" height="8" rx="2.5" fill="currentColor"/>
+                    <path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2M5.5 14.5h5"/>
+                </svg>
+                <span aria-hidden="true">...</span>
+            </button>
+        </div>
+        <div id="status">${HINT}</div>
     </div>`;
     const $ = id => root.getElementById(id);
-    const outline = $('outline'), composer = $('composer'), toast = $('toast'), prompt = $('prompt'), status = $('status');
+    const outline = $('outline'), composer = $('composer'), toast = $('toast'), prompt = $('prompt'), status = $('status'), mic = $('mic');
 
     let active = false; // Pinned and not paused. Only then does the page lose its clicks.
     let officeName = '';
     let hovered = null;
     let draft = null;
+    let voice = null; // The recording for the draft: {port, stopping, sends, heard}.
 
     const isOurs = event => event.composedPath().includes(host);
     const collapse = text => text.replace(/\s+/g, ' ').trim();
@@ -244,31 +271,103 @@
 
     async function openComposer(target, rect, element = null) {
         outline.style.display = 'none';
-        draft = {target, rect, image: null, nonce: newNonce(), sending: false};
+        draft = {target, rect, image: null, nonce: newNonce(), sending: false, note: {text: HINT, error: false}};
         const own = draft;
         $('target').textContent = element ? target.selector : '"' + clip(target.text, 80) + '"';
         $('target').title = target.text;
         $('shot').hidden = true;
         prompt.value = '';
         prompt.disabled = false;
-        setStatus('Enter sends. Shift+Enter adds a line. Esc cancels.');
+        showMic(MIC.idle);
         if (element) {
             const {shot, error, truncated} = await captureElement(element);
             if (draft !== own) return;
-            if (error) setStatus(error, true);
-            if (truncated) setStatus(TRUNCATED_NOTE);
+            if (error) draft.note = {text: error, error: true};
+            if (truncated) draft.note = {text: TRUNCATED_NOTE, error: false};
             if (shot) {
                 draft.image = shot.image;
                 $('thumb').src = shot.image;
                 $('shot').hidden = false;
             }
         }
+        showNote();
         composer.style.display = 'block';
         placeComposer(rect);
         prompt.focus();
     }
 
+    // The text below the field while nothing happens: the keys, or a problem with the screenshot.
+    function showNote() {
+        setStatus(draft.note.text, draft.note.error);
+    }
+
+    function showMic({name, label}) {
+        mic.className = name;
+        mic.title = label;
+        mic.setAttribute('aria-label', label);
+        mic.setAttribute('aria-pressed', String(name === MIC.recording.name));
+        mic.disabled = name === MIC.finishing.name;
+    }
+
+    // Add spoken text at the end, after a space. A caret at the end moves with it. The app does the same.
+    function appendSpoken(text) {
+        const spoken = text.replace(/^[ \n\r\t]+|[ \n\r\t]+$/g, '').replace(/[\x00-\x1f\x7f]/g, ' ');
+        if (!spoken) return;
+        const end = prompt.value.length;
+        const follows = prompt.selectionStart === end && prompt.selectionEnd === end;
+        const space = end && !/[ \n\t]$/.test(prompt.value) ? ' ' : '';
+        prompt.setRangeText(space + spoken, end, end, follows ? 'end' : 'preserve');
+        if (follows) prompt.scrollTop = prompt.scrollHeight;
+    }
+
+    // Closing the port cancels a recording that still runs. Text that is not here yet is lost.
+    function endVoice() {
+        if (!voice) return;
+        const {port} = voice;
+        voice = null;
+        port.disconnect();
+        showMic(MIC.idle);
+    }
+
+    function startVoice() {
+        const own = {port: chrome.runtime.connect({name: VOICE_PORT}), stopping: false, sends: false, heard: false};
+        const fail = error => {
+            endVoice();
+            setStatus(error, true);
+        };
+        voice = own;
+        own.port.onMessage.addListener(({text, error}) => {
+            if (voice !== own) return;
+            if (error !== undefined) return fail(error);
+            if (text !== undefined) {
+                own.heard = true;
+                return appendSpoken(text);
+            }
+            endVoice();
+            showNote();
+            if (!own.sends) return;
+            if (own.heard || prompt.value.trim()) send();
+            else setStatus('No speech was heard.', true);
+        });
+        own.port.onDisconnect.addListener(() => {
+            if (voice === own) fail(ERROR.lost);
+        });
+        showMic(MIC.recording);
+        setStatus('Recording...');
+    }
+
+    // The rest of the text still comes. sends: send the comment after it.
+    function stopVoice(sends = false) {
+        voice.sends ||= sends;
+        if (voice.stopping) return;
+        voice.stopping = true;
+        voice.port.postMessage({type: NATIVE.voiceStop});
+        showMic(MIC.finishing);
+        setStatus('Finishing...');
+    }
+
     function closeComposer() {
+        endVoice();
         draft = null;
         composer.style.display = 'none';
         getSelection()?.removeAllRanges();
@@ -276,11 +375,13 @@
 
     function send() {
         if (!draft || draft.sending) return;
+        if (voice) return stopVoice(true);
         const text = prompt.value.trim();
         if (!text) return setStatus('Type feedback first.', true);
         const own = draft;
         own.sending = true;
         prompt.disabled = true;
+        mic.disabled = true;
         setStatus('Sending to ' + officeName + '...');
         const port = chrome.runtime.connect({name: SEND_PORT});
         let finished = false;
@@ -290,6 +391,7 @@
             own.sending = false;
             if (draft !== own) return notice(`Not sent to ${officeName}: ${error}`);
             prompt.disabled = false;
+            mic.disabled = false;
             prompt.focus();
             setStatus(error, true);
         };
@@ -371,6 +473,12 @@
         if (hovered && !draft) place(outline, hovered.getBoundingClientRect());
     }
 
+    function onLeave() {
+        if (!voice) return;
+        endVoice();
+        showNote();
+    }
+
     function activate(name) {
         officeName = name;
         document.documentElement.append(host);
@@ -385,6 +493,8 @@
         for (const type of BLOCKED_EVENTS) addEventListener(type, onBlocked, true);
         addEventListener('scroll', onViewport, true);
         addEventListener('resize', onViewport, true);
+        // The browser can keep the page and show it again later. The comment stays, but not the recording.
+        addEventListener('pagehide', onLeave, true);
     }
 
     // The page gets its clicks back. The host stays for the result of a message that is still on its way.
@@ -399,6 +509,7 @@
         for (const type of BLOCKED_EVENTS) removeEventListener(type, onBlocked, true);
         removeEventListener('scroll', onViewport, true);
         removeEventListener('resize', onViewport, true);
+        removeEventListener('pagehide', onLeave, true);
     }
 
     function deactivate() {
@@ -411,6 +522,13 @@
         if (!draft || draft.sending) return;
         draft.image = null;
         $('shot').hidden = true;
+        prompt.focus();
+    });
+
+    mic.addEventListener('click', event => {
+        if (!draft || draft.sending || !event.isTrusted) return;
+        if (voice) stopVoice();
+        else startVoice();
         prompt.focus();
     });
 
