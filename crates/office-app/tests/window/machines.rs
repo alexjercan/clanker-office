@@ -297,7 +297,12 @@ fn new_tools_offer_a_restart_and_stay_on_their_floor() {
     let mcp = world.mcp(Harness::Claude);
     until("the new tool is in the list", || has(&mcp, "extra"));
 
-    change_floor(&mut screen, "beta - Office", "banner-elevator");
+    change_floor(
+        &mut screen,
+        SECOND_RECENT,
+        "beta - Office",
+        "banner-elevator",
+    );
     send(&screen, 1, "Hello");
     wait_transcript(&world, &beta, "Echo: Hello");
     let other = world.mcp(Harness::Pi);

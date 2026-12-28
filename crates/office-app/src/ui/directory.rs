@@ -84,6 +84,7 @@ pub struct Directory {
     /// The list that has the keys.
     side: Side,
     recent_scroll: i32,
+    reveal_recent: bool,
     recent_drag: Drag,
     /// The project and the time of the last click in the list.
     last_click: Option<(FloorId, f64)>,
@@ -146,6 +147,7 @@ impl Directory {
                 Side::Folders
             },
             recent_scroll: 0,
+            reveal_recent: true,
             recent_drag: Drag::default(),
             last_click: None,
             confirms: false,
@@ -205,7 +207,8 @@ impl Directory {
         active: Option<FloorId>,
     ) -> Option<Choice> {
         self.take_contents();
-        let recent = office.floors();
+        let mut recent = office.floors();
+        recent.sort_unstable_by_key(|entry| entry.floor);
         let theme = ui.theme.clone();
         let accept = ui.accept;
         let (cell, line, b) = (ui.cell, ui.line as f32, ui.border as f32);
@@ -295,8 +298,15 @@ impl Directory {
             self.confirms = false;
         }
         if let Some(Choice::Evict { floor, .. }) = choice {
-            match recent.iter().find(|entry| entry.floor != floor) {
-                Some(next) => self.go_to(office, next.path.clone()),
+            match office
+                .floors()
+                .into_iter()
+                .find(|entry| entry.floor != floor)
+            {
+                Some(next) => {
+                    self.go_to(office, next.path);
+                    self.reveal_recent = true;
+                }
                 None => self.side = Side::Folders,
             }
             return choice;
@@ -441,6 +451,12 @@ impl Directory {
         let step = height + PAD;
         let count = recent.len() as i32;
         let visible = ((area.height as i32 + PAD) / step).clamp(1, count);
+        if std::mem::take(&mut self.reveal_recent)
+            && let Some(chosen) = chosen
+        {
+            let chosen = chosen as i32;
+            self.recent_scroll = self.recent_scroll.clamp(chosen - visible + 1, chosen);
+        }
         let movement =
             i32::from(ui.input.step(Key::KEY_DOWN)) - i32::from(ui.input.step(Key::KEY_UP));
         if keys && movement != 0 {

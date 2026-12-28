@@ -32,6 +32,7 @@ pub const FORM_NAME: (u32, u32) = (300, 118);
 pub const FORM_HIRE: (u32, u32) = (804, 449);
 /// The message box of the computer.
 pub const COMPOSER: (u32, u32) = (400, 440);
+pub const FIRST_RECENT: (u32, u32) = (280, 130);
 pub const SECOND_RECENT: (u32, u32) = (280, 188);
 pub const ENTER_OFFICE: (u32, u32) = (826, 447);
 pub const WHITEBOARD: (u32, u32) = (256, 32);
@@ -473,11 +474,11 @@ pub fn wake_boss(world: &World, screen: &Screen, harness: Harness) -> Mcp {
     world.mcp(harness)
 }
 
-pub fn change_floor(screen: &mut Screen, title: &str, name: &str) {
+pub fn change_floor(screen: &mut Screen, row: (u32, u32), title: &str, name: &str) {
     screen.click(ELEVATOR);
     screen.wait_window();
     sleep(MOMENT);
-    screen.click(SECOND_RECENT);
+    screen.click(row);
     sleep(MOMENT);
     screen.save(name);
     screen.click(ENTER_OFFICE);

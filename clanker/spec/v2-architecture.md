@@ -230,6 +230,9 @@ capabilities natively from day one:
     the oldest non-live entry instead.
 - **Hover & click:** Hovering shows `"Elevator - F<n> | Switch floor"` (plain
   ASCII, matching `Iosevka-Term.ttf`); clicking opens the Building Directory.
+- **Display order:** The Building Directory lists recent offices in ascending
+  floor number order. The stored recency order still controls the startup
+  default, recovery, and eviction.
 - **Live indicators in Building Directory:** Open floors in `Recent Offices`
   show a subtle theme-colored indicator when a floor is actively working /
   running a background job or has an open `?` question needing user input.

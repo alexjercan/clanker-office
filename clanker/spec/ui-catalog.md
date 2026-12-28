@@ -1220,7 +1220,9 @@ Window from the door.
 | ![directory, warm-amber](screenshots/directory-warm-amber.png) | ![directory, phosphor-green](screenshots/directory-phosphor-green.png) | ![directory, retro-90s](screenshots/directory-retro-90s.png) |
 
 - **RECENT OFFICES** at the left: cards with a floor number `F<n>`, the folder
-  name, and the path. The last visited office is on top. A floor keeps its number.
+  name, and the path. Cards stay in ascending floor number order when you visit
+  an office. A floor keeps its number. The list shows the selected card when
+  the directory opens or selects a replacement after eviction.
 - The keys `1` to `9`, also on the keypad, enter the floor with this number at
   once. A double click on a card does the same.
 - An open floor shows at once, and the user can use its room at once. Only a problem with the visit shows a

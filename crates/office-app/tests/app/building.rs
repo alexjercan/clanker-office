@@ -82,6 +82,65 @@ fn the_elevator_opens_the_directory() {
     desktop.sees(&["Mira"]);
 }
 
+#[test]
+fn recent_rows_stay_in_floor_number_order() {
+    let second = floor(2, BETA, &["Mira"]);
+    let mut desktop = Desktop::new(&[second, alpha()]);
+    desktop.office.add_closed(3, "/projects/gamma");
+    desktop.office.set_folder(PROJECT, &[]);
+    desktop.office.set_folder(BETA, &[]);
+
+    let rows = |desktop: &Desktop| {
+        ["alpha", "beta", "gamma"].map(|name| desktop.control("Recent", name).unwrap().y)
+    };
+    desktop.open_door();
+    let first = rows(&desktop);
+    assert!(first[0] < first[1] && first[1] < first[2]);
+    desktop.press("Recent", "alpha");
+    desktop.press(ENTER, "");
+    assert_eq!(desktop.active_floor(), Some(1));
+
+    desktop.open_door();
+    assert_eq!(rows(&desktop), first);
+}
+
+#[test]
+fn the_directory_reveals_its_choice_at_start_switch_and_after_eviction() {
+    let newest = "/projects/latest";
+    let mut desktop = Desktop::closed(&[floor(8, newest, &["Mira"])]);
+    for number in 1..8 {
+        desktop
+            .office
+            .add_closed(number, &format!("/projects/team-{number}"));
+    }
+    desktop.office.set_folder(newest, &[]);
+    desktop.frame();
+    assert!(desktop.control("Recent", "latest").is_some(), "at startup");
+    // The test adds the folder after constructing the startup directory.
+    desktop.press("Recent", "latest");
+    desktop.press(ENTER, "");
+    assert_eq!(desktop.active_floor(), Some(8));
+
+    desktop.open_door();
+    let row = desktop.control("Recent", "latest").expect("on switch");
+    desktop.wheel(row.center(), 20.0);
+    assert!(desktop.control("Recent", "latest").is_none());
+    desktop.frame();
+    assert!(
+        desktop.control("Recent", "latest").is_none(),
+        "scroll stays"
+    );
+    desktop.press("Recent", "team-1");
+    desktop.press("Evict...", "");
+    desktop.press("Yes, evict", "");
+    desktop.frame();
+    assert!(
+        desktop.control("Recent", "latest").is_some(),
+        "after eviction"
+    );
+    assert_eq!(desktop.active_floor(), Some(8));
+}
+
 /// The window hides the elevator of Reception. The room slides to it, and not further.
 #[test]
 fn a_small_window_reaches_the_elevator() {
@@ -345,15 +404,15 @@ fn a_long_list_follows_the_keys() {
             .add_closed(40 - i, &format!("/projects/team-{i:02}"));
     }
     desktop.open_door();
-    assert!(!desktop.shows("team-20"));
+    assert!(!desktop.shows("team-09"));
     for _ in 0..21 {
         desktop.key(Key::KEY_DOWN);
     }
-    desktop.sees(&["F20", "team-20"]);
+    desktop.sees(&["F31", "team-09"]);
     assert!(!desktop.shows(PROJECT));
 
     // The bar beside the list moves it too.
-    let rows = desktop.control("Recent", "team-20").unwrap();
+    let rows = desktop.control("Recent", "team-09").unwrap();
     let bar = rows.right() + 5.0;
     let drag = |y, click| Poll {
         mouse: Point::new(bar, y),
@@ -365,7 +424,7 @@ fn a_long_list_follows_the_keys() {
     desktop.frame();
     desktop.app.ui.input.add(drag(20.0, false));
     desktop.frame();
-    desktop.sees(&[PROJECT, "F40"]);
+    desktop.sees(&[PROJECT, "F11"]);
 }
 
 #[test]

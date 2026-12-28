@@ -951,7 +951,7 @@ impl App {
             self.directory = None;
             return;
         }
-        // The engine moves the project to the top of the list. A live floor shows at once.
+        // The engine records the visit. A live floor shows at once.
         self.begin_open(path);
         if let Some(floor) = live {
             self.directory = None;

@@ -71,7 +71,7 @@ fn recent(stage: &mut Stage) {
     stage.office.add_closed(1, &home);
     stage.office.set_folder(&home, &WORKSPACE);
     stage.open_door();
-    stage.key(Key::KEY_DOWN);
+    stage.key(Key::KEY_UP);
 }
 
 fn missing(stage: &mut Stage) {
@@ -79,7 +79,7 @@ fn missing(stage: &mut Stage) {
     stage.open_floor(2, &format!("{root}/workspace"));
     stage.office.add_closed(1, &format!("{root}/gone"));
     stage.open_door();
-    stage.key(Key::KEY_DOWN);
+    stage.key(Key::KEY_UP);
     stage.steps.push(Step::Press(ENTER));
 }
 
@@ -93,7 +93,7 @@ fn long(stage: &mut Stage) {
     }
     stage.open_door();
     for _ in 0..6 {
-        stage.key(Key::KEY_DOWN);
+        stage.key(Key::KEY_UP);
     }
 }
 

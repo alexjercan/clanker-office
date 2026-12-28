@@ -184,7 +184,12 @@ fn a_retro_goes_on_while_the_user_is_on_another_floor() {
     screen.save("retro");
     screen.key("Escape");
     screen.wait_room();
-    change_floor(&mut screen, "beta - Office", "retro-elevator");
+    change_floor(
+        &mut screen,
+        SECOND_RECENT,
+        "beta - Office",
+        "retro-elevator",
+    );
 
     let combine = "You combine the notes of the team retro";
     assert!(!transcript(&world, &alpha).contains(combine));
@@ -192,7 +197,7 @@ fn a_retro_goes_on_while_the_user_is_on_another_floor() {
     wait_transcript(&world, &alpha, &format!("Echo: {combine}"));
     assert!(!agent_transcript(&world, &alpha, 2).contains(combine));
 
-    change_floor(&mut screen, TITLE, "retro-back");
+    change_floor(&mut screen, FIRST_RECENT, TITLE, "retro-back");
     screen.click(COFFEE_TABLE);
     screen.wait_window();
     sleep(MOMENT);

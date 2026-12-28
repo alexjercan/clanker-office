@@ -212,9 +212,9 @@ fn the_lists_of_the_office() {
         digits.parse().unwrap_or(0)
     };
     desktop.key(Key::KEY_ESCAPE);
-    for i in 1..COUNT as u32 {
+    for i in (1..COUNT as u32).rev() {
         let path = format!("/projects/team-{i:02}");
-        desktop.office.add_closed(COUNT as u32 + 1 - i, &path);
+        desktop.office.add_closed(i + 1, &path);
     }
     desktop.click_at(desktop.prop(&PropKind::Elevator));
     let rows = desktop.items("Recent");

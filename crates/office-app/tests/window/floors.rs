@@ -30,13 +30,13 @@ fn an_agent_works_while_the_user_is_on_another_floor() {
     screen.key("Escape");
     screen.wait_bubble(false);
 
-    change_floor(&mut screen, "beta - Office", "elevator-beta");
+    change_floor(&mut screen, SECOND_RECENT, "beta - Office", "elevator-beta");
     screen.save("beta");
     assert!(!transcript(&world, &alpha).contains("Echo: gate"));
     fs::write(world.path("fake/gate"), "").unwrap();
     wait_transcript(&world, &alpha, "Echo: gate");
 
-    change_floor(&mut screen, TITLE, "elevator-project");
+    change_floor(&mut screen, FIRST_RECENT, TITLE, "elevator-project");
     screen.key("1");
     screen.wait_window();
     screen.wait_reply();
@@ -44,7 +44,7 @@ fn an_agent_works_while_the_user_is_on_another_floor() {
 }
 
 /// The row of the other floor in the directory.
-const OTHER_ROW: ((usize, usize), (usize, usize)) = ((90, 160), (380, 60));
+const OTHER_ROW: ((usize, usize), (usize, usize)) = ((90, 100), (380, 60));
 const EVICT: (u32, u32) = (117, 447);
 const KEEP: (u32, u32) = (747, 447);
 const YES_EVICT: (u32, u32) = (838, 447);
@@ -93,7 +93,7 @@ fn the_directory_shows_the_work_and_the_question_of_another_floor() {
     let (file, job) = beat(&world);
     mcp.ok("background_start", job);
     leave(&screen);
-    change_floor(&mut screen, "beta - Office", "floors-first");
+    change_floor(&mut screen, SECOND_RECENT, "beta - Office", "floors-first");
     open_directory(&screen);
     assert!(is_alive(&file), "the job runs on the hidden floor");
     screen.save("floors-work");
@@ -151,7 +151,7 @@ fn an_eviction_ends_all_work_of_its_floor_only() {
     let (file, job) = beat(&world);
     alpha.ok("background_start", job);
     leave(&screen);
-    change_floor(&mut screen, "beta - Office", "evict-first");
+    change_floor(&mut screen, SECOND_RECENT, "beta - Office", "evict-first");
     send(&screen, 1, "Hello");
     wait_transcript(&world, &world.path("beta"), "Echo: Hello");
     let beta = world.mcp(Harness::Pi);
@@ -159,7 +159,7 @@ fn an_eviction_ends_all_work_of_its_floor_only() {
     assert!(runs(&world, "claude") && runs(&world, "pi"));
 
     open_directory(&screen);
-    screen.click(SECOND_RECENT);
+    screen.click(FIRST_RECENT);
     sleep(MOMENT);
     screen.click(EVICT);
     sleep(MOMENT);
