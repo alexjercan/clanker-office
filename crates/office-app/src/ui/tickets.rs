@@ -7,7 +7,7 @@ use office_core::api::{Command, FloorView, TicketChange};
 use office_core::ids::{AgentId, TicketId, TodoId};
 use office_core::mail::MailView;
 use office_core::ticket::{
-    StatusChange, Ticket, TicketHandler, TicketStatus, TicketView, TicketsView,
+    BROWSER_SOURCE, StatusChange, Ticket, TicketHandler, TicketStatus, TicketView, TicketsView,
 };
 use office_core::todo::{Todo, TodoTree};
 use office_core::transcript::{Record, RecordBody, TICKET_RECEIVED, ToolState};
@@ -19,6 +19,7 @@ use super::composer::{Answer, Composer, Labels, Task};
 use super::computer::Place;
 use super::controls::{ButtonKind, ListState, Scroll};
 use super::document::{ChipAction, Chips, Document, File, Paper};
+use super::files::name_columns;
 use super::mails::{self, REPLY};
 use super::menu::Menu;
 use super::microphone::{Field, Voice};
@@ -32,6 +33,7 @@ use crate::tool::{Tool, is_noise};
 const LIST_PERCENT: f32 = 47.0;
 const LIST_LEADING: i32 = 7;
 const MARK_COLUMNS: i32 = 4;
+/// The least columns of the source.
 const SOURCE_COLUMNS: i32 = 7;
 const TIME_COLUMNS: i32 = 6;
 /// In a lower space, the metadata scrolls with the text.
@@ -344,14 +346,17 @@ pub fn ticket_of(tickets: &TicketsView, tree: &TodoTree, todo: &Todo) -> Option<
 /// A muted label, its value and a muted note.
 pub type Fact<'a> = (&'a str, String, String);
 
-/// Rows with a muted label. The values begin at the same column. Returns the width of the labels.
+/// Rows with a muted label. The values begin at the same column. A long label ends before the middle.
+/// Returns the width of the labels.
 pub fn draw_facts(ui: &mut Ui, space: &mut Rect, facts: &[Fact]) -> f32 {
     let widest = facts.iter().map(|(label, ..)| columns(label)).max();
-    let indent = ((widest.unwrap_or(0) + 1) * ui.cell) as f32;
+    let most = space.width as i32 / ui.cell / 2;
+    let indent = ((widest.unwrap_or(0) + 1).min(most) * ui.cell) as f32;
     let (text, muted, cell) = (ui.theme.text, ui.theme.muted, ui.cell as f32);
     for (label, value, note) in facts {
         let mut row = take_row(space, ui.line as f32, 0.0);
-        ui.label(label, row, muted);
+        let width = indent - cell;
+        ui.label(label, Rect { width, ..row }, muted);
         row.x += indent;
         row.width -= indent;
         ui.label(value, row, text);
@@ -679,10 +684,12 @@ impl Tickets {
             let color = ui.theme.muted;
             ui.label(if is_empty { EMPTY } else { ALL_HIDDEN }, row, color);
         }
+        let names = shown.iter().map(|view| view.ticket.source.label());
+        let source = name_columns(ui, area, names, SOURCE_COLUMNS);
         let mut next = self.view.list.selected;
         for (i, view) in shown.iter().enumerate().take(list.end).skip(list.first) {
             let row = list.row(i);
-            draw_ticket_row(ui, view, row, Some(i) == selected);
+            draw_ticket_row(ui, view, row, source, Some(i) == selected);
             if ui.is_clicked(ROW, &view.ticket.title, row) {
                 next = Some(i);
             }
@@ -978,22 +985,23 @@ impl Tickets {
         let time = ui.clock.text(ticket.created_at, TimeFormat::Message);
         let from = format!("{}, {time}", source.label());
         let mut facts = vec![(FROM, from, String::new())];
-        let browser = source.source == office_core::ticket::BROWSER_SOURCE;
-        let page_field = source
-            .fields
-            .iter()
-            .position(|(name, _)| browser && name == PAGE);
+        let mut fields = source.fields.as_slice();
         if let Some(url) = &source.url {
-            let title = page_field.map_or(String::new(), |index| source.fields[index].1.clone());
-            let label = if browser { PAGE } else { URL };
-            facts.push((label, title, url.clone()));
+            // The title of a page and its address share a row.
+            facts.push(match fields {
+                [(name, title), rest @ ..] if source.source == BROWSER_SOURCE && name == PAGE => {
+                    fields = rest;
+                    (PAGE, title.clone(), url.clone())
+                }
+                _ => (URL, url.clone(), String::new()),
+            });
         }
-        for (index, (name, value)) in source.fields.iter().enumerate() {
-            if source.url.is_none() || page_field != Some(index) {
-                facts.push((name.as_str(), value.clone(), String::new()));
-            }
+        for (name, value) in fields {
+            facts.push((name, value.clone(), String::new()));
         }
-        let is_low = space.height < (LOW_ROWS * ui.line) as f32;
+        // Many facts scroll with the text, so the text keeps its place.
+        let rows = LOW_ROWS.max(2 * facts.len() as i32);
+        let is_low = space.height < (rows * ui.line) as f32;
         if !is_low {
             draw_facts(ui, &mut space, &facts);
         }
@@ -1199,7 +1207,13 @@ fn handlers(place: &Place) -> Vec<(TicketHandler, String)> {
         .collect()
 }
 
-fn draw_ticket_row(ui: &mut Ui, view: &TicketView, row: Rect, is_selected: bool) {
+fn draw_ticket_row(
+    ui: &mut Ui,
+    view: &TicketView,
+    row: Rect,
+    source_columns: i32,
+    is_selected: bool,
+) {
     let cell = ui.cell as f32;
     let ticket = &view.ticket;
     ui.list_row(row, is_selected);
@@ -1237,7 +1251,7 @@ fn draw_ticket_row(ui: &mut Ui, view: &TicketView, row: Rect, is_selected: bool)
     };
     let time = ui.clock.text(ticket.created_at, TimeFormat::Short);
     let mut time_area = cut(TIME_COLUMNS);
-    let source_area = cut(SOURCE_COLUMNS);
+    let source_area = cut(source_columns);
     let shift = (TIME_COLUMNS - columns(&time)).max(0) as f32 * cell;
     time_area.x += shift;
     time_area.width -= shift;

@@ -343,6 +343,35 @@ fn game(stage: &mut Stage) {
     stage.open_tickets();
 }
 
+/// The source of a build server.
+pub fn build_server() -> TicketSource {
+    let fields = [
+        ("Branch", "master"),
+        ("Commit", "fa6d6f7"),
+        ("Job", "Tests on Windows"),
+    ];
+    let field = |(name, value): (&str, &str)| (name.to_owned(), value.to_owned());
+    TicketSource {
+        source: "Nightly CI".into(),
+        nonce: Some("ci".into()),
+        url: Some("https://ci.example.com/shop/runs/412".into()),
+        fields: fields.map(field).to_vec(),
+    }
+}
+
+fn external(stage: &mut Stage) {
+    tickets(stage);
+    let text = "2 of 193 tests failed:\n\n- `cart::the_total_is_right`\n- `cart::an_empty_cart_has_no_button`";
+    let files = vec![bytes("test.log", b"2 tests failed\n".to_vec())];
+    stage.ticket(4, "The tests fail on Windows", text, files, build_server());
+    stage.open_tickets();
+}
+
+fn small_external(stage: &mut Stage) {
+    external(stage);
+    stage.steps.push(Step::Resize(640, 360));
+}
+
 fn selector(stage: &mut Stage) {
     window(stage);
     stage.press("Goes to");
@@ -493,6 +522,8 @@ pub const TICKET_SCENES: &[Scene] = themes! {
     "v2-tickets-delete", delete, TEAM;
     "v2-tickets-selector", selector, TEAM;
     "v2-tickets-game", game, TEAM;
+    "v2-tickets-external", external, TEAM;
+    "v2-tickets-small-external", small_external, TEAM;
     "v2-tickets-empty", empty, TEAM;
     "v2-tickets-write", write, TEAM;
     "v2-tickets-recording", recording, TEAM;

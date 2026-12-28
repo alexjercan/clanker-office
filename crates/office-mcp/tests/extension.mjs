@@ -184,7 +184,7 @@ function database(shots) {
 
 // A background script with storage that both extensions share. `answer` makes the frame of the native host.
 // `shots` has the screenshots of the drafts, and `told` gets the messages to the pages.
-function background(extension, storage, native, answer = () => ({type: 'floors', floors: []}), badge = [], shots = new Map(), told = []) {
+function background(extension, storage, native, answer = () => ({type: 'floors.list', floors: []}), badge = [], shots = new Map(), told = []) {
     const events = {};
     const event = name => ({addListener: listener => { events[name] = listener; }});
     const context = vm.createContext({events, crypto, TextEncoder, indexedDB: database(shots)});
@@ -256,7 +256,7 @@ test('a comment makes a ticket in the office of its tab', async () => {
     assert.deepEqual(sent, []);
     await office(message(OFFICE, 'pin', {tabId: 7, floor}));
     assert.deepEqual(await result(), {status: 'created', ticket: 12, office: 'shop'});
-    assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{type: 'send', nonce: 'n1', floor: 2, path: '/work/shop',
+    assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{type: 'browser.send', nonce: 'n1', floor: 2, path: '/work/shop',
         prompt: 'Make it red', url: 'https://example.com/', title: 'Shop', target: draft.target}]);
     answer = {status: 'failed', error: 'Could not save the tickets.'};
     assert.deepEqual(await result(), answer);
@@ -305,7 +305,7 @@ async function comment() {
 }
 
 const HINT = '';
-const STOP = [{type: 'voice_stop'}];
+const STOP = [{type: 'voice.stop'}];
 const plain = value => JSON.parse(JSON.stringify(value));
 
 test('the microphone button writes the speech into the comment', async () => {
@@ -424,9 +424,9 @@ async function voice(pinned = true) {
 test('the background script connects the page with the microphone of the Office', async () => {
     let {page, natives, wait} = await voice();
     // The user is faster than the connection.
-    page.receive({type: 'voice_stop'});
+    page.receive({type: 'voice.stop'});
     await wait();
-    assert.deepEqual(natives[0].sent, [{type: 'voice'}, {type: 'voice_stop'}]);
+    assert.deepEqual(natives[0].sent, [{type: 'voice.start'}, {type: 'voice.stop'}]);
     natives[0].receive({type: 'voice', text: 'Hello'});
     natives[0].receive({type: 'voice'});
     assert.deepEqual(page.sent, [{text: 'Hello'}, {done: true}]);
@@ -434,8 +434,8 @@ test('the background script connects the page with the microphone of the Office'
 
     ({page, natives, wait} = await voice());
     await wait();
-    page.receive({type: 'send'});
-    assert.deepEqual(natives[0].sent, [{type: 'voice'}]);
+    page.receive({type: 'browser.send'});
+    assert.deepEqual(natives[0].sent, [{type: 'voice.start'}]);
     page.close();
     assert.ok(!natives[0].open, 'the closed page cancels the recording');
 
@@ -531,7 +531,7 @@ async function building() {
     let missing = 0;
     const office = background(OFFICE, storage, [], frame => {
         sent.push(plain(frame));
-        missing = frame.type === 'batch' ? frame.files.length : missing - 1;
+        missing = frame.type === 'browser.batch' ? frame.files.length : missing - 1;
         return missing ? null : {type: 'status', nonce: frame.nonce, ...view.reply};
     }, [], shots, told);
     const ask = async (action, more = {}) => plain(await office(message(OFFICE, action, {tabId: 7, ...more})));
@@ -566,12 +566,12 @@ test('a draft collects elements and becomes one ticket', async () => {
     const {nonce} = batch;
     const target = {selector: 'a', text: 'Buy', html: '<a>Buy</a>', html_length: 10}, url = 'https://example.com/';
     assert.match(nonce, /^[0-9a-f-]{36}$/);
-    assert.deepEqual(batch, {type: 'batch', nonce, floor: 2, path: '/work/shop', prompt: 'Fix [Element #1]\nand more', url, page_title: 'Shop', items: [
+    assert.deepEqual(batch, {type: 'browser.batch', nonce, floor: 2, path: '/work/shop', prompt: 'Fix [Element #1]\nand more', url, page_title: 'Shop', items: [
         {url, title: 'Shop', target, screenshot: 'screenshot-1.png'},
         {url, target},
         {url, title: 'Shop', target, screenshot: 'screenshot-3.png'},
     ], files: ['screenshot-1.png', 'screenshot-3.png']});
-    assert.deepEqual(files, [{type: 'file', nonce, name: 'screenshot-1.png', data: 'a'}, {type: 'file', nonce, name: 'screenshot-3.png', data: 'd'}]);
+    assert.deepEqual(files, [{type: 'ticket.file', nonce, name: 'screenshot-1.png', data: 'a'}, {type: 'ticket.file', nonce, name: 'screenshot-3.png', data: 'd'}]);
     assert.deepEqual([await ids(), shots.size, storage.size], [[], 0, 1]);
 });
 
@@ -589,12 +589,12 @@ test('a draft that did not arrive stays, and its retry is the same draft', async
     // The Office can have the ticket of a lost answer. With the old nonce it would ignore the new text.
     await page('draft-prompt', {prompt: 'Two'});
     await send();
-    const nonces = sent.filter(({type}) => type === 'batch').map(({nonce}) => nonce);
+    const nonces = sent.filter(({type}) => type === 'browser.batch').map(({nonce}) => nonce);
     assert.equal(nonces[1], nonces[0]);
     assert.notEqual(nonces[2], nonces[0]);
     await page('draft-prompt', {prompt: 'a\u0007'});
     assert.match((await send()).error, /control character/);
-    assert.equal(sent.filter(({type}) => type === 'batch').length, 3);
+    assert.equal(sent.filter(({type}) => type === 'browser.batch').length, 3);
 });
 
 test('a draft has at most 8 screenshots and 50 elements', async () => {

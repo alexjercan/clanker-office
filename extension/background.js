@@ -412,7 +412,7 @@ async function relayVoice(page) {
         page.postMessage({text: String(frame.text)});
     });
     native.onDisconnect.addListener(closed => finish({error: closeReason(closed)}));
-    native.postMessage({type: NATIVE.voice});
+    native.postMessage({type: NATIVE.voiceStart});
     if (stopped) native.postMessage({type: NATIVE.voiceStop});
 }
 

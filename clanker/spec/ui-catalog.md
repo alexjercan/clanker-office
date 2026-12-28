@@ -890,7 +890,8 @@ button of [14. Way back](#14-way-back) adds a row at the top.
 
 The list at the left has 48% of the width, with the newest file first. A row has the
 icon of the file kind, the name, the number of the newest ticket that uses it, who
-added it ("You", "Browser", "Game" or the name of the agent), and the time.
+added it ("You", the name of the agent, or the name of the source, for example "Browser",
+"Game" or "CI"), and the time.
 
 Empty list: "The printer is empty."
 
@@ -902,7 +903,7 @@ The right side has the name, the facts, the preview and the buttons.
 | --- | --- |
 | From | Who, and the day and time: "Ada, today 12:02", "yesterday 16:05", "Dec 22, 16:05" |
 | Size | "131 B". An image has also its width and height. A sound has also its length, sample rate and channels: "15 KB, 0.17 s, 44.1 kHz, mono", "1.2 MB, 0:18, 48 kHz, stereo". A long text adds "only the start is visible". "not readable" if the copy is gone |
-| Used in | Each ticket as `#id title`, and each mail as "Mail from <name>", or "Mail to <name>" if the user started it. A click opens it. More than 3 rows scroll |
+| Used in | Each ticket as `#id title`, and each mail as "Mail from <name>" with the agent or the tool that started it, or "Mail to <name>" if the user started it. A click opens it. More than 3 rows scroll |
 | Until | The end of the 24 hours. Only if no ticket or mail uses the file, and the user does not keep it |
 
 - Markdown shows as a document. Other text shows its source.
@@ -1516,7 +1517,9 @@ The tooltip has "Tickets" and who gets them. A new ticket comes out of the machi
 The toolbar has "New ticket" (primary), "Hide done" or "Show done", and the selector
 "Goes to": "Team lead (name)", each agent, "Nobody". The list at the left has 47% of
 the width and ends on the line of the buttons at the right. The newest ticket is at
-the top. A row has the mark, `#id title`, the source and the time.
+the top. A row has the mark, `#id title`, the source and the time. The source is "You",
+"Browser", "Game" or the name that a tool gave, for example "CI". A long name
+gets at most 12 columns, and at most a fifth of the row.
 
 | Mark | Status | Color key |
 | --- | --- | --- |
@@ -1542,7 +1545,7 @@ the ticket or gave no result, the last tab is Declined or "Needs you".
 
 | Tab | Content | Button |
 | --- | --- | --- |
-| New | From, for the browser also Page and Element, and for a game Game, and Scene if the report has one. The text with its images. The attachments | Edit, only while the ticket is new |
+| New | The facts of the source, see below. The text with its images. The attachments | Edit, only while the ticket is new |
 | Planning | Taken, "Working" or "Worked" for a time, and the steps with their times | "Open chat with <name>" |
 | Planned | When, a progress bar, and the to-dos as a tree with marks and agents | "Show on whiteboard" |
 | Done | The report mail with its files. Without a mail: when, and the same to-dos | "Show on whiteboard", Reply |
@@ -1551,13 +1554,20 @@ the ticket or gave no result, the last tab is Declined or "Needs you".
 
 - The mail is the same as in the mail window, and it is then read. Reply opens the mail
   window with the reply. See [13. Mail](#13-mail).
+- The facts of the source on New are From (the source and the time), and then the rows that the
+  sender gave, in its order:
+  - Browser: Page with the title and the address, and Element.
+  - Game: Game, and Scene if the report has one.
+  - Another tool: URL if there is one, and its own rows, for example Branch and Commit.
+  The names use at most half of the width. A long name or value is cut.
 - An image of the text shows in its place. Another file is a small button. A click on
   one of them opens the Printer at that file. A link to a file that is not there shows "Missing attachment: <name>".
 - A line of the text is also a line of the view.
 - The numbers of entries in the text, the reason and the report are chips. See
   [9.9 References](#99-references).
 - Steps that the transcript lost: "The transcript does not have these steps any more."
-- In a low window, the metadata scrolls with the text.
+- In a low window, the facts scroll with the text. They also do this if they need more than half
+  of the height.
 - A to-do of a ticket has "Show ticket" on the Whiteboard. The form there keeps its
   changes.
 
@@ -1612,7 +1622,7 @@ agent and two lines:
 
 - `#id subject` with the number of the ticket, and the time of the last message.
 - The name of the agent and the first line of the last message, with "You:" if the user
-  wrote it. An unread mail has the mark `[*]` in the `heading` color.
+  wrote it, or the name of the tool, for example "CI:". An unread mail has the mark `[*]` in the `heading` color.
 
 The texts of read mails are `muted`. The window opens with the newest mail, and a mail
 that shows is read.
@@ -1641,7 +1651,8 @@ The right side has the title, the messages and the buttons "Delete..." (danger),
 Unarchive, and Reply (primary). A click on the number in the title opens the ticket.
 
 The latest message is at the top. A message has the face, the name, "to <name>", the time
-("Today, 11:52"), the text as a document, and its files. The user has a box with "You". A
+("Today, 11:52"), the text as a document, and its files. The user has a box with "You", and a tool
+has a box with the start of its name. An agent answers "to <name>" of the one that wrote before it. A
 click on a file opens the Printer at that file. All messages scroll together. The numbers of
 entries in the text are chips. See [9.9 References](#99-references).
 
@@ -1665,7 +1676,7 @@ the files, "Attach...", Cancel and Send (primary).
 - If Reply of a ticket opened the window, Send and Cancel go back to the ticket. After an
   error, the reply stays open.
 
-If the user started the mail and its agent is gone, "<name> left the office." is below the
+If the user or a tool started the mail and its agent is gone, "<name> left the office." is below the
 title. Reply and Send are then disabled, and dropped files give the same text as an error. The
 messages stay, and Archive and "Delete..." work.
 

@@ -679,6 +679,17 @@ impl FakeFloor {
     }
 
     fn start_mail(&self, to: AgentId, subject: String, form: MailForm) -> Result<MailId, String> {
+        self.inbound_mail(to, subject, form, MailAuthor::User)
+    }
+
+    /// The user or an external tool writes to an agent.
+    pub fn inbound_mail(
+        &self,
+        to: AgentId,
+        subject: String,
+        form: MailForm,
+        author: MailAuthor,
+    ) -> Result<MailId, String> {
         let time = {
             let mut state = lock(&self.state);
             if let Some(error) = state.error.take() {
@@ -694,11 +705,15 @@ impl FakeFloor {
         };
         office_core::mail::check_subject(&subject).map_err(|error| error.to_string())?;
         form.check().map_err(|error| error.to_string())?;
-        let files = self.attach(&form.attach, &FileOwner::User, time)?;
+        let owner = match &author {
+            MailAuthor::External(name) => FileOwner::Source(name.clone()),
+            _ => FileOwner::User,
+        };
+        let files = self.attach(&form.attach, &owner, time)?;
         let mut result = Err("Could not save the mails.".to_owned());
         self.change_office(|_, mails| {
             result = mails
-                .send_inbound(subject, recipient, form, files, MailAuthor::User, time)
+                .send_inbound(subject, recipient, form, files, author, time)
                 .map_err(|error| error.to_string());
         });
         result

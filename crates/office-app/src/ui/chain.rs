@@ -68,16 +68,20 @@ impl Ui {
 
 /// The person that gets a message.
 fn receiver(mail: &Mail, message: usize) -> &str {
-    let agent = |author: &MailAuthor| author.agent().is_some();
-    if agent(&mail.messages[message].author) {
-        return MailAuthor::User.label();
-    }
-    if let Some(recipient) = &mail.recipient {
+    let author = |message: &MailMessage| message.author.is_inbound();
+    let is_inbound = author(&mail.messages[message]);
+    if is_inbound && let Some(recipient) = &mail.recipient {
         return &recipient.name;
     }
+    // An agent answers the user or the tool that wrote before it.
     let mut before = mail.messages[..message].iter().rev();
-    let sender = before.find(|message| agent(&message.author));
-    sender.map_or("", |message| message.author.label())
+    let sender = before.find(|message| author(message) != is_inbound);
+    let nobody = if is_inbound {
+        ""
+    } else {
+        MailAuthor::User.label()
+    };
+    sender.map_or(nobody, |message| message.author.label())
 }
 
 /// The jobs in a message are those of its author.

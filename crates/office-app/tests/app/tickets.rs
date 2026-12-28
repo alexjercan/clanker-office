@@ -285,6 +285,67 @@ fn a_ticket_from_a_game_names_the_game_and_the_scene() {
     assert!(!desktop.shows("Scene"));
 }
 
+/// A tool that sends tickets over the bridge.
+fn external(url: Option<&str>, fields: &[(&str, &str)]) -> TicketSource {
+    let field = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
+    TicketSource {
+        source: "Nightly CI".into(),
+        nonce: Some("ci".into()),
+        url: url.map(str::to_owned),
+        fields: fields.iter().map(field).collect(),
+    }
+}
+
+#[test]
+fn a_ticket_of_a_tool_shows_its_own_facts() {
+    let floor = office();
+    // "Page" has a meaning only for the browser.
+    let fields = [("Page", "7"), ("Branch", "main"), ("Note", "")];
+    let source = external(Some("https://ci.example/runs/7"), &fields);
+    floor.save(None, form("Red build", ""), source).unwrap();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_tickets();
+    desktop.sees(&[
+        "Nightly CI  12:00",
+        "From   Nightly CI, 12:00",
+        "URL    https://ci.example/runs/7",
+        "Page   7",
+        "Branch main",
+        "Note",
+    ]);
+}
+
+#[test]
+fn many_facts_scroll_with_the_text() {
+    let floor = office();
+    let names: Vec<String> = (0..40).map(|i| format!("Step {i}")).collect();
+    let fields: Vec<_> = names.iter().map(|name| (&**name, "ok")).collect();
+    let source = external(None, &fields);
+    floor
+        .save(None, form("Red build", "The end"), source)
+        .unwrap();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_tickets();
+    desktop.sees(&["From    Nightly CI", "Step 0  ok"]);
+    assert!(!desktop.shows("The end"));
+    let place = desktop.find("Step 5").unwrap().center();
+    for _ in 0..60 {
+        desktop.wheel(place, -3.0);
+    }
+    desktop.sees(&["Step 39 ok", "The end"]);
+}
+
+#[test]
+fn a_long_name_of_a_fact_leaves_space_for_its_value() {
+    let floor = office();
+    let long = "Name ".repeat(60);
+    let source = external(None, &[(long.trim(), "The value")]);
+    floor.save(None, form("Red build", ""), source).unwrap();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_tickets();
+    desktop.sees(&["Name Name", "The value"]);
+}
+
 #[test]
 fn the_tabs_show_each_stage() {
     let floor = office();

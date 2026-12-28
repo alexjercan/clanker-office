@@ -517,6 +517,38 @@ fn printer(stage: &mut Stage) {
     stage.choose("File", "report.md");
 }
 
+/// A build server writes to Bob, and he answers.
+fn external(stage: &mut Stage) {
+    mails(stage);
+    let ci = MailAuthor::External("Nightly CI".into());
+    let form = MailForm {
+        body: "2 of 193 tests failed on Windows. The log is in the file.".into(),
+        attach: vec![bytes("test.log", b"2 tests failed\n".to_vec())],
+        ..MailForm::default()
+    };
+    stage.floor.set_ticket_time(minute(5));
+    let subject = "The tests fail on Windows".into();
+    let mail = stage.floor.inbound_mail(agent_id(BOB), subject, form, ci);
+    let mail = mail.unwrap();
+    stage.floor.change_office(|_, mails| {
+        let form = MailForm {
+            body: "I look at the two tests of the cart now.".into(),
+            ..MailForm::default()
+        };
+        let bob = MailAuthor::Agent {
+            id: agent_id(BOB),
+            name: "Bob".into(),
+        };
+        mails.reply(mail, form, Vec::new(), bob, minute(7)).unwrap();
+    });
+    stage.open_mail();
+}
+
+fn external_file(stage: &mut Stage) {
+    external(stage);
+    stage.choose("Attachment", "test.log");
+}
+
 fn room(stage: &mut Stage, count: i64) {
     stage.install_tickets();
     for i in 0..count {
@@ -619,4 +651,6 @@ pub const MAIL_SCENES: &[Scene] = themes! {
     "v2-mail-ticket-declined", tab_declined, TEAM;
     "v2-mail-ticket-small", tab_small, TEAM;
     "v2-mail-printer", printer, TEAM;
+    "v2-mail-external", external, TEAM;
+    "v2-printer-external", external_file, TEAM;
 };

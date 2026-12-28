@@ -979,3 +979,42 @@ fn the_printer_names_the_agent_that_got_a_mail() {
     desktop.press("Used in", "Mail to Bob");
     assert!(desktop.is_mail());
 }
+
+#[test]
+fn a_mail_of_a_tool_names_it() {
+    let floor = office();
+    let form = with_file("The build is red.", "log.txt");
+    let author = MailAuthor::External("Nightly CI".into());
+    let mail = floor
+        .inbound_mail(agent_id(2), "Red build".into(), form, author)
+        .unwrap();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_mail();
+    desktop.sees(&["Bob: Nightly CI: The build is red.", "to Bob"]);
+    // Its file has the same name in the Printer.
+    desktop.press(CHIP, "log.txt");
+    desktop.sees(&["From    Nightly CI", "Used in"]);
+    desktop.press("Used in", "Mail from Nightly CI");
+    assert!(desktop.is_mail());
+
+    // The agent answers the tool, and then the user.
+    let reply = |author, body| {
+        floor.change_office(|_, mails| {
+            mails
+                .reply(mail, text(body), Vec::new(), author, NOON)
+                .unwrap();
+        });
+    };
+    let bob = || MailAuthor::Agent {
+        id: agent_id(2),
+        name: "Bob".into(),
+    };
+    reply(bob(), "I look at it.");
+    desktop.frame();
+    desktop.sees(&["to Nightly CI"]);
+    assert!(!desktop.shows("to You"));
+    reply(MailAuthor::User, "Thank you.");
+    reply(bob(), "It is green.");
+    desktop.frame();
+    desktop.sees(&["to You", "to Nightly CI"]);
+}

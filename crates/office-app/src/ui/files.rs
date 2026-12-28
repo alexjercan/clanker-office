@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use office_core::api::{Command, FileChange};
 use office_core::ids::{FileId, MailId, TicketId};
-use office_core::mail::MailView;
+use office_core::mail::{MailAuthor, MailView};
 use office_core::printer::{FileData, FileView, NewFile, PrinterView};
 
 use super::canvas::{self, Draw, Picture, Rect};
@@ -32,6 +32,9 @@ const FILES_PERCENT: f32 = 48.0;
 /// The number of a ticket.
 const TICKET_COLUMNS: i32 = 5;
 const LEADING: i32 = 7;
+/// The most columns for the name of a source in a list, also as a part of the row.
+const NAME_COLUMNS: i32 = 12;
+const NAME_PART: i32 = 5;
 const NAME_ROWS: usize = 2;
 /// More tickets and mails scroll.
 const USE_ROWS: usize = 3;
@@ -428,7 +431,10 @@ fn mail_label(view: Option<&MailView>) -> String {
         return MAIL.to_owned();
     };
     if let Some(recipient) = &mail.recipient {
-        return format!("{MAIL} to {}", recipient.name);
+        return match &mail.messages[0].author {
+            MailAuthor::External(name) => format!("{MAIL} from {name}"),
+            _ => format!("{MAIL} to {}", recipient.name),
+        };
     }
     let agent = mail.agent();
     agent.map_or_else(
@@ -646,10 +652,12 @@ pub fn draw_files(
         let color = ui.theme.muted;
         ui.label(EMPTY, row, color);
     }
+    let names = files.iter().map(|view| view.file.owner.label());
+    let owner = name_columns(ui, area, names, OWNER_COLUMNS);
     let mut clicked = None;
     for (i, view) in files.iter().enumerate().take(list.end).skip(list.first) {
         let row = list.row(i);
-        draw_row(ui, view, row, state.selected == Some(i));
+        draw_row(ui, view, row, owner, state.selected == Some(i));
         if ui.is_clicked(FILE, &view.file.name, row) {
             clicked = Some(i);
         }
@@ -657,7 +665,18 @@ pub fn draw_files(
     clicked
 }
 
-fn draw_row(ui: &mut Ui, view: &FileView, row: Rect, is_selected: bool) {
+/// The columns for the longest name of a list. A narrow list keeps `least`.
+pub fn name_columns<'a>(
+    ui: &Ui,
+    list: Rect,
+    names: impl Iterator<Item = &'a str>,
+    least: i32,
+) -> i32 {
+    let most = NAME_COLUMNS.min(list.width as i32 / ui.cell / NAME_PART);
+    names.map(columns).max().unwrap_or(0).min(most).max(least)
+}
+
+fn draw_row(ui: &mut Ui, view: &FileView, row: Rect, owner_columns: i32, is_selected: bool) {
     let cell = ui.cell as f32;
     ui.list_row(row, is_selected);
     let icon = ui.icon_area(row.x + cell, row);
@@ -680,7 +699,7 @@ fn draw_row(ui: &mut Ui, view: &FileView, row: Rect, is_selected: bool) {
     };
     let time = ui.clock.text(view.file.at, TimeFormat::Short);
     let mut at = cut(TIME_COLUMNS);
-    let owner = cut(OWNER_COLUMNS);
+    let owner = cut(owner_columns);
     let number = cut(TICKET_COLUMNS);
     let shift = (TIME_COLUMNS - columns(&time)).max(0) as f32 * cell;
     at.x += shift;

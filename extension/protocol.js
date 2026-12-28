@@ -4,13 +4,14 @@
 globalThis.ClankerOfficeDesignProtocol = Object.freeze({
     HOST: 'com.clanker.office_design',
     NATIVE: Object.freeze({
-        floors: 'floors',
-        send: 'send',
-        batch: 'batch',
-        file: 'file',
+        floors: 'floors.list',
+        send: 'browser.send',
+        batch: 'browser.batch',
+        file: 'ticket.file',
         status: 'status',
-        voice: 'voice',
-        voiceStop: 'voice_stop',
+        voiceStart: 'voice.start',
+        voiceStop: 'voice.stop',
+        voice: 'voice', // The text of a recording, its end, or its error.
         error: 'error',
     }),
     STATUS: Object.freeze({

@@ -141,9 +141,9 @@ def one_comment(manifest, run, env, state):
             assert message["type"] != "error", message
             return message
 
-        send({"type": "floors"})
+        send({"type": "floors.list"})
         [floor] = receive()["floors"]
-        send({"type": "send", "nonce": "00000000-0000-0000-0000-000000000001", "floor": floor["id"],
+        send({"type": "browser.send", "nonce": "00000000-0000-0000-0000-000000000001", "floor": floor["id"],
               "path": floor["path"], "prompt": "Make it red", "url": "https://example.com/",
               "target": {"selector": "button", "text": "Buy", "html": "<button>Buy</button>", "html_length": 20}})
         status = receive()
