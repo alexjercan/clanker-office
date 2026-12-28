@@ -276,6 +276,22 @@ fn tags_scroll(stage: &mut Stage) {
     stage.steps.push(Step::Text(more));
 }
 
+fn tags_list(stage: &mut Stage) {
+    tagged(stage);
+    stage.press("Tags");
+    stage.steps.push(Step::Text("s"));
+    stage.key(Key::KEY_DOWN);
+}
+
+fn tags_list_small(stage: &mut Stage) {
+    tagged_small(stage);
+    let many = ["ui-chat", "ui-mail", "ui-room", "ui-work"];
+    stage.sort(12, TodoPriority::Low, &many);
+    stage.press(TITLE);
+    stage.key(Key::KEY_TAB);
+    stage.steps.push(Step::Text("u"));
+}
+
 fn tagged_small(stage: &mut Stage) {
     tagged(stage);
     stage.steps.push(Step::Resize(640, 360));
@@ -319,6 +335,8 @@ pub const TAG_SCENES: &[Scene] = themes! {
     "v2-whiteboard-filter-many", filter_many, TEAM;
     "v2-whiteboard-assignee", assignee, TEAM;
     "v2-whiteboard-tags-grow", tags_grow, TEAM;
+    "v2-whiteboard-tags-list", tags_list, TEAM;
+    "v2-whiteboard-small-tags-list", tags_list_small, TEAM;
     "v2-whiteboard-tags-scroll", tags_scroll, TEAM;
     "v2-whiteboard-small", tagged_small, TEAM;
     "v2-whiteboard-small-tags", tags_small, TEAM;

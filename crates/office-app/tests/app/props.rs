@@ -425,6 +425,158 @@ fn the_form_changes_the_priority_and_the_tags() {
     assert!(!desktop.shows("a.b"));
 }
 
+/// The form of "Release" has no tags. The board has bug, debug, docs, ui and ui-old.
+fn typing_a_tag(floor: &Arc<FakeFloor>) -> Desktop {
+    update(
+        floor,
+        id(3),
+        sort(TodoPriority::Low, &["debug", "docs", "ui-old"]),
+    );
+    let mut desktop = Desktop::new(std::slice::from_ref(floor));
+    desktop.open(&PropKind::Whiteboard);
+    desktop.press("To-do", "Release");
+    desktop.press("Tags", "");
+    desktop
+}
+
+#[test]
+fn the_field_offers_the_known_tags() {
+    let floor = tagged();
+    let mut desktop = typing_a_tag(&floor);
+    assert!(desktop.items("Suggestion").is_empty());
+    desktop.write("BU");
+    assert_eq!(desktop.items("Suggestion"), ["bug", "debug"]);
+    desktop.key(Key::KEY_ENTER);
+    assert_eq!(desktop.items("Remove tag"), ["bug"]);
+    assert!(desktop.items("Suggestion").is_empty());
+    // The to-do has this tag now.
+    desktop.write("bu");
+    assert_eq!(desktop.items("Suggestion"), ["debug"]);
+    desktop.key(Key::KEY_BACKSPACE);
+    desktop.key(Key::KEY_BACKSPACE);
+    assert!(desktop.items("Suggestion").is_empty());
+
+    // The arrows stop at the ends, and Tab takes the tag and keeps the focus.
+    desktop.write("u");
+    assert_eq!(desktop.items("Suggestion"), ["ui", "ui-old", "debug"]);
+    for _ in 0..5 {
+        desktop.key(Key::KEY_DOWN);
+    }
+    desktop.key(Key::KEY_UP);
+    desktop.key(Key::KEY_TAB);
+    assert_eq!(desktop.items("Remove tag"), ["bug", "ui-old"]);
+    desktop.write("do");
+    desktop.press("Suggestion", "docs");
+    assert_eq!(desktop.items("Remove tag"), ["bug", "docs", "ui-old"]);
+    floor.take_commands();
+    desktop.press("Save", "");
+    let tags = ["bug", "docs", "ui-old"].map(str::to_owned).to_vec();
+    let fields = TodoFields {
+        tags: Some(tags),
+        ..TodoFields::default()
+    };
+    let change = TodoChange::Update { id: id(1), fields };
+    assert_eq!(floor.take_commands(), [Command::Todo(change)]);
+}
+
+#[test]
+fn a_new_tag_does_not_need_the_list() {
+    let floor = tagged();
+    let mut desktop = typing_a_tag(&floor);
+    desktop.write("new");
+    assert!(desktop.items("Suggestion").is_empty());
+    desktop.key(Key::KEY_ENTER);
+    // A comma and a space take the text and not the row.
+    desktop.write("b,do ");
+    // No tag starts with this text, so Enter takes the text too.
+    desktop.write("ebu");
+    assert_eq!(desktop.items("Suggestion"), ["debug"]);
+    desktop.key(Key::KEY_ENTER);
+    assert_eq!(desktop.items("Remove tag"), ["b", "do", "ebu", "new"]);
+    desktop.write("ebu");
+    desktop.key(Key::KEY_DOWN);
+    desktop.key(Key::KEY_ENTER);
+    assert!(desktop.items("Remove tag").contains(&"debug"));
+}
+
+#[test]
+fn escape_and_a_click_close_the_list_of_tags() {
+    let floor = tagged();
+    let mut desktop = typing_a_tag(&floor);
+    desktop.write("b");
+    desktop.key(Key::KEY_ESCAPE);
+    assert!(desktop.has_window() && desktop.items("Suggestion").is_empty());
+    // The text stays, and the next character opens the list again.
+    desktop.write("u");
+    assert_eq!(desktop.items("Suggestion"), ["bug", "debug"]);
+    desktop.press("Title", "");
+    assert!(desktop.items("Suggestion").is_empty());
+    desktop.press("Tags", "");
+    assert!(desktop.items("Suggestion").is_empty());
+    desktop.write("g");
+    assert_eq!(desktop.items("Suggestion"), ["bug", "debug"]);
+    desktop.press("X", "");
+    assert!(!desktop.has_window());
+    desktop.open(&PropKind::Whiteboard);
+    assert!(desktop.items("Suggestion").is_empty());
+    desktop.key(Key::KEY_ESCAPE);
+    assert!(!desktop.has_window());
+}
+
+#[test]
+fn the_list_of_tags_covers_the_controls_behind_it() {
+    let floor = tagged();
+    let mut desktop = typing_a_tag(&floor);
+    desktop.size = (640, 360);
+    desktop.frame();
+    // The form scrolls to the field.
+    desktop.press("Title", "");
+    desktop.key(Key::KEY_TAB);
+    desktop.write("u");
+    desktop.press("Suggestion", "debug");
+    assert_eq!(desktop.items("Remove tag"), ["debug"]);
+    desktop.write("ui");
+    assert_eq!(desktop.items("Suggestion"), ["ui", "ui-old"]);
+}
+
+#[test]
+fn the_list_of_tags_never_covers_the_field() {
+    let floor = tagged();
+    let many = ["u1", "u2", "u3", "u4", "u5", "u6", "u7", "u8"];
+    update(&floor, id(3), sort(TodoPriority::Low, &many));
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open(&PropKind::Whiteboard);
+    desktop.press("To-do", "Release");
+    desktop.size = (640, 360);
+    desktop.frame();
+    desktop.press("Title", "");
+    desktop.key(Key::KEY_TAB);
+    desktop.write("u");
+    let sees_the_field = |desktop: &Desktop| {
+        let field = desktop.control("Tags", "").unwrap();
+        let shown = desktop.items("Suggestion");
+        assert!(!shown.is_empty());
+        for tag in shown {
+            let row = desktop.control("Suggestion", tag).unwrap();
+            let is_apart = row.bottom() <= field.y || row.y >= field.bottom();
+            assert!(is_apart, "{tag} at {row:?} covers {field:?}");
+        }
+        field
+    };
+    // The selected row stays in the shorter list.
+    for tag in many {
+        sees_the_field(&desktop);
+        assert!(desktop.items("Suggestion").contains(&tag), "{tag}");
+        desktop.key(Key::KEY_DOWN);
+    }
+    // Tab scrolled the form to its end. The list goes with the field to the top and back.
+    for wheel in [1.0, 1.0, -1.0] {
+        let field = sees_the_field(&desktop);
+        desktop.wheel(field.center(), wheel);
+        assert_ne!(sees_the_field(&desktop).y, field.y);
+    }
+}
+
 #[test]
 fn the_tags_grow_to_three_rows_and_scroll() {
     let floor = tagged();

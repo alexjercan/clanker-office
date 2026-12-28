@@ -1,5 +1,7 @@
 //! A box that shows a value, and the list that opens below it: for one choice, or for several.
 
+use std::ops::RangeInclusive;
+
 use super::canvas::Rect;
 use super::controls::{FIELD_PAD, LIST_BAR_SPACE};
 use super::scroll::{Bar, Drag};
@@ -8,6 +10,8 @@ use crate::input::Key;
 
 const ROWS: usize = 8;
 const LEADING: i32 = 2;
+/// The same for a list that opens while the user types.
+const TYPING_LEADING: i32 = 6;
 const ON: &str = "[x]";
 const OFF: &str = "[ ]";
 /// The name of the rows for a click.
@@ -157,7 +161,55 @@ impl Menu {
     }
 }
 
+/// The top and the number of rows of a list: below `place` if all rows fit there, or above it. If they fit on
+/// no side, the list is on the side with more space.
+fn beside(
+    place: Rect,
+    area: Rect,
+    step: i32,
+    border: i32,
+    rows: RangeInclusive<usize>,
+) -> (f32, usize) {
+    let (least, most) = rows.into_inner();
+    let below = place.bottom() + border as f32;
+    let fitting = |space: f32| ((space as i32 - 2 * border) / step).max(0) as usize;
+    let (under, over) = (fitting(area.bottom() - below), fitting(place.y - area.y));
+    if under >= most || under >= over {
+        (below, under.clamp(least, most))
+    } else {
+        let shown = over.clamp(least, most);
+        (place.y - (shown as i32 * step + 2 * border) as f32, shown)
+    }
+}
+
 impl Ui {
+    /// The height of a row in a list that opens while the user types.
+    pub fn typing_step(&self) -> i32 {
+        self.line + TYPING_LEADING
+    }
+
+    /// Draw the box of such a list next to `place`, and never over it. Returns the box and its number of
+    /// rows: the last of `rows`, or less if `area` has no space for them, but not less than the first.
+    pub fn typing_box(
+        &mut self,
+        place: Rect,
+        area: Rect,
+        columns: i32,
+        rows: RangeInclusive<usize>,
+    ) -> (Rect, usize) {
+        let width = ((columns * self.cell) as f32).min(area.width);
+        let (y, shown) = beside(place, area, self.typing_step(), self.border, rows);
+        let popup = Rect::new(
+            place.x.min(area.right() - width),
+            y,
+            width,
+            (shown as i32 * self.typing_step() + 2 * self.border) as f32,
+        );
+        let (border, fill) = (self.theme.border_active, self.theme.button);
+        self.bordered(popup, border, fill);
+        (popup, shown)
+    }
+
     /// The box with the value. Returns true for a click that must open the list.
     pub fn select_box(
         &mut self,
@@ -228,5 +280,31 @@ impl Ui {
         }
         *first = (*first).clamp(0, (count - visible).max(0));
         visible
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_is_beside_its_place() {
+        let area = Rect::new(0.0, 100.0, 200.0, 200.0);
+        let list = |y, rows| {
+            let place = Rect::new(0.0, y, 200.0, 20.0);
+            let (top, shown) = beside(place, area, 25, 2, rows);
+            let bottom = top + (shown as i32 * 25 + 4) as f32;
+            assert!(bottom <= place.y || top >= place.bottom());
+            (top, shown)
+        };
+        // All rows fit below, or only above.
+        assert_eq!(list(110.0, 1..=6), (132.0, 6));
+        assert_eq!(list(270.0, 1..=6), (116.0, 6));
+        // They fit on no side.
+        assert_eq!(list(160.0, 1..=6), (182.0, 4));
+        assert_eq!(list(220.0, 1..=6), (116.0, 4));
+        // The smallest list does not cover the place either.
+        let low = Rect::new(0.0, 100.0, 200.0, 20.0);
+        assert_eq!(beside(low, low, 25, 2, 2..=6), (122.0, 2));
     }
 }

@@ -798,6 +798,17 @@ removes the last one. The field grows to 3 rows of tags, and then it scrolls. A 
 stays in the field, and the message line has the reason until the user corrects the tag. Save
 also takes a tag without its end.
 
+While the user types a tag, a list below the field shows the tags of all to-dos that fit: first those
+that start with the text, then those that have it inside. It does not have the tags of this to-do. The
+look is the same as for the `@` list of a ticket, with at most 6 rows. If there is no space below, the
+list is above the field. If the rows fit on no side, the list is on the side with more space and has
+fewer rows. It never covers the field.
+
+- The first tag that starts with the text is selected. Enter, Tab or a click takes a tag.
+- If the tags only have the text inside, none is selected, and Enter adds the text as a new tag. A
+  space or a comma always adds the text.
+- Escape or a click outside closes the list. Without a tag that fits, there is no list.
+
 | Editor state | Buttons |
 | --- | --- |
 | No change | "Delete...", "Add subtask", and Save (disabled) |
@@ -1486,6 +1497,7 @@ reply or a ticket, and the details of a call in the Machine Inspector.
 | Forms | Tab | Next field |
 | Whiteboard | Enter in the title | Save or add |
 | Whiteboard | Space, comma, Enter in the tags | Add the tag |
+| List of tags | Up, Down, Enter, Tab, Escape | Move, take the tag, close the list only |
 | Whiteboard | Backspace in the empty field of the tags | Remove the last tag |
 | Ticket form, reply | `@` after a space or at the start of a line | List of files |
 | List of files | Up, Down, Enter, Tab, Escape | Move, insert, close the list only |

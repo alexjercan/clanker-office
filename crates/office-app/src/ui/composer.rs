@@ -45,8 +45,6 @@ const BEFORE_MENTION: &str = "([{\"'";
 const LINK_MIDDLE: &str = "](";
 const MENTION_COLUMNS: i32 = 34;
 const MENTION_ROWS: usize = 6;
-/// Between two rows of the list.
-const MENTION_LEADING: i32 = 6;
 
 #[derive(Clone, Debug)]
 enum Source {
@@ -837,24 +835,11 @@ impl Composer {
             return None;
         };
         let mention = self.mention.as_mut()?;
-        let step = ui.line + MENTION_LEADING;
-        let shown = choices.len().min(MENTION_ROWS + 1);
-        let height = (shown as i32 * step + 2 * ui.border) as f32;
-        let width = ((MENTION_COLUMNS * ui.cell) as f32).min(area.width);
-        let below = sign.bottom() + ui.border as f32;
-        let popup = Rect::new(
-            sign.x.min(area.right() - width),
-            if below + height > area.bottom() {
-                (sign.y - height).max(area.y)
-            } else {
-                below
-            },
-            width,
-            height,
-        );
+        let step = ui.typing_step();
+        let most = choices.len().min(MENTION_ROWS + 1);
+        // The selected file and the last choice need a row.
+        let (popup, shown) = ui.typing_box(sign, area, MENTION_COLUMNS, most.min(2)..=most);
         mention.area = Some(popup);
-        let (border, fill) = (ui.theme.border_active, ui.theme.button);
-        ui.bordered(popup, border, fill);
         let rows = popup.shrink(ui.border as f32);
         // The last choice is always visible, and the selected one too.
         let files = choices.len() - 1;

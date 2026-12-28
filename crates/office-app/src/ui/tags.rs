@@ -9,7 +9,7 @@ use super::controls::{FIELD_PAD, LIST_BAR_SPACE, Pill};
 use super::editor::{Editor, FIELD_PADDING};
 use super::scroll::Drag;
 use super::{ELLIPSIS, Ui, columns};
-use crate::input::Key;
+use crate::input::{HiddenPointer, Key};
 
 /// A row of a list has at most this number of tags.
 const TAGS_IN_ROW: usize = 2;
@@ -19,6 +19,10 @@ const REMOVE: &str = "x";
 /// The name of the control that removes a tag.
 const REMOVE_TAG: &str = "Remove tag";
 const HINT: &str = "Add a tag";
+/// The name of the rows in the list of known tags.
+const SUGGESTION: &str = "Suggestion";
+const SUGGESTION_ROWS: usize = 6;
+const SUGGESTION_COLUMNS: i32 = 24;
 
 fn look(ui: &Ui, is_dim: bool) -> Pill {
     let theme = &ui.theme;
@@ -130,6 +134,40 @@ fn take_tags(text: &mut String, tags: &mut Vec<String>, all: bool) -> Result<boo
     Ok(found)
 }
 
+/// The known tags for a text: first those that start with it, then those that have it inside. The number is
+/// that of the first kind.
+fn suggestions<'a>(
+    text: &str,
+    known: &BTreeSet<&'a str>,
+    tags: &[String],
+) -> (Vec<&'a str>, usize) {
+    if text.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let text = text.to_ascii_lowercase();
+    let new = known.iter().copied();
+    let new = new.filter(|tag| tag.contains(&text) && !tags.iter().any(|own| own == tag));
+    let (mut fitting, inside): (Vec<_>, Vec<_>) = new.partition(|tag| tag.starts_with(&text));
+    let count = fitting.len();
+    fitting.extend(inside);
+    (fitting, count)
+}
+
+/// The open list of known tags.
+#[derive(Clone, Debug, Default)]
+struct Suggestions {
+    /// The row that Enter takes. Without one, Enter adds the text as it is.
+    selected: Option<usize>,
+    /// Where the last frame drew it. A new list has no place.
+    area: Option<Rect>,
+}
+
+/// The input that the open list took before the controls behind it.
+pub struct Held {
+    choice: Option<String>,
+    pointer: Option<HiddenPointer>,
+}
+
 /// The state of the field.
 #[derive(Clone, Debug, Default)]
 pub struct TagField {
@@ -142,6 +180,9 @@ pub struct TagField {
     drag: Drag,
     /// The pointer is over the field, and the wheel moves its rows.
     pub takes_wheel: bool,
+    list: Option<Suggestions>,
+    /// The field, from the place of the text. `None` if the text is not visible.
+    text_place: Option<Rect>,
 }
 
 /// The parts of the field in a width.
@@ -194,6 +235,132 @@ impl TagField {
         !self.text.trim().is_empty()
     }
 
+    /// Close the list of known tags. Returns false if it is not open.
+    pub fn close_list(&mut self) -> bool {
+        self.list.take().is_some()
+    }
+
+    /// Call it before the controls that the list can cover. The list takes its input first.
+    pub fn hold(&mut self, ui: &mut Ui, known: &BTreeSet<&str>, tags: &[String]) -> Held {
+        let (choices, _) = suggestions(&self.text, known, tags);
+        let choice = self.take_list_keys(ui, &choices).map(str::to_owned);
+        let list = self.list.as_ref().and_then(|list| list.area);
+        let is_over = ui.accept && list.is_some_and(|list| list.contains(ui.input.mouse()));
+        let pointer = is_over.then(|| ui.input.take_pointer());
+        Held { choice, pointer }
+    }
+
+    fn take_list_keys<'a>(&mut self, ui: &mut Ui, choices: &[&'a str]) -> Option<&'a str> {
+        let list = self.list.as_mut().filter(|_| ui.accept)?;
+        let last = choices.len().checked_sub(1)?;
+        let input = &mut ui.input;
+        if input.take_key(Key::KEY_DOWN) {
+            list.selected = Some(list.selected.map_or(0, |selected| (selected + 1).min(last)));
+        }
+        if input.take_key(Key::KEY_UP) {
+            list.selected = Some(list.selected.map_or(last, |row| row.saturating_sub(1)));
+        }
+        let selected = *choices.get(list.selected?)?;
+        let keys = [Key::KEY_ENTER, Key::KEY_KP_ENTER, Key::KEY_TAB];
+        let takes = keys.map(|key| input.take_key(key)).contains(&true);
+        takes.then_some(selected)
+    }
+
+    /// Call it after these controls. The list stays in `area`. Returns true if the user took a tag.
+    pub fn release(
+        &mut self,
+        ui: &mut Ui,
+        known: &BTreeSet<&str>,
+        tags: &mut Vec<String>,
+        area: Rect,
+        held: Held,
+    ) -> bool {
+        if let Some(pointer) = held.pointer {
+            ui.input.give_pointer(pointer);
+        }
+        let clicked = self.draw_list(ui, known, tags, area);
+        let Some(tag) = held.choice.or(clicked) else {
+            return false;
+        };
+        self.list = None;
+        self.text.clear();
+        self.is_wrong = false;
+        tags.push(tag);
+        tags.sort();
+        // The next frame stops at the last row.
+        self.first = tags.len() as i32;
+        true
+    }
+
+    /// Returns the tag of a click.
+    fn draw_list(
+        &mut self,
+        ui: &mut Ui,
+        known: &BTreeSet<&str>,
+        tags: &[String],
+        area: Rect,
+    ) -> Option<String> {
+        let (choices, _) = suggestions(&self.text, known, tags);
+        let list = self.list.as_mut()?;
+        let Some(place) = self.text_place else {
+            // The next frame shows the text of a new list.
+            if list.area.is_some() {
+                self.list = None;
+            }
+            return None;
+        };
+        if choices.is_empty() || !self.editor.focused {
+            self.list = None;
+            return None;
+        }
+        let most = choices.len().min(SUGGESTION_ROWS);
+        let (popup, shown) = ui.typing_box(place, area, SUGGESTION_COLUMNS, 1..=most);
+        list.area = Some(popup);
+        let rows = popup.shrink(ui.border as f32);
+        let step = ui.typing_step();
+        // The selected row is always visible.
+        let first = (list.selected.unwrap_or(0) + 1).saturating_sub(shown);
+        let mut clicked = None;
+        for (row, (index, tag)) in choices
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(shown)
+            .enumerate()
+        {
+            let place = Rect {
+                y: rows.y + (row as i32 * step) as f32,
+                height: step as f32,
+                ..rows
+            };
+            if list.selected == Some(index) || ui.hovers(place) {
+                let color = ui.theme.accent;
+                ui.fill(place, color);
+            }
+            let text = Rect {
+                x: place.x + FIELD_PAD as f32,
+                width: place.width - (2 * FIELD_PAD) as f32,
+                ..place
+            };
+            let color = ui.theme.text;
+            ui.label(tag, text, color);
+            if ui.is_clicked(SUGGESTION, tag, place) {
+                clicked = Some((*tag).to_owned());
+            }
+        }
+        clicked
+    }
+
+    /// The user typed. A tag that only has the text inside is not selected, so that Enter still adds a new
+    /// tag.
+    fn open_list(&mut self, known: &BTreeSet<&str>, tags: &[String]) {
+        let (choices, starting) = suggestions(&self.text, known, tags);
+        self.list = (!choices.is_empty()).then(|| Suggestions {
+            selected: (starting > 0).then_some(0),
+            area: None,
+        });
+    }
+
     /// Add the tag that the user typed.
     pub fn finish(&mut self, tags: &mut Vec<String>) -> Result<bool, TodoError> {
         self.take(tags, true)
@@ -220,6 +387,7 @@ impl TagField {
         &mut self,
         ui: &mut Ui,
         name: &str,
+        known: &BTreeSet<&str>,
         tags: &mut Vec<String>,
         area: Rect,
     ) -> Result<bool, TodoError> {
@@ -267,6 +435,12 @@ impl TagField {
             width: input.width + FIELD_PADDING as f32,
             ..input
         };
+        let is_shown = (first..first + parts.shown()).contains(&parts.input.0);
+        self.text_place = (is_shown && ui.is_visible(input.center())).then_some(Rect {
+            y: area.y,
+            height: area.height,
+            ..input
+        });
         let before = self.text.clone();
         let removes_last = ui.accept
             && self.editor.focused
@@ -292,7 +466,9 @@ impl TagField {
             reveals = true;
             self.text.make_ascii_lowercase();
             let was_wrong = self.is_wrong;
+            self.list = None;
             changed = self.take(tags, enters)?;
+            self.open_list(known, tags);
             if was_wrong && !changed {
                 // The last tag is not finished, but it can still be the wrong one.
                 self.is_wrong = !self.text.is_empty() && check_tag(&self.text).is_err();
@@ -340,6 +516,22 @@ fn draw_chip(ui: &mut Ui, tag: &str, row: Rect, columns: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tags_that_start_with_the_text_come_first() {
+        let known = BTreeSet::from(["bug", "debug", "docs", "ui", "ui-old"]);
+        let find = |text: &str, tags: &[&str]| {
+            let tags: Vec<_> = tags.iter().map(|&tag| tag.to_owned()).collect();
+            suggestions(text, &known, &tags)
+        };
+        assert_eq!(find("bu", &[]), (vec!["bug", "debug"], 1));
+        assert_eq!(find("DO", &[]), (vec!["docs"], 1));
+        assert_eq!(find("ebu", &[]), (vec!["debug"], 0));
+        assert_eq!(find("ui", &[]), (vec!["ui", "ui-old"], 2));
+        assert_eq!(find("ui", &["ui"]), (vec!["ui-old"], 1));
+        assert_eq!(find("new", &[]), (vec![], 0));
+        assert_eq!(find("", &[]), (vec![], 0));
+    }
 
     #[test]
     fn a_row_has_two_tags_or_the_sign_for_more() {

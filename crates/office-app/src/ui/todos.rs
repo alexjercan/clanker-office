@@ -246,6 +246,12 @@ pub fn status_color(ui: &Ui, status: TodoStatus) -> Color {
     }
 }
 
+/// The tags of all to-dos. A tag can come several times.
+fn known_tags(tree: &TodoTree) -> impl Iterator<Item = &str> {
+    let tags = tree.iter().flat_map(|todo| &todo.record.tags);
+    tags.map(String::as_str)
+}
+
 fn tasks_below(tree: &TodoTree, root: &Todo) -> usize {
     let rest = tree.walk().skip_while(|todo| todo.id() != root.id());
     rest.skip(1)
@@ -310,7 +316,8 @@ impl Board {
     /// Answer an open question about a deletion with No, or close a list. Returns false if there is none.
     pub fn keep(&mut self) -> bool {
         let asked = std::mem::take(&mut self.form.confirms_delete);
-        self.menu.take().is_some() || asked
+        let had_list = self.form.tags.close_list();
+        self.menu.take().is_some() || asked || had_list
     }
 
     /// Show a to-do. Returns false if the form has changes that are not saved.
@@ -340,6 +347,7 @@ impl Board {
     /// Another window opens. An open question is then answered with no. Changes that are not saved stay here.
     pub fn leave(&mut self) -> Self {
         self.form.confirms_delete = false;
+        self.form.tags.close_list();
         self.menu = None;
         self.clone()
     }
@@ -392,6 +400,9 @@ impl Board {
         } else {
             HIDE_COMPLETED
         };
+        let known: BTreeSet<&str> = known_tags(&tree).collect();
+        let form = &mut self.form;
+        let held = form.tags.hold(ui, &known, &form.fields.tags);
         let toggle = Rect {
             x: add.right() + gap,
             width: ui.button_width(filter) as f32,
@@ -430,7 +441,11 @@ impl Board {
         // A click in the list can change the to-dos.
         frame.body = form;
         let view = place.floor.view();
-        let assignee_box = self.draw_form(ui, &view.todos, &mut frame);
+        let assignee_box = self.draw_form(ui, &view.todos, &known, &mut frame);
+        let Form { tags, fields, .. } = &mut self.form;
+        if tags.release(ui, &known, &mut fields.tags, form, held) {
+            frame.message.clear();
+        }
         if menu_was_open {
             ui.accept = accept;
             let screen = Rect {
@@ -491,11 +506,11 @@ impl Board {
             return;
         };
         // A chosen tag can be gone from all to-dos.
-        let used = tree.iter().flat_map(|todo| &todo.record.tags);
-        let tags: BTreeSet<&String> = used.chain(&self.filter.tags).collect();
+        let chosen = self.filter.tags.iter().map(String::as_str);
+        let tags: BTreeSet<&str> = known_tags(tree).chain(chosen).collect();
         let names: Vec<_> = tags
             .iter()
-            .map(|tag| (tag.as_str(), self.filter.tags.contains(*tag)))
+            .map(|&tag| (tag, self.filter.tags.contains(tag)))
             .collect();
         let answer = menu.update_many(ui, ALL_TAGS, &names, area, screen);
         if let Some(picked) = answer.picked {
@@ -652,7 +667,13 @@ impl Board {
     }
 
     /// Returns the box of the agent if there is a form.
-    fn draw_form(&mut self, ui: &mut Ui, tree: &TodoTree, frame: &mut Frame) -> Option<Rect> {
+    fn draw_form(
+        &mut self,
+        ui: &mut Ui,
+        tree: &TodoTree,
+        known: &BTreeSet<&str>,
+        frame: &mut Frame,
+    ) -> Option<Rect> {
         let area = frame.body;
         let todo = self.form.selected().and_then(|id| tree.get(id));
         if todo.is_none() && self.form.selected().is_some() {
@@ -792,7 +813,7 @@ impl Board {
         draw_label(ui, TAGS, &mut space);
         let row = take_row(&mut space, tags_height, gap);
         let tags = &mut self.form.tags;
-        match tags.update(ui, TAGS, &mut fields.tags, row) {
+        match tags.update(ui, TAGS, known, &mut fields.tags, row) {
             Ok(false) => {}
             Ok(true) => frame.message.clear(),
             Err(error) => frame.message.error(error.to_string()),
