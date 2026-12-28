@@ -271,8 +271,7 @@ pub trait FloorHost: Send + Sync {
     fn start_job(
         &self,
         agent: AgentId,
-        argv: Vec<String>,
-        timeout_seconds: u32,
+        request: crate::rack::AgentJobRequest,
         todo: Option<TodoId>,
     ) -> Result<JobView, String>;
     fn jobs(&self, agent: AgentId) -> Vec<JobView>;

@@ -26,3 +26,7 @@ mod works;
 
 pub use office::{FLOOR_LIMIT, IDLE_SLEEP, IDLE_SLEEP_VARIABLE, Office, OfficeOptions, idle_sleep};
 pub use settings::Settings;
+
+mod rack_commands;
+mod rack_queue;
+mod rack_store;

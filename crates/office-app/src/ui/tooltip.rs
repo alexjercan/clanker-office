@@ -88,6 +88,8 @@ pub fn state_text(agent: &AgentSummary) -> &'static str {
 /// The state of a job for the user.
 pub fn job_state(job: &JobView) -> &'static str {
     match job.state {
+        JobState::Queued => "queued",
+        JobState::Starting => "starting",
         JobState::Running => "running",
         JobState::Cancelling => "stopping",
         JobState::TimingOut => "timing out",

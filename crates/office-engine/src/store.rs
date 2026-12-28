@@ -328,12 +328,16 @@ pub(crate) fn open(
         live.push(Agent::load(record, transcript, texts));
     }
     prepare(&folder, &mut live, &mut notices);
+    let (rack, jobs) = crate::rack_store::Rack::open(&folder, &mut live);
+    notices.extend(rack.commands_error.iter().cloned());
+    notices.extend(rack.jobs_error.iter().cloned());
     let settings = FloorSettings::load(&folder);
     // A damaged file stays until the user changes the setting.
     texts.extend(settings_texts(&settings.value));
     let saved_todos = todos.save();
     Ok(Found::Ready(Box::new(Opened {
         loaded: Loaded {
+            rack,
             file,
             todos,
             mails: mails.list.clone(),
@@ -349,6 +353,7 @@ pub(crate) fn open(
             transcripts,
             printer.copies,
             OnDisk {
+                jobs,
                 floor: saved,
                 todos: saved_todos,
                 files,

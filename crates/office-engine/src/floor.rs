@@ -58,7 +58,6 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::copies::Copies;
 use crate::files::{self, Copied, Origin};
-use crate::jobs;
 use crate::saver::Saver;
 use crate::state::{Effect, ProbeKey, SideRequest, StartRequest, State};
 use crate::store::Opened;
@@ -95,6 +94,7 @@ struct ResumeUpdate {
 /// What is the same for all floors.
 #[derive(Clone)]
 pub(crate) struct Common {
+    pub scheduler: Arc<crate::rack_queue::Scheduler>,
     pub folders: Folders,
     pub resume: ResumeFile,
     pub resume_error: Arc<Mutex<Option<String>>>,
@@ -124,7 +124,7 @@ impl Common {
 }
 
 pub(crate) struct Shared {
-    me: Weak<Shared>,
+    pub(crate) me: Weak<Shared>,
     pub id: FloorId,
     pub project: PathBuf,
     pub folder: StateFolder,
@@ -153,6 +153,7 @@ pub(crate) struct Shared {
     pub works: Mutex<Option<Arc<Copies>>>,
     /// One change of a work at a time. Git runs while it is held, so never take it with the lock of the state.
     pub work_turn: Mutex<()>,
+    pub command_turn: Mutex<()>,
     saver: Mutex<Option<JoinHandle<Result<(), String>>>>,
     resume: watch::Sender<ResumeUpdate>,
     resume_saver: Mutex<Option<JoinHandle<()>>>,
@@ -230,6 +231,7 @@ impl Shared {
                 tasks: Mutex::default(),
                 works: Mutex::default(),
                 work_turn: Mutex::default(),
+                command_turn: Mutex::default(),
                 hook_queue,
                 pushed_todos: Mutex::default(),
                 pushed_files: Mutex::default(),
@@ -304,7 +306,7 @@ impl Shared {
         result
     }
 
-    fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+    pub(crate) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
         let mut tasks = lock(&self.tasks);
         // Release the memory of tasks that ended.
         while tasks.try_join_next().is_some() {}
@@ -312,7 +314,7 @@ impl Shared {
     }
 
     /// It ends when the floor closes.
-    fn closed(&self) -> impl Future<Output = ()> + Send + use<> {
+    pub(crate) fn closed(&self) -> impl Future<Output = ()> + Send + use<> {
         let mut stage = self.stage.subscribe();
         async move {
             // An error means that the floor is gone.
@@ -701,6 +703,52 @@ impl Shared {
                     .set_secret(id, &name, value.map(|value| value.0))
             }
         }
+    }
+
+    /// The caller holds work_turn so a new job cannot enter the copy.
+    pub fn stop_copy_jobs(&self, path: &std::path::Path) -> Result<(), String> {
+        use office_core::rack::JobKey;
+
+        let keys = self.with(|state| {
+            let keys: Vec<_> = state
+                .agents()
+                .flat_map(|agent| {
+                    agent.jobs.iter().filter_map(move |job| {
+                        (job.state.is_active()
+                            && job
+                                .folder
+                                .as_ref()
+                                .is_some_and(|folder| folder.starts_with(path)))
+                        .then_some(JobKey {
+                            agent: Some(agent.id),
+                            id: job.id,
+                        })
+                    })
+                })
+                .collect();
+            for key in &keys {
+                let _ = state.stop_rack_job(*key);
+            }
+            keys
+        });
+        let until = Instant::now() + CLOSE_TIME;
+        let mut state = self.lock();
+        while keys.iter().any(|key| {
+            state
+                .rack_job(*key)
+                .is_some_and(|job| job.state.is_active())
+        }) {
+            let remaining = until.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("A background job still uses the work copy.".into());
+            }
+            state = self
+                .saved
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        Ok(())
     }
 
     /// Wait for the disk. It must not run in the thread of the user interface.
@@ -1144,7 +1192,7 @@ impl Shared {
     }
 
     /// Run work that waits for the disk on another thread.
-    fn answer_later<T: Send + 'static>(
+    pub(crate) fn answer_later<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Self) -> Result<T, String> + Send + 'static,
     ) -> Receiver<Result<T, String>> {
@@ -1349,6 +1397,44 @@ impl FloorApi for Shared {
         self.lock().job_output_since(agent, job, known)
     }
 
+    fn rack_commands(&self) -> Result<Vec<office_core::rack::CommandRow>, String> {
+        self.lock().command_rows()
+    }
+
+    fn rack_jobs(&self) -> Vec<office_core::rack::RackJob> {
+        self.lock().rack_jobs()
+    }
+
+    fn save_command(
+        &self,
+        id: Option<office_core::ids::CommandId>,
+        form: office_core::rack::CommandForm,
+    ) -> Receiver<Result<office_core::ids::CommandId, String>> {
+        self.answer_later(move |floor| floor.save_rack_command(id, form))
+    }
+
+    fn delete_command(&self, id: office_core::ids::CommandId) -> Receiver<Result<(), String>> {
+        self.answer_later(move |floor| floor.delete_rack_command(id))
+    }
+
+    fn start_command(&self, id: office_core::ids::CommandId) -> Receiver<Result<JobId, String>> {
+        self.answer_later(move |floor| floor.start_rack_command(id))
+    }
+
+    fn rack_stop(&self, key: office_core::rack::JobKey) -> Result<JobView, String> {
+        self.with(|state| state.stop_rack_job(key))
+    }
+
+    fn rack_delete(&self, key: office_core::rack::JobKey) -> Result<(), String> {
+        self.with(|state| state.remove_rack_job(key))
+    }
+
+    fn rack_output(&self, key: office_core::rack::JobKey, known: Option<u64>) -> Option<JobOutput> {
+        let state = self.lock();
+        let job = state.rack_job(key)?;
+        (known != Some(job.view().output_revision)).then(|| job.tail.output())
+    }
+
     fn job_log(&self, agent: AgentId, job: JobId) -> Option<PathBuf> {
         self.lock().job_output(agent, job).ok()?;
         Some(self.folder.file(&job_log_file(agent, job)))
@@ -1550,25 +1636,10 @@ impl FloorHost for Shared {
     fn start_job(
         &self,
         agent: AgentId,
-        argv: Vec<String>,
-        timeout_seconds: u32,
+        request: office_core::rack::AgentJobRequest,
         todo: Option<TodoId>,
     ) -> Result<JobView, String> {
-        let folder = match todo {
-            Some(todo) => self.job_folder(todo)?,
-            None => self.project.clone(),
-        };
-        let timeout = Duration::from_secs(timeout_seconds.into());
-        let _runtime = self.common.runtime.enter();
-        match jobs::start(self, agent, &argv, timeout, &folder) {
-            Ok((run, view)) => {
-                if let Some(me) = self.me.upgrade() {
-                    self.spawn(jobs::run(me, run));
-                }
-                Ok(view)
-            }
-            Err(result) => result,
-        }
+        self.start_agent_job(agent, request, todo)
     }
 
     fn jobs(&self, agent: AgentId) -> Vec<JobView> {

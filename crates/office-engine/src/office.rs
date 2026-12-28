@@ -137,11 +137,15 @@ impl Office {
             }
             Err(error) => registry.notices.push(format!("{READ_FAILED}\n{error}")),
         }
+        let scheduler = Arc::new(crate::rack_queue::Scheduler::new(1, None));
+        let detection = Arc::clone(&scheduler);
+        runtime.spawn_blocking(move || detection.detect());
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| {
             let office = me.clone();
             Inner {
                 me: me.clone(),
                 common: Common {
+                    scheduler,
                     folders: folders.clone(),
                     resume: ResumeFile::new(folders.clone()),
                     resume_error: Arc::default(),

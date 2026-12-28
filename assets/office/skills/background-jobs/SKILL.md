@@ -6,18 +6,20 @@ description: How to run long commands on the office server rack.
 # Background jobs
 
 Long commands run on the **server rack**. Its lights blink while a job runs.
-Each job belongs to the agent that started it.
+All open floors share the queue. Each agent job belongs to the agent that started it.
 
 ## MCP tools
 
-- `background_start`: Starts an executable and returns a `job_id`. Pass the
-  command as an `argv` array. There is no shell, so use `["bash", "-c", "..."]`
-  for pipes. `timeout_seconds` is optional. The default is one hour. The job
-  starts in the project folder. With `todo_id` it starts in the separate copy of
+- `background_start`: Queues an executable and returns a `job_id`. Give it a
+  non-empty `description` and pass the command as an `argv` array. There is no shell, so use `["bash", "-c", "..."]`
+  for pipes. Optional `load` is light, medium (default), heavy, or exclusive.
+  Set `gpu` for jobs that need the GPU slot. Optional `priority` is low, normal
+  (default), high, or urgent. `timeout_seconds` defaults to 30 minutes from
+  launch and has a six-hour cap. The job starts in the project folder. With `todo_id` it starts in the separate copy of
   the project for this to-do.
 - `background_list`: Lists your jobs with their state and exit code.
 - `background_output`: Reads the state, exit code, and recent output of a job.
-- `background_stop`: Cancels a running job.
+- `background_stop`: Cancels a queued or running job.
 - `background_delete`: Removes a finished job from your list.
 
 ## Rules

@@ -237,6 +237,13 @@ impl FloorFile {
                     agent.id, agent.name
                 )
             };
+            if agent
+                .jobs
+                .iter()
+                .any(|job| matches!(job.state, JobState::Queued | JobState::Starting))
+            {
+                return Err(error("jobs", "a saved agent job has an unknown state"));
+            }
             if !ids.insert(agent.id) {
                 return Err(error("id", "another agent has this ID"));
             }

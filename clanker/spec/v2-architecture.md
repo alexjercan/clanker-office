@@ -65,6 +65,12 @@ capabilities natively from day one:
   `todos.json`, `tickets.json`, `mail.json` and `printer.json` from per-agent
   append-only JSONL transcript files (`transcripts/agent-<id>.jsonl`), so background turns never rewrite entire
   chat histories and sleeping floors can unload transcript buffers from RAM.
+- **Server Rack:** One application queue admits jobs from all open floors.
+  Capacity estimates use CPU cores, RAM, and one optional GPU slot. The Rack
+  shows jobs of its own floor. Private `commands.json` v1 stores saved
+  commands. `jobs.json` v1 stores user jobs and agent job metadata before any
+  new agent job record goes into `floor.json` v3. A missing sidecar is normal.
+  Restarts mark interrupted jobs and notify their owners when eligible.
 - **Restart state:** The app state directory has `resume.json` (version 1) and
   `resume.lock`. The JSON has a `floors` object keyed by absolute project path.
   Each value is an array of agent IDs with an active harness turn or a queued

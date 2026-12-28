@@ -80,9 +80,14 @@ fn a_todo_has_a_file_and_the_user_edits_it() {
 fn the_user_stops_a_job_at_the_rack() {
     let (world, screen, _app) = office(&[form("Boss", Harness::Copilot, None)]);
     let mcp = wake_boss(&world, &screen, Harness::Copilot);
-    mcp.ok("background_start", json!({"argv": ["sleep", "100"]}));
+    mcp.ok(
+        "background_start",
+        json!({"description": "Keep a Rack job running", "argv": ["sleep", "100"]}),
+    );
     let jobs = || mcp.ok("background_list", json!({})).to_string();
-    assert!(jobs().contains("running"), "{}", jobs());
+    until("the Rack job starts", || {
+        jobs().contains("running").then_some(())
+    });
     screen.click(RACK);
     screen.wait_window();
     sleep(MOMENT);

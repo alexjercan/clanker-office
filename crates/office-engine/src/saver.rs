@@ -30,6 +30,7 @@ pub(crate) struct Saver {
 
 /// The content of the files on the disk.
 pub(crate) struct OnDisk {
+    pub jobs: crate::rack_store::JobsFile,
     pub floor: Vec<u8>,
     pub todos: TodoFile,
     pub files: Arc<FileList>,
@@ -94,6 +95,16 @@ impl Saver {
                 return result;
             }
         }
+        if let Some(jobs) = &snapshot.jobs
+            && jobs != &self.disk.jobs
+        {
+            let previous =
+                office_core::floor::FloorFile::parse(&self.disk.floor).unwrap_or_default();
+            if let Err(error) = self.save_jobs(jobs.before_floor(&self.disk.jobs, &previous)) {
+                result.floor = Some(error);
+                return result;
+            }
+        }
         let floor = snapshot.floor.to_json();
         if floor != self.disk.floor {
             if let Err(error) = self.folder.replace(FLOOR_FILE, &floor) {
@@ -102,6 +113,13 @@ impl Saver {
                 return result;
             }
             self.disk.floor = floor;
+        }
+        if let Some(jobs) = &snapshot.jobs
+            && jobs != &self.disk.jobs
+            && let Err(error) = self.save_jobs(jobs.clone())
+        {
+            result.floor = Some(error);
+            return result;
         }
         // The printer comes before the files that use its IDs. The tickets also use the mails.
         if snapshot.files != self.disk.files {
@@ -199,6 +217,17 @@ impl Saver {
         result
     }
 
+    fn save_jobs(&mut self, jobs: crate::rack_store::JobsFile) -> Result<(), String> {
+        if jobs != self.disk.jobs {
+            let data = serde_json::to_vec(&jobs).map_err(|error| error.to_string())?;
+            self.folder
+                .replace(office_core::rack::JOBS_FILE, &data)
+                .map_err(|error| error.to_string())?;
+            self.disk.jobs = jobs;
+        }
+        Ok(())
+    }
+
     fn save_todos(&mut self, todos: TodoFile) -> Result<(), String> {
         if todos != self.disk.todos {
             self.folder
@@ -261,6 +290,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let folder = |name: &str| StateFolder::create(root.path().join(name)).unwrap();
         let disk = OnDisk {
+            jobs: Default::default(),
             floor: Vec::new(),
             todos: TodoFile::default(),
             files: Arc::default(),
@@ -275,6 +305,7 @@ mod tests {
             disk,
         );
         let snapshot = |mails: &MailList, tickets: &TicketList| Snapshot {
+            jobs: None,
             change: 1,
             floor: FloorFile::default(),
             todos: Arc::new(TodoTree::default()),

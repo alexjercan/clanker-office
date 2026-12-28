@@ -47,7 +47,7 @@ fn no_transcript_log_state_file_or_error_has_a_credential() {
         for (tool, arguments) in [
             (
                 "background_start",
-                json!({"argv": ["sh", "-c", "env; exit 1"]}),
+                json!({"description": "Check environment redaction", "argv": ["sh", "-c", "env; exit 1"]}),
             ),
             ("no_such_tool", json!({})),
             ("todo_get", json!({"id": 99})),

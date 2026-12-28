@@ -12,6 +12,7 @@ use office_core::machine::{
 };
 use office_core::mail::{MailError, Topic, key as mail};
 use office_core::printer::{FileError, FileView, key as file};
+use office_core::rack::{AgentJobRequest, JobLoad, JobProfile, check_description};
 use office_core::ticket::{TicketError, TicketStatus, key as ticket};
 use office_core::todo::{
     TodoChange, TodoError, TodoFields, TodoFilter, TodoPriority, TodoStatus, TodoTree, check_tag,
@@ -62,6 +63,8 @@ const PATHS: &str = "paths";
 const PATH: &str = "path";
 const ARGV: &str = "argv";
 const TIMEOUT: &str = "timeout_seconds";
+const LOAD: &str = "load";
+const GPU: &str = "gpu";
 const JOB: &str = "job_id";
 const STATE: &str = "state";
 const PRESENTED: &str = "presented";
@@ -120,10 +123,14 @@ const SERVER_TOOLS: &[ToolSpec] = &[
             The job wakes only your agent after completion; check it with background_output. \
             A finished job and its output are removed after one hour. \
             Pass the executable and arguments as argv; no shell is added. \
-            The default timeout is one hour. \
+            Describe the job. Default load is medium, priority normal and timeout 30 minutes from launch. \
             With todo_id the job runs in the copy of the project for this to-do, which work_start made.",
         fields: &[
             required(ARGV, Kind::Argv),
+            required(todo::DESCRIPTION, Kind::Text),
+            optional(LOAD, Kind::JobLoad),
+            optional(GPU, Kind::Bool),
+            optional(todo::PRIORITY, Kind::Priority),
             optional(TIMEOUT, Kind::Timeout),
             optional(work::TODO, Kind::Id),
         ],
@@ -775,11 +782,51 @@ fn run_server(
             if argv[0].trim().is_empty() {
                 return Err(format!("Invalid {ARGV}, item 1: the text is empty."));
             }
-            let timeout = arguments.integer(TIMEOUT, MAX_TIMEOUT_SECONDS)?;
-            let timeout = timeout.unwrap_or(DEFAULT_TIMEOUT_SECONDS);
+            let description = need(arguments.text(todo::DESCRIPTION)?, todo::DESCRIPTION)?
+                .trim()
+                .to_owned();
+            check_description(&description)?;
+            let timeout_seconds = arguments
+                .integer(TIMEOUT, MAX_TIMEOUT_SECONDS)?
+                .unwrap_or(DEFAULT_TIMEOUT_SECONDS);
             let todo = arguments.id(work::TODO, TODO_RULE, TodoId::new)?;
-            arguments.finish(&[ARGV, TIMEOUT, work::TODO])?;
-            let job = host.start_job(agent, argv, timeout, todo)?;
+            let load = match arguments.string(LOAD)?.as_deref() {
+                None | Some("medium") => JobLoad::Medium,
+                Some("light") => JobLoad::Light,
+                Some("heavy") => JobLoad::Heavy,
+                Some("exclusive") => JobLoad::Exclusive,
+                _ => return Err("Invalid load. Use light, medium, heavy, or exclusive.".into()),
+            };
+            let gpu = arguments.boolean(GPU)?.unwrap_or_default();
+            let priority = arguments
+                .string(todo::PRIORITY)?
+                .map(|value| value.parse::<TodoPriority>())
+                .transpose()
+                .map_err(|error| error.to_string())?
+                .unwrap_or_default();
+            arguments.finish(&[
+                ARGV,
+                todo::DESCRIPTION,
+                LOAD,
+                GPU,
+                todo::PRIORITY,
+                TIMEOUT,
+                work::TODO,
+            ])?;
+            let job = host.start_job(
+                agent,
+                AgentJobRequest {
+                    description,
+                    argv,
+                    profile: JobProfile {
+                        load,
+                        gpu,
+                        priority,
+                    },
+                    timeout_seconds,
+                },
+                todo,
+            )?;
             Ok(job_json(&job))
         }
         BACKGROUND_LIST => {

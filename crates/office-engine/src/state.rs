@@ -111,6 +111,7 @@ pub(crate) struct Saved {
 
 /// All that the saver writes for one change.
 pub(crate) struct Snapshot {
+    pub jobs: Option<crate::rack_store::JobsFile>,
     pub change: u64,
     pub floor: FloorFile,
     pub todos: Arc<TodoTree>,
@@ -151,6 +152,7 @@ impl Snapshot {
 }
 
 pub(crate) struct State {
+    pub rack: crate::rack_store::Rack,
     pub id: FloorId,
     path: PathBuf,
     /// In the order of the IDs. Agents that leave are also here until the save.
@@ -245,6 +247,7 @@ struct CachedTickets {
 
 /// The state that comes from the disk.
 pub(crate) struct Loaded {
+    pub rack: crate::rack_store::Rack,
     pub file: FloorFile,
     pub todos: TodoTree,
     pub mails: MailList,
@@ -259,6 +262,7 @@ pub(crate) struct Loaded {
 impl State {
     pub fn new(id: FloorId, path: PathBuf, loaded: Loaded, idle_sleep: Duration) -> Self {
         let Loaded {
+            rack,
             file,
             todos,
             mails,
@@ -277,6 +281,7 @@ impl State {
         let questions = agents.iter().filter_map(|agent| agent.question.as_ref());
         let last_question = questions.map(|question| question.id).max();
         let mut state = Self {
+            rack,
             id,
             path: path.clone(),
             agents,
@@ -637,6 +642,7 @@ impl State {
             .collect();
         let agents: Vec<AgentRecord> = self.agents().map(Agent::save).collect();
         Snapshot {
+            jobs: self.rack.snapshot(self.agents()),
             change: self.change,
             floor: FloorFile {
                 version: VERSION,
@@ -777,6 +783,9 @@ impl State {
     /// Stop all work. The queues, the questions and the running jobs stay in the saved state.
     pub fn close(&mut self) -> Vec<JoinHandle<()>> {
         self.closing = true;
+        for job in &mut self.rack.user_jobs {
+            job.interrupt();
+        }
         for id in self.ids() {
             self.release_claim(id);
             self.release_ticket(id);
@@ -826,7 +835,7 @@ impl State {
             .sum();
         FloorWork {
             working_agents: count(|agent| agent.is_working()) as u32, // At most one for each desk.
-            background_jobs: jobs as u32, // At most four for each agent.
+            background_jobs: (jobs + self.rack.active().count()) as u32,
             questions: count(|agent| agent.question.is_some()) as u32,
         }
     }
@@ -834,6 +843,7 @@ impl State {
     /// No process and no work: the floor can go without a loss.
     pub fn is_asleep(&self) -> bool {
         self.effects.is_empty()
+            && self.rack.active().next().is_none()
             && self.agents.iter().all(|agent| {
                 !agent.leaving
                     && agent.session_live.is_none()

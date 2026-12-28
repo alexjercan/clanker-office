@@ -796,6 +796,11 @@ impl Shared {
 
     /// The project has the work, so its copy goes away. It stays if the agent changed it after that.
     fn remove_approved(&self, copies: &Copies, branch: &str) {
+        let path = copies.copy(branch);
+        if let Err(error) = self.stop_copy_jobs(&path) {
+            self.lock().notice(text::copy_not_removed(branch, &error));
+            return;
+        }
         match copies.remove(branch, false) {
             Ok(true) => {}
             Ok(false) => self.lock().notice(text::copy_stays(&copies.copy(branch))),
@@ -815,6 +820,11 @@ impl Shared {
             Err(error) => return self.lock().notice(error),
         };
         for WorkRecord { branch, .. } in works {
+            let path = copies.copy(branch);
+            if let Err(error) = self.stop_copy_jobs(&path) {
+                self.lock().notice(text::copy_not_removed(branch, &error));
+                continue;
+            }
             let removed = copies.remove(branch, true);
             if let Err(error) = removed.and_then(|_| copies.forget(branch)) {
                 self.lock().notice(text::copy_not_removed(branch, &error));

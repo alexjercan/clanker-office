@@ -1136,6 +1136,45 @@ impl FloorApi for FakeFloor {
         (known != Some(output.revision)).then_some(output)
     }
 
+    fn rack_commands(&self) -> Result<Vec<office_core::rack::CommandRow>, String> {
+        Ok(Vec::new())
+    }
+    fn rack_jobs(&self) -> Vec<office_core::rack::RackJob> {
+        Vec::new()
+    }
+    fn save_command(
+        &self,
+        _: Option<office_core::ids::CommandId>,
+        _: office_core::rack::CommandForm,
+    ) -> std::sync::mpsc::Receiver<Result<office_core::ids::CommandId, String>> {
+        unimplemented!("command form belongs to the Server Rack fixture")
+    }
+    fn delete_command(
+        &self,
+        _: office_core::ids::CommandId,
+    ) -> std::sync::mpsc::Receiver<Result<(), String>> {
+        unimplemented!("Server Rack command fixture")
+    }
+    fn start_command(
+        &self,
+        _: office_core::ids::CommandId,
+    ) -> std::sync::mpsc::Receiver<Result<JobId, String>> {
+        unimplemented!("Server Rack command fixture")
+    }
+    fn rack_stop(&self, _: office_core::rack::JobKey) -> Result<office_core::job::JobView, String> {
+        Err("Unknown job.".into())
+    }
+    fn rack_delete(&self, _: office_core::rack::JobKey) -> Result<(), String> {
+        Err("Unknown job.".into())
+    }
+    fn rack_output(
+        &self,
+        _: office_core::rack::JobKey,
+        _: Option<u64>,
+    ) -> Option<office_core::job::JobOutput> {
+        None
+    }
+
     fn job_log(&self, _: AgentId, _: JobId) -> Option<PathBuf> {
         None
     }

@@ -17,6 +17,7 @@ pub mod mail;
 pub mod models;
 pub mod printer;
 pub mod question;
+pub mod rack;
 pub mod recent;
 pub mod repair;
 pub mod resources;

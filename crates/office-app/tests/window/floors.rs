@@ -52,7 +52,7 @@ const YES_EVICT: (u32, u32) = (838, 447);
 fn beat(world: &World) -> (std::path::PathBuf, serde_json::Value) {
     let file = world.path("beat");
     let script = "while :; do echo x >> \"$1\"; sleep 0.05; done";
-    let job = json!({"argv": ["sh", "-c", script, "sh", file]});
+    let job = json!({"description": "Write a heartbeat while the floor is open", "argv": ["sh", "-c", script, "sh", file]});
     (file, job)
 }
 

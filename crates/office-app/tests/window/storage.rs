@@ -62,7 +62,10 @@ fn the_close_button_saves_all_and_stops_all() {
     send(&screen, 1, "Hello");
     wait_agent(&world, 1, "Echo: Hello");
     let mcp = world.mcp(Harness::Claude);
-    mcp.ok("background_start", json!({"argv": ["sleep", "100"]}));
+    mcp.ok(
+        "background_start",
+        json!({"description": "Keep a job open during shutdown", "argv": ["sleep", "100"]}),
+    );
     mcp.ok("todo_create", json!({"title": "Paint the wall"}));
     leave(&screen);
     // This agent is in a turn, and its computer has a draft.

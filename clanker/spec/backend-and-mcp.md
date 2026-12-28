@@ -432,7 +432,7 @@ RO = `readOnlyHint:true`. D = `destructiveHint:true`.
 | `mail_get` | `id`! id | RO |
 | `mail_reply` | `id`! id, `body`! text, `needs_answer` boolean, `paths` paths, `file_ids` ids | |
 
-| `background_start` | `argv`! argv, `timeout_seconds` timeout (default 3600), `todo_id` id | |
+| `background_start` | `argv`! argv, `description`! trimmed non-empty text, `load` light/medium/heavy/exclusive, `gpu` bool, `priority` low/normal/high/urgent, `timeout_seconds` 1..=21600 (default 1800 from launch), `todo_id` id | |
 | `background_list` | none | RO |
 | `background_output` | `job_id`! id | RO |
 | `background_stop` | `job_id`! id | D |

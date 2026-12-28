@@ -77,6 +77,10 @@ number_id!(
     CommentId
 );
 number_id!(
+    /// A saved command of a floor.
+    CommandId
+);
+number_id!(
     /// A background job of one agent.
     JobId
 );

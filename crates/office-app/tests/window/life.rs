@@ -31,7 +31,7 @@ fn an_idle_agent_sleeps_and_wakes_in_the_same_session() {
         send(&screen, desk, text);
         wait_agent(&world, desk, &format!("Echo: {text}"));
         if desk == 1 {
-            let job = json!({"argv": ["sleep", "100"]});
+            let job = json!({"description": "Keep the first floor busy", "argv": ["sleep", "100"]});
             world.mcp(Harness::Claude).ok("background_start", job);
         }
         leave(&screen);

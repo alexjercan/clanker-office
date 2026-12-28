@@ -173,7 +173,7 @@
     },
     {
       "name":"background_start",
-      "description":"Start an executable in your workspace and return a job ID immediately. Use for long builds, test suites, and CI watches. Keep working or end the turn instead of polling. The job wakes only your agent after completion; check it with background_output. A finished job and its output are removed after one hour. Pass the executable and arguments as argv; no shell is added. The default timeout is one hour. With todo_id the job runs in the copy of the project for this to-do, which work_start made.",
+      "description":"Start an executable in your workspace and return a job ID immediately. Use for long builds, test suites, and CI watches. Keep working or end the turn instead of polling. The job wakes only your agent after completion; check it with background_output. A finished job and its output are removed after one hour. Pass the executable and arguments as argv; no shell is added. Describe the job. Default load is medium, priority normal and timeout 30 minutes from launch. With todo_id the job runs in the copy of the project for this to-do, which work_start made.",
       "inputSchema":{
         "type":"object",
         "additionalProperties":false,
@@ -187,6 +187,19 @@
               "maxLength":4096
             }
           },
+          "description":{
+            "type":"string",
+            "minLength":1
+          },
+          "load":{
+            "enum":["light","medium","heavy","exclusive"]
+          },
+          "gpu":{
+            "type":"boolean"
+          },
+          "priority":{
+            "enum":["urgent","high","normal","low"]
+          },
           "timeout_seconds":{
             "type":"integer",
             "minimum":1,
@@ -199,7 +212,8 @@
           }
         },
         "required":[
-          "argv"
+          "argv",
+          "description"
         ]
       }
     },

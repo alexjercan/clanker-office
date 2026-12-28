@@ -89,7 +89,10 @@ fn work_keeps_an_agent_awake() {
     floor.prompt(ada, "hello");
     floor.wait_reply(ada, "Echo: hello");
     let mcp = world.mcp(Harness::Claude);
-    mcp.ok("background_start", json!({"argv": ["sleep", "100"]}));
+    mcp.ok(
+        "background_start",
+        json!({"description": "Keep the agent awake with a job", "argv": ["sleep", "100"]}),
+    );
     stays_awake(&floor, ada, "a background job runs");
     mcp.ok("background_stop", json!({"job_id": 1}));
     floor.wait_reply(ada, "Clanker background job #1 cancelled.");
@@ -160,7 +163,10 @@ fn a_finished_job_and_an_answer_wake_an_agent() {
     let ada = floor.hire("Ada", Harness::Codex, None);
     floor.hold(ada);
     let mcp = world.mcp(Harness::Codex);
-    mcp.ok("background_start", json!({"argv": ["sleep", "2"]}));
+    mcp.ok(
+        "background_start",
+        json!({"description": "Finish a job while a question is open", "argv": ["sleep", "2"]}),
+    );
     let ask = json!({"questions": [
         {"question": "Go?", "options": ["Yes"], "allowMultiple": false, "allowFreeform": true}
     ]});

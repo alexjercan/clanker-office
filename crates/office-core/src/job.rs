@@ -8,12 +8,14 @@ pub const RUNNING_LIMIT: usize = 4;
 pub const HISTORY_LIMIT: usize = 16;
 pub const RETENTION_SECONDS: i64 = 60 * 60;
 pub const ARGUMENT_LIMIT: usize = 64;
-pub const DEFAULT_TIMEOUT_SECONDS: u32 = 3600;
+pub const DEFAULT_TIMEOUT_SECONDS: u32 = 1800;
 pub const MAX_TIMEOUT_SECONDS: u32 = 21600;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobState {
+    Queued,
+    Starting,
     Running,
     Cancelling,
     TimingOut,
@@ -29,6 +31,8 @@ impl JobState {
     /// The name in tool results.
     pub const fn id(self) -> &'static str {
         match self {
+            Self::Queued => "queued",
+            Self::Starting => "starting",
             Self::Running => "running",
             Self::Cancelling => "cancelling",
             Self::TimingOut => "timing_out",
@@ -45,7 +49,12 @@ impl JobState {
     pub const fn is_active(self) -> bool {
         matches!(
             self,
-            Self::Running | Self::Cancelling | Self::TimingOut | Self::Finishing
+            Self::Queued
+                | Self::Starting
+                | Self::Running
+                | Self::Cancelling
+                | Self::TimingOut
+                | Self::Finishing
         )
     }
 }
@@ -82,7 +91,7 @@ impl JobView {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobOutput {
     pub text: String,
     /// The start of the output is not in `text`.

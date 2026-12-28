@@ -254,9 +254,10 @@ fn queued_messages_survive_a_restart_and_lost_jobs_are_reported() {
     let ada = floor.hire("Ada", Harness::Codex, Some(lead));
     let bob = floor.hire("Bob", Harness::Copilot, Some(lead));
     floor.turn(bob, "first");
-    world
-        .mcp(Harness::Copilot)
-        .ok("background_start", json!({"argv": ["sleep", "100"]}));
+    world.mcp(Harness::Copilot).ok(
+        "background_start",
+        json!({"description": "Keep a job open during shutdown", "argv": ["sleep", "100"]}),
+    );
     floor.hold(ada);
     let mcp = world.mcp(Harness::Claude);
     mcp.ok(

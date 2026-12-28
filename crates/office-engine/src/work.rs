@@ -68,6 +68,11 @@ impl State {
                 self.prune_jobs(*id);
             }
             self.expire_files();
+            let (logs, removed) = self.rack.expire(office_core::time::now());
+            if removed || !logs.is_empty() {
+                self.old_files.extend(logs);
+                self.touch();
+            }
             self.flush_transcripts();
         }
         self.announce();
@@ -185,7 +190,9 @@ impl State {
             || agent.claim.is_some()
             || agent.ticket.is_some()
             || !agent.messages.is_empty()
-            || agent.has_active_jobs()
+            || agent.jobs.iter().any(|job| {
+                job.state.is_active() && job.state != office_core::job::JobState::Queued
+            })
             || !takes_work(agent);
         if blocked {
             return None;

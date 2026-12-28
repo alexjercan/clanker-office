@@ -246,12 +246,14 @@ impl FloorHost for FakeFloor {
     fn start_job(
         &self,
         _: AgentId,
-        argv: Vec<String>,
-        timeout: u32,
+        request: office_core::rack::AgentJobRequest,
         todo: Option<TodoId>,
     ) -> Result<JobView, String> {
         let todo = todo.map_or_else(String::new, |todo| format!(" to-do {todo}"));
-        self.record(format!("job {argv:?} {timeout}{todo}"));
+        self.record(format!(
+            "job {:?} {}{todo}",
+            request.argv, request.timeout_seconds
+        ));
         Ok(Self::job(JobId::FIRST))
     }
     fn jobs(&self, _: AgentId) -> Vec<JobView> {
@@ -915,7 +917,7 @@ async fn the_work_tools_check_their_arguments() {
     office
         .data("work_send_back", json!({"todo_id": 1, "text": ""}))
         .await;
-    let job = json!({"argv": ["make"], "todo_id": 1});
+    let job = json!({"description": "Build the project", "argv": ["make"], "todo_id": 1});
     office.data("background_start", job).await;
     let calls = office.floor.calls.lock().unwrap().clone();
     assert_eq!(
@@ -923,7 +925,7 @@ async fn the_work_tools_check_their_arguments() {
         [
             "work 1 Comment { file: \"a b\", side: Old, line: 7, text: \"Why?\" }",
             "work 1 SendBack { text: \"\" }",
-            "job [\"make\"] 3600 to-do 1",
+            "job [\"make\"] 1800 to-do 1",
         ]
     );
     let activities = office.floor.activities.lock().unwrap();
@@ -1044,9 +1046,15 @@ async fn wrong_arguments_name_the_field() {
         ("attach_files", json!({"paths": vec!["a"; 17]}), "16"),
         ("printer_get", json!({"id": 9}), "File not found"),
         ("printer_get", json!({}), "Missing id."),
+        ("background_start", json!({"argv": ["make"]}), "description"),
         (
             "background_start",
-            json!({"argv": ["make"], "timeout_seconds": 0}),
+            json!({"argv": ["make"], "description": "  "}),
+            "description",
+        ),
+        (
+            "background_start",
+            json!({"description": "Build the project", "argv": ["make"], "timeout_seconds": 0}),
             "timeout_seconds",
         ),
         (

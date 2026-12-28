@@ -47,7 +47,10 @@ fn all_harnesses_reach_the_server_with_their_own_credential() {
         let agents = mcp.ok("list_agents", json!({}));
         assert_eq!(agents["agents"].as_array().unwrap().len(), 5, "{agents}");
         // The job belongs to the caller.
-        mcp.ok("background_start", json!({"argv": ["sh", "-c", "exit 0"]}));
+        mcp.ok(
+            "background_start",
+            json!({"description": "Check job ownership", "argv": ["sh", "-c", "exit 0"]}),
+        );
         assert_eq!(floor.agent(*id).jobs.len(), 1);
     }
     let mut mcp = world.mcp(Harness::Claude);
@@ -321,7 +324,10 @@ fn background_jobs_run_report_and_keep_the_complete_output() {
     let ada = floor.hire("Ada", Harness::Claude, None);
     let mcp = world.mcp(Harness::Claude);
     let script = "i=0; while [ $i -lt 3000 ]; do echo line $i; i=$((i+1)); done; exit 4";
-    let started = mcp.ok("background_start", json!({"argv": ["sh", "-c", script]}));
+    let started = mcp.ok(
+        "background_start",
+        json!({"description": "Write the job output", "argv": ["sh", "-c", script]}),
+    );
     assert_eq!(started["job_id"], 1, "{started}");
     // The end of the job starts a turn.
     floor.wait_reply(
@@ -360,7 +366,7 @@ fn background_jobs_run_report_and_keep_the_complete_output() {
         "This background job was removed. A finished job is removed after one hour."
     );
 
-    let sleep = json!({"argv": ["sleep", "100"]});
+    let sleep = json!({"description": "Hold a job slot", "argv": ["sleep", "100"]});
     for _ in 0..4 {
         mcp.ok("background_start", sleep.clone());
     }
@@ -380,9 +386,16 @@ fn background_jobs_run_report_and_keep_the_complete_output() {
         mcp.error("background_stop", json!({"job_id": 77})),
         "Background job not found for this agent."
     );
-    let missing = mcp.ok("background_start", json!({"argv": ["no-such-program"]}));
-    assert_eq!(missing["state"], "failed", "{missing}");
-    let short = json!({"argv": ["sh", "-c", "sleep 100"], "timeout_seconds": 1});
+    for id in 3..=5 {
+        mcp.ok("background_stop", json!({"job_id": id}));
+    }
+    let missing = mcp.ok(
+        "background_start",
+        json!({"description": "Test an unknown executable", "argv": ["no-such-program"]}),
+    );
+    assert_eq!(missing["state"], "queued", "{missing}");
+    floor.wait_reply(ada, "Clanker background job #6 failed.");
+    let short = json!({"description": "Test the job timeout", "argv": ["sh", "-c", "sleep 100"], "timeout_seconds": 1});
     mcp.ok("background_start", short);
     floor.wait_reply(ada, "Clanker background job #7 timed_out.");
 }
@@ -623,7 +636,15 @@ fn fire_removes_the_tree_after_the_save() {
         ..TodoFields::default()
     });
     let log = world.mcp(Harness::Codex);
-    log.ok("background_start", json!({"argv": ["sleep", "100"]}));
+    log.ok(
+        "background_start",
+        json!({"description": "Hold a job slot", "argv": ["sleep", "100"]}),
+    );
+    until("the old transcript and log exist", || {
+        let folder = floor.state_folder();
+        (folder.join("transcripts/agent-2.jsonl").exists() && folder.join("job-2-1.log").exists())
+            .then_some(())
+    });
     floor.hold(ada);
     assert_eq!(
         floor.error(Command::Fire { agent: lead }),

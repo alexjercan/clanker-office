@@ -553,7 +553,8 @@ fn a_job_can_run_in_the_copy() {
     let mcp = world.mcp(Harness::Codex);
     let id = todo(&floor, ada);
     let job = |todo: Option<TodoId>| {
-        let mut arguments = json!({"argv": ["sh", "-c", "pwd -P"]});
+        let mut arguments =
+            json!({"description": "Print the job folder", "argv": ["sh", "-c", "pwd -P"]});
         if let Some(todo) = todo {
             arguments["todo_id"] = json!(todo);
         }

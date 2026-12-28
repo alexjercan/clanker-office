@@ -326,6 +326,19 @@ pub trait FloorApi: Send + Sync {
     /// `None` if there is no such job, or if its output did not change since the known revision.
     fn job_output(&self, agent: AgentId, job: JobId, known: Option<u64>) -> Option<JobOutput>;
 
+    fn rack_commands(&self) -> Result<Vec<crate::rack::CommandRow>, String>;
+    fn rack_jobs(&self) -> Vec<crate::rack::RackJob>;
+    fn save_command(
+        &self,
+        id: Option<crate::ids::CommandId>,
+        form: crate::rack::CommandForm,
+    ) -> Receiver<Result<crate::ids::CommandId, String>>;
+    fn delete_command(&self, id: crate::ids::CommandId) -> Receiver<Result<(), String>>;
+    fn start_command(&self, id: crate::ids::CommandId) -> Receiver<Result<JobId, String>>;
+    fn rack_stop(&self, key: crate::rack::JobKey) -> Result<JobView, String>;
+    fn rack_delete(&self, key: crate::rack::JobKey) -> Result<(), String>;
+    fn rack_output(&self, key: crate::rack::JobKey, known: Option<u64>) -> Option<JobOutput>;
+
     /// The file with the complete output of a job. Read it on another thread, because it can be large.
     fn job_log(&self, agent: AgentId, job: JobId) -> Option<PathBuf>;
 }
