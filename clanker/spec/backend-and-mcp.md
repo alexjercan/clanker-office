@@ -283,16 +283,23 @@ answer 16 KiB (then `\n[Truncated]`), 4 side questions at a time.
 - **Record:** Linux runs
   `pw-record --raw --format s16 --rate 16000 --channels 1 -`. Windows uses its own
   audio API with the same format.
-- **Chunks:** 3 s each (96000 bytes). The buffer has 5 chunks. A full buffer gives
+- **Chunks:** 20 ms frames with an adaptive background level. After 1.5 s of
+  detected speech, a 400 ms pause ends the chunk. Shorter phrases wait for a
+  one-second pause. A 100 ms margin keeps the edges of the speech. A steady
+  background can raise the noise floor. Stop also sends remaining audio below
+  the speech threshold if at least a quarter second remains and it contains
+  nonzero samples. Leading silence stays bounded. Continuous speech cuts at a
+  quiet 100 ms window in the final quarter of a 12 s chunk. The pending buffer
+  holds up to 48 s of audio. A full buffer gives
   "Transcription cannot keep up with microphone capture."
 - **Request:** one at a time, HTTP POST as multipart form: `file`
   (`dictation.wav`, `audio/wav`, 44-byte PCM header), `response_format=json`, and
   `model` if it is set. Bearer token from the variable that `keyEnv` names. No
-  proxy. Timeout 15 s.
-- **Reply:** HTTP 200 and `{"text":"..."}`, at most 4096 bytes. HTTP 401 and 403
+  proxy. Timeout 45 s.
+- **Reply:** HTTP 200 and `{"text":"..."}`, at most 16384 bytes. HTTP 401 and 403
   give "Speech-to-text authentication failed (HTTP N)."
 - **Check in the settings:** send 1 s of silence.
-- On stop, send the audio that remains. On cancel, drop it.
+- On stop, send the remaining speech. On cancel, drop it.
 
 ### 1.13 Messages for a missing CLI
 

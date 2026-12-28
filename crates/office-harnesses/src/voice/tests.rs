@@ -10,7 +10,10 @@ use office_core::settings::VoiceSettings;
 use tokio::sync::mpsc;
 
 use super::device::{BUFFER_BYTES, BUFFERS, Device, DeviceError, Recorder};
-use super::{CHUNK_BYTES, Dictation, DictationError, RECORDER, Source};
+use super::{
+    CHUNK_BYTES, Chunker, Dictation, DictationError, FLUSH_FRAMES, FRAME_BYTES, MARGIN_FRAMES,
+    MAX_FRAMES, MIN_FLUSH_BYTES, PAUSE_FRAMES, RECORDER, SHORT_PAUSE_FRAMES, Source,
+};
 
 const LIMIT: Duration = Duration::from_secs(20);
 const TAIL: &[u8] = b"ef";
@@ -231,9 +234,12 @@ async fn a_stop_gives_the_last_samples_and_closes_the_device() {
 async fn a_dictation_sends_all_samples_of_the_device() {
     let fake = Fake::default();
     let (dictation, mut events) = dictation(&fake);
-    fake.speak(&vec![b'x'; CHUNK_BYTES]).await;
+    let speech = [vec![b'x'; FRAME_BYTES], vec![b'X'; FRAME_BYTES]]
+        .concat()
+        .repeat(MAX_FRAMES / 2);
+    fake.speak(&speech).await;
     let text = |text: &str| Some(DictationEvent::Text(text.to_owned()));
-    assert_eq!(event(&mut events).await, text("96000 x"));
+    assert_eq!(event(&mut events).await, text(&format!("{CHUNK_BYTES} X")));
     dictation.stop();
     assert_eq!(event(&mut events).await, text("2 f"));
     assert_eq!(event(&mut events).await, None);
@@ -310,4 +316,224 @@ async fn a_cancel_does_not_wait_for_a_device_that_hangs() {
         assert_eq!(event(&mut events).await, None);
         assert!(start.elapsed() < Duration::from_secs(1));
     }
+}
+
+/// A fixed-amplitude PCM signal with a zero mean, measured in 20 ms frames.
+fn pcm(frames: usize, amplitude: i16) -> Vec<u8> {
+    let a = amplitude.to_le_bytes();
+    let b = (-amplitude).to_le_bytes();
+    [a, b].concat().repeat(frames * FRAME_BYTES / 4)
+}
+
+#[test]
+fn a_pause_keeps_the_edges_of_both_phrases() {
+    let mut chunker = Chunker::default();
+    let first = pcm(90, 3000);
+    // A brief quiet sound inside a phrase does not split it.
+    let gap = pcm(6, 30);
+    let more = pcm(20, 2500);
+    let pause = pcm(24, 0);
+    let second = pcm(80, 4500);
+    let input = [&first, &gap, &more, &pause, &second]
+        .into_iter()
+        .flatten()
+        .copied()
+        .collect::<Vec<_>>();
+    let mut audio = Vec::new();
+    let mut chunks = Vec::new();
+    // Device reads can end in the middle of a frame or of a sample.
+    for part in input.chunks(911) {
+        audio.extend(part);
+        while let Some(chunk) = chunker.next(&mut audio) {
+            chunks.push(chunk);
+        }
+    }
+    assert_eq!(chunks, [[first, gap, more, pcm(5, 0)].concat()]);
+    assert_eq!(
+        chunker.flush(&mut audio).unwrap(),
+        [pcm(5, 0), second].concat()
+    );
+}
+
+#[test]
+fn steady_hum_is_not_speech() {
+    let mut chunker = Chunker::default();
+    let mut audio = pcm(MAX_FRAMES, 260);
+    assert!(chunker.next(&mut audio).is_none());
+    assert_eq!(audio, pcm(FLUSH_FRAMES, 260));
+    let phrase = pcm(90, 2500);
+    audio.extend(&phrase);
+    audio.extend(pcm(22, 300));
+    assert_eq!(
+        chunker.next(&mut audio).unwrap(),
+        [pcm(5, 260), phrase, pcm(5, 300)].concat()
+    );
+    assert!(chunker.next(&mut audio).is_none());
+    assert!(chunker.flush(&mut audio).is_none());
+}
+
+#[test]
+fn continuous_speech_cuts_at_a_quiet_valley_and_keeps_the_tail() {
+    let mut chunker = Chunker::default();
+    let speech = [pcm(5, 4000), pcm(5, 5000)].concat().repeat(53);
+    let mut audio = [speech, pcm(5, 250), pcm(MAX_FRAMES - 535, 3500)].concat();
+    let original = audio.clone();
+    let chunk = chunker.next(&mut audio).unwrap();
+    assert_eq!(chunk.len(), 535 * FRAME_BYTES);
+    assert!(chunker.next(&mut audio).is_none());
+    assert_eq!(
+        [chunk, chunker.flush(&mut audio).unwrap()].concat(),
+        original
+    );
+}
+
+#[test]
+fn only_silence_stays_bounded_without_requests() {
+    let mut chunker = Chunker::default();
+    let mut audio = Vec::new();
+    let silence = pcm(MAX_FRAMES, 0);
+    for _ in 0..8 {
+        audio.extend(&silence);
+        assert!(chunker.next(&mut audio).is_none());
+        assert_eq!(audio.len(), FLUSH_FRAMES * FRAME_BYTES);
+    }
+    assert!(chunker.flush(&mut audio).is_none());
+}
+
+#[test]
+fn quiet_speech_survives_startup_and_room_hum() {
+    for (room, speech) in [(0, 300), (300, 700), (100, 300)] {
+        let mut chunker = Chunker::default();
+        let mut audio = Vec::new();
+        let phrase = pcm(250, speech);
+        let lead = if room == 0 { Vec::new() } else { pcm(50, room) };
+        let input = [lead, phrase.clone(), pcm(PAUSE_FRAMES, room)].concat();
+        let mut sent = None;
+        for frame in input.chunks(FRAME_BYTES) {
+            audio.extend(frame);
+            if let Some(chunk) = chunker.next(&mut audio) {
+                assert!(sent.replace(chunk).is_none());
+            }
+        }
+        let sent = sent.unwrap();
+        let trailing = MARGIN_FRAMES * FRAME_BYTES;
+        assert!(
+            sent[..sent.len() - trailing].ends_with(&phrase),
+            "room RMS {room}"
+        );
+    }
+}
+
+#[test]
+fn a_softer_continuation_keeps_all_the_speech() {
+    for rms in [1200, 900, 600] {
+        let mut chunker = Chunker::default();
+        let mut audio = pcm(50, 30);
+        assert!(chunker.next(&mut audio).is_none());
+        let loud = pcm(100, 3000);
+        let soft = pcm(150, rms);
+        let mut sent = Vec::new();
+        for frame in [&loud[..], &soft[..]].concat().chunks(FRAME_BYTES) {
+            audio.extend(frame);
+            while let Some(chunk) = chunker.next(&mut audio) {
+                sent.extend(chunk);
+            }
+        }
+        sent.extend(chunker.flush(&mut audio).unwrap());
+        let expected = [pcm(MARGIN_FRAMES, 30), loud, soft].concat();
+        assert!(
+            sent == expected,
+            "PCM changed at soft RMS {rms}: {} bytes sent, expected {}",
+            sent.len(),
+            expected.len()
+        );
+    }
+}
+
+#[test]
+fn stop_sends_audio_below_the_gate_when_at_least_a_quarter_second_remains() {
+    for (bytes, send) in [
+        (MIN_FLUSH_BYTES - 2, false),
+        (MIN_FLUSH_BYTES, true),
+        (30 * FRAME_BYTES, true),
+    ] {
+        let mut chunker = Chunker::default();
+        let mut audio = pcm(FLUSH_FRAMES, 8);
+        audio.truncate(bytes);
+        let expected = send.then(|| audio.clone());
+        assert!(chunker.next(&mut audio).is_none());
+        assert_eq!(chunker.voiced, 0);
+        assert_eq!(chunker.flush(&mut audio), expected);
+    }
+}
+
+#[test]
+fn a_steady_louder_background_becomes_the_noise_floor() {
+    for (first, room) in [(0, 80), (0, 120), (0, 500), (30, 200)] {
+        let mut chunker = Chunker::default();
+        let mut audio = Vec::new();
+        let input = [pcm(3, first), pcm(2 * MAX_FRAMES, room)].concat();
+        for frame in input.chunks(FRAME_BYTES) {
+            audio.extend(frame);
+            assert!(chunker.next(&mut audio).is_none(), "room RMS {room}");
+        }
+        for _ in 0..4 {
+            let speech = pcm(125, 1600);
+            audio.extend(&speech);
+            audio.extend(pcm(40, room));
+            let chunk = chunker.next(&mut audio).unwrap();
+            assert_eq!(
+                chunk,
+                [pcm(MARGIN_FRAMES, room), speech, pcm(MARGIN_FRAMES, room)].concat()
+            );
+            assert!(chunker.next(&mut audio).is_none());
+        }
+    }
+}
+
+#[test]
+fn a_short_phrase_is_sent_after_one_second_of_quiet() {
+    let mut chunker = Chunker::default();
+    let phrase = pcm(30, 900);
+    let mut audio = [phrase.clone(), pcm(SHORT_PAUSE_FRAMES - 1, 0)].concat();
+    assert!(chunker.next(&mut audio).is_none());
+    audio.extend(pcm(1, 0));
+    assert_eq!(
+        chunker.next(&mut audio).unwrap(),
+        [phrase, pcm(MARGIN_FRAMES, 0)].concat()
+    );
+}
+
+struct Burst(Option<Vec<u8>>);
+
+impl Source for Burst {
+    async fn read(&mut self, audio: &mut Vec<u8>) -> Result<usize, DictationError> {
+        let Some(samples) = self.0.take() else {
+            return std::future::pending().await;
+        };
+        let count = samples.len();
+        audio.extend(samples);
+        Ok(count)
+    }
+
+    fn stop(&mut self) {}
+
+    async fn close(&mut self) -> Result<(), DictationError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn speech_queued_past_the_buffer_reports_backpressure() {
+    // At most one request can start, and another four chunks would wait.
+    let speech = [pcm(5, 4000), pcm(5, 5000)]
+        .concat()
+        .repeat(5 * MAX_FRAMES / 10);
+    let source = Burst(Some(speech));
+    let (_dictation, mut events) = Dictation::record(source, VoiceSettings::default(), None);
+    assert_eq!(
+        event(&mut events).await,
+        error(&DictationError::TooSlow.to_string())
+    );
+    assert_eq!(event(&mut events).await, None);
 }

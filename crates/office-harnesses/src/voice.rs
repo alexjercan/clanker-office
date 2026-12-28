@@ -1,5 +1,6 @@
 //! Record speech and send it to a speech-to-text service.
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -37,15 +38,24 @@ const SAMPLE_RATE: u32 = 16_000;
 const CHANNELS: u16 = 1;
 const SAMPLE_BYTES: u16 = 2;
 const SECOND_BYTES: usize = SAMPLE_RATE as usize * CHANNELS as usize * SAMPLE_BYTES as usize;
-/// One request has at most three seconds.
-pub const CHUNK_BYTES: usize = 3 * SECOND_BYTES;
-const BUFFER_BYTES: usize = 5 * CHUNK_BYTES;
+/// A request contains at most twelve seconds of PCM.
+pub const CHUNK_BYTES: usize = 12 * SECOND_BYTES;
+const BUFFER_BYTES: usize = 4 * CHUNK_BYTES;
+const FRAME_BYTES: usize = SECOND_BYTES / 50;
+const MARGIN_FRAMES: usize = 5;
+const PAUSE_FRAMES: usize = 20;
+const SHORT_PAUSE_FRAMES: usize = 50;
+const SPEECH_FRAMES: usize = 75;
+const STEADY_FRAMES: usize = 300;
+const MIN_FLUSH_BYTES: usize = SECOND_BYTES / 4;
+const FLUSH_FRAMES: usize = SHORT_PAUSE_FRAMES;
+const MAX_FRAMES: usize = CHUNK_BYTES / FRAME_BYTES;
 const WAV_HEADER_BYTES: u32 = 44;
 /// The time to get one sample of the microphone.
 const MICROPHONE_TIME: Duration = Duration::from_secs(3);
-const REQUEST_TIME: Duration = Duration::from_secs(15);
-/// More text for three seconds of speech is not a valid answer.
-pub const TEXT_LIMIT: usize = 4096;
+const REQUEST_TIME: Duration = Duration::from_secs(45);
+/// Maximum text from twelve seconds of speech.
+pub const TEXT_LIMIT: usize = 16_384;
 /// JSON can need six bytes for one byte of text.
 const BODY_LIMIT: usize = TEXT_LIMIT * 6 + 256;
 
@@ -198,7 +208,7 @@ fn cause(error: reqwest::Error) -> ServiceError {
     ServiceError::Request(deepest.to_string())
 }
 
-/// Text of at most three seconds of speech.
+/// Transcribe one chunk of PCM.
 async fn transcribe(
     settings: VoiceSettings,
     key: Option<String>,
@@ -257,6 +267,162 @@ pub async fn check(settings: VoiceSettings, environment: &Environment) -> Result
     transcribe(settings, key, vec![0; SECOND_BYTES])
         .await
         .map(drop)
+}
+
+/// RMS amplitude of little-endian 16-bit samples.
+fn level(pcm: &[u8]) -> f32 {
+    let (samples, _) = pcm.as_chunks::<2>();
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let energy: f32 = samples
+        .iter()
+        .map(|pair| f32::from(i16::from_le_bytes(*pair)).powi(2))
+        .sum();
+    (energy / samples.len() as f32).sqrt()
+}
+
+#[derive(Default)]
+struct Chunker {
+    noise: f32,
+    steady_level: f32,
+    steady_frames: usize,
+    levels: Vec<f32>,
+    voiced: usize,
+    last_voice: usize,
+    speech_level: f32,
+}
+
+impl Chunker {
+    fn noise_gate(&self) -> f32 {
+        self.noise * 1.45 + 32.0
+    }
+
+    fn is_voice(&self, rms: f32) -> bool {
+        rms > self.noise_gate().max(self.speech_level * 0.45)
+    }
+
+    fn learn_background(&mut self, rms: f32, frames: usize) {
+        // Quiet frames adapt quickly. An increase above the gate needs a
+        // sustained, steady level so quiet speech at startup is kept.
+        if (rms - self.steady_level).abs() > self.steady_level * 0.1 + 12.0 {
+            self.steady_level = rms;
+            self.steady_frames = 0;
+        }
+        self.steady_frames = (self.steady_frames + 1).min(MAX_FRAMES);
+        if self.steady_frames >= STEADY_FRAMES && self.steady_level > self.noise {
+            self.noise = self.steady_level;
+            if self.steady_frames + MARGIN_FRAMES >= frames {
+                // This entire candidate was steady background. Keep its tail
+                // for Stop in case the gate missed a quiet sound.
+                self.voiced = 0;
+                self.last_voice = 0;
+                self.speech_level = 0.0;
+            }
+        }
+    }
+
+    fn trim(&mut self, audio: &mut Vec<u8>, frames: usize) {
+        if frames != 0 {
+            audio.drain(..frames * FRAME_BYTES);
+            self.levels.drain(..frames);
+        }
+    }
+
+    fn take(&mut self, audio: &mut Vec<u8>, send: usize, consume: usize) -> Vec<u8> {
+        let chunk = audio[..send * FRAME_BYTES].to_vec();
+        audio.drain(..consume * FRAME_BYTES);
+        self.levels.clear();
+        self.voiced = 0;
+        self.last_voice = 0;
+        self.speech_level = 0.0;
+        chunk
+    }
+
+    /// The end of the quietest 100 ms window in the final quarter. Prefer the
+    /// longest chunk when the levels tie.
+    fn valley(&self) -> usize {
+        let end = self.levels.len();
+        let last = &self.levels[end * 3 / 4..];
+        let energy = |frames: &[f32]| frames.iter().map(|rms| rms * rms).sum::<f32>();
+        let offset = last
+            .windows(MARGIN_FRAMES)
+            .rev()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| energy(a).total_cmp(&energy(b)))
+            .map_or(0, |(offset, _)| offset);
+        end - offset
+    }
+
+    /// Analyze new frames once. Keep only a margin of silence before speech,
+    /// and leave the part after a forced cut for the next chunk.
+    fn next(&mut self, audio: &mut Vec<u8>) -> Option<Vec<u8>> {
+        while let Some(frame) =
+            audio.get(self.levels.len() * FRAME_BYTES..(self.levels.len() + 1) * FRAME_BYTES)
+        {
+            let rms = level(frame);
+            self.levels.push(rms);
+            self.learn_background(rms, self.levels.len());
+            if self.is_voice(rms) {
+                if self.voiced == 0 {
+                    self.trim(audio, self.levels.len().saturating_sub(MARGIN_FRAMES + 1));
+                }
+                self.voiced += 1;
+                self.last_voice = self.levels.len();
+                // A loud transient must not set the threshold for the
+                // rest of a phrase.
+                self.speech_level += ((rms - self.speech_level) * 0.2).min(64.0);
+            } else if rms <= self.noise_gate() {
+                self.noise += (rms - self.noise) * 0.05;
+            }
+            if self.voiced == 0 {
+                continue;
+            }
+            let frames = self.levels.len();
+            let pause = if self.voiced >= SPEECH_FRAMES {
+                PAUSE_FRAMES
+            } else {
+                SHORT_PAUSE_FRAMES
+            };
+            if frames - self.last_voice >= pause {
+                let send = self.last_voice + MARGIN_FRAMES;
+                let end = frames - MARGIN_FRAMES;
+                // A relative pause can contain softer speech. Pass those
+                // samples to the next chunk instead of trimming them as noise.
+                let consume = if self.levels[send..end]
+                    .iter()
+                    .any(|rms| *rms > self.noise_gate())
+                {
+                    send
+                } else {
+                    end
+                };
+                return Some(self.take(audio, send, consume));
+            }
+            if frames >= MAX_FRAMES {
+                let cut = self.valley();
+                return Some(self.take(audio, cut, cut));
+            }
+        }
+        if self.voiced == 0 {
+            self.trim(audio, self.levels.len().saturating_sub(FLUSH_FRAMES));
+        }
+        None
+    }
+
+    fn flush(&mut self, audio: &mut Vec<u8>) -> Option<Vec<u8>> {
+        let rest = &audio[self.levels.len() * FRAME_BYTES..];
+        if (self.voiced == 0 && audio.len() < MIN_FLUSH_BYTES && !self.is_voice(level(rest)))
+            || audio.iter().all(|byte| *byte == 0)
+        {
+            return None;
+        }
+        self.levels.clear();
+        self.voiced = 0;
+        self.last_voice = 0;
+        self.speech_level = 0.0;
+        Some(std::mem::take(audio))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -369,26 +535,38 @@ impl<S: Source> Recording<S> {
     }
 
     async fn work(&mut self, mut commands: watch::Receiver<Control>) -> Result<(), DictationError> {
-        let mut audio = Vec::with_capacity(BUFFER_BYTES);
+        let mut audio = Vec::new();
+        let mut chunks = VecDeque::new();
+        let mut pending: usize = 0;
+        let mut chunker = Chunker::default();
         let mut request: Option<Request> = None;
         let mut recording = true;
         let mut capturing = true;
         loop {
-            if request.is_none()
-                && (audio.len() >= CHUNK_BYTES || (!capturing && !audio.is_empty()))
-            {
-                let rest = audio.split_off(audio.len().min(CHUNK_BYTES));
-                let chunk = std::mem::replace(&mut audio, rest);
-                request = Some(Box::pin(transcribe(
-                    self.settings.clone(),
-                    self.key.clone(),
-                    chunk,
-                )));
+            while let Some(chunk) = chunker.next(&mut audio) {
+                pending += chunk.len();
+                chunks.push_back(chunk);
             }
-            if !capturing && request.is_none() {
-                return self.source.close().await;
+            if request.is_none() {
+                let chunk = chunks.pop_front().or_else(|| {
+                    if capturing {
+                        None
+                    } else {
+                        chunker.flush(&mut audio)
+                    }
+                });
+                if let Some(chunk) = chunk {
+                    pending = pending.saturating_sub(chunk.len());
+                    request = Some(Box::pin(transcribe(
+                        self.settings.clone(),
+                        self.key.clone(),
+                        chunk,
+                    )));
+                } else if !capturing {
+                    return self.source.close().await;
+                }
             }
-            if audio.len() >= BUFFER_BYTES {
+            if pending + audio.len() >= BUFFER_BYTES {
                 return Err(DictationError::TooSlow);
             }
             tokio::select! {

@@ -145,7 +145,10 @@ fn fakes(pcm: &[u8]) -> Fakes {
 }
 
 fn chunk() -> Vec<u8> {
-    b"\x34\x12\xcc\xed".repeat(CHUNK_BYTES / 4)
+    let frame = CHUNK_BYTES / 600;
+    let loud = b"\x34\x12\xcc\xed".repeat(frame / 4);
+    let soft = b"\x34\x0a\xcc\xf5".repeat(frame / 4);
+    [loud, soft].concat().repeat(CHUNK_BYTES / (2 * frame))
 }
 
 fn start(fakes: &Fakes, server: &Server) -> (Dictation, mpsc::UnboundedReceiver<DictationEvent>) {
@@ -201,7 +204,7 @@ async fn speech_becomes_text_in_order() {
 
 #[tokio::test]
 async fn a_service_error_ends_the_dictation() {
-    let long = format!(r#"{{"text":"{}"}}"#, "x".repeat(5000)).leak();
+    let long = format!(r#"{{"text":"{}"}}"#, "x".repeat(TEXT_LIMIT + 1)).leak();
     for (reply, message) in [
         (
             Reply::Send(503, "{}"),
@@ -341,13 +344,12 @@ async fn the_service_check_sends_silence() {
 }
 
 #[tokio::test]
-async fn a_reply_text_has_at_most_4096_bytes() {
-    assert_eq!(TEXT_LIMIT, 4096);
+async fn a_reply_text_obeys_the_limit() {
     let reply = |length| {
         let body = format!(r#"{{"text":"{}"}}"#, "x".repeat(length));
         Reply::Send(200, body.leak())
     };
-    let server = Server::start(vec![reply(4096), reply(4097)]).await;
+    let server = Server::start(vec![reply(TEXT_LIMIT), reply(TEXT_LIMIT + 1)]).await;
     let environment = fakes(&[]).environment;
     assert_eq!(check(server.settings(), &environment).await, Ok(()));
     assert_eq!(

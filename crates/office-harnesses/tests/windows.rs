@@ -227,7 +227,10 @@ async fn the_microphone_gives_text() {
             let parts: Vec<_> = requests.try_iter().collect();
             assert!(texts > 1 && parts.len() == texts, "{texts}");
             let (last, full) = parts.split_last().unwrap();
-            assert!(full.iter().all(|part| part.len() == CHUNK_BYTES));
+            assert!(
+                full.iter()
+                    .all(|part| (CHUNK_BYTES * 3 / 4..=CHUNK_BYTES).contains(&part.len()))
+            );
             assert!(last.len() <= CHUNK_BYTES);
             let audio = parts.concat();
             let samples: Vec<_> = audio

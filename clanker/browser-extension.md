@@ -102,8 +102,8 @@ popup:
 4. **Enter** or **Send** makes one ticket. During a recording, it first waits for the last text.
    **Shift+Enter** adds a line. **Clear** deletes the prompt and its elements.
 
-The Office transcribes parts of 3 seconds. If you speak during a click, the next text comes before the
-marker. A few words can still be on the wrong side. You can correct the prompt at any time.
+The Office sends speech at natural pauses or after up to 12 seconds of continuous speech. If you speak
+during a click, the next text comes before the marker. A few words can still be on the wrong side. You can correct the prompt at any time.
 
 The draft belongs to the tab. It stays when you close the popup, change the mode, choose another office or
 open another page. If you see an error after **Send**, the draft also stays. Send it again: the same draft never makes two tickets. **Stop**, the end of
