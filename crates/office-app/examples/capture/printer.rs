@@ -87,6 +87,11 @@ fn dangling(stage: &mut Stage) {
     stage.choose(FILE, REPORT);
 }
 
+fn selected(stage: &mut Stage) {
+    dangling(stage);
+    stage.mark((487.0, 187.0), (612.0, 249.0));
+}
+
 fn kept(stage: &mut Stage) {
     dangling(stage);
     stage.press("Keep");
@@ -213,6 +218,7 @@ const HOVER: &[Stand] = &[seat(ADA), lounge(BOB), lounge(CLEO)];
 pub const PRINTER_SCENES: &[Scene] = themes! {
     "v2-printer-used", used, TEAM;
     "v2-printer-dangling", dangling, TEAM;
+    "v2-select-file", selected, TEAM;
     "v2-printer-kept", kept, TEAM;
     "v2-printer-delete", delete, TEAM;
     "v2-printer-copied", copied, TEAM;

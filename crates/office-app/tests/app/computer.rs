@@ -75,7 +75,7 @@ fn open(floor: &std::sync::Arc<FakeFloor>, desk: u8) -> Desktop {
     desktop
 }
 
-fn call(name: &str, input: Value, output: &str) -> Value {
+pub fn call(name: &str, input: Value, output: &str) -> Value {
     json!({
         "type": "tool", "name": name, "state": "done",
         "report": {"harness": "pi", "input": input, "output": {"content": [{"type": "text", "text": output}]}},

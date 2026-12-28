@@ -9,6 +9,7 @@ use super::clock::TimeFormat;
 use super::controls::Scroll;
 use super::document::{ChipAction, Chips, Document, File};
 use super::refs::Library;
+use super::selection::TextId;
 use super::{GAP, Ui, columns};
 use crate::preview::Gallery;
 
@@ -151,6 +152,8 @@ impl Chain {
         let content = above + between + heights.iter().map(|(_, all)| all).sum::<i32>();
         self.scroll.yields = top.as_ref().is_some_and(|top| top.takes_wheel);
         let shown = ui.scroll_area(MESSAGES, area, content, false, &mut self.scroll);
+        ui.selection
+            .keep(|id| matches!(id, TextId::Mail(own, _) if own == mail.id));
         let mut y = shown.y as i32 - self.scroll.offset;
         if let Some(top) = top {
             let (y, height) = (y as f32, top.height as f32);
@@ -168,7 +171,14 @@ impl Chain {
             draw_head(ui, floor, mail, i, place);
             let start = place.y as i32 + head;
             let library = Some(library(floor, &mail.messages[i]));
-            let in_text = self.documents[i].draw_rows(ui, shown, start, &files[i], library);
+            let in_text = self.documents[i].draw_rows(
+                ui,
+                TextId::Mail(mail.id, i),
+                shown,
+                start,
+                &files[i],
+                library,
+            );
             let mut space = Rect {
                 height: (height - line - GAP) as f32,
                 ..place

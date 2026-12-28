@@ -463,6 +463,7 @@ impl Ui {
         if self.hovers(area) && !scroll.yields {
             scroll.offset -= (self.input.wheel() * (WHEEL_LINES * self.line) as f32) as i32;
         }
+        scroll.offset += self.take_drag_scroll(view);
         scroll.offset = scroll.offset.clamp(0, limit);
         if limit > 0 {
             let hover = self.hovers(bar.track);

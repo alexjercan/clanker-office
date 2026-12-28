@@ -8,8 +8,10 @@ use office_sim::sim::{Gathering, Place as Spot, Sim};
 use super::canvas::Rect;
 use super::controls::{BadgeKind, ButtonKind, FIELD_PAD, Scroll};
 use super::editor::Editor;
+use super::history::Ink;
 use super::microphone::{Field, MIC, Voice};
 use super::prop::{Frame, Go, Message as Line, agent_name, agents_by_desk};
+use super::selection::{Sheet, TextId};
 use super::tooltip::{return_text, state_text};
 use super::work::{self, SHOW_WORK};
 use super::{GAP, Ui, columns};
@@ -296,6 +298,8 @@ impl Lounge {
         let scroll = &mut self.composer(kind).scroll;
         let view = ui.scroll_area(FEED, area, total.max(0), true, scroll);
         let mut y = view.y - scroll.offset as f32;
+        ui.selection
+            .keep(|id| matches!(id, TextId::Meeting(own, _) if own == kind));
         let messages = self.meetings.messages(kind);
         if messages.is_empty() {
             let row = Rect {
@@ -305,14 +309,14 @@ impl Lounge {
             let color = ui.theme.muted;
             ui.label(hint, row, color);
         }
-        for (message, height) in messages.iter().zip(heights) {
+        for (i, (message, height)) in messages.iter().zip(heights).enumerate() {
             let area = Rect {
                 y,
                 height: height as f32,
                 ..view
             };
             if area.overlaps(&view) {
-                draw_message(ui, message, area);
+                draw_message(ui, message, TextId::Meeting(kind, i), area, view);
             }
             y += (height + GAP) as f32;
         }
@@ -507,7 +511,7 @@ fn message_height(ui: &Ui, message: &mut Message, width: i32) -> i32 {
     2 * (ui.border + GAP) + head + gap + reason + text + docs
 }
 
-fn draw_message(ui: &mut Ui, message: &Message, area: Rect) {
+fn draw_message(ui: &mut Ui, message: &Message, id: TextId, area: Rect, view: Rect) {
     let (cell, inset) = (ui.cell as f32, (ui.border + GAP) as f32);
     let width = area.width as i32 - 2 * (ui.border + GAP);
     let badge = ui.button_height();
@@ -565,7 +569,21 @@ fn draw_message(ui: &mut Ui, message: &Message, area: Rect) {
         ui.paragraph(&message.state, (left as i32, y), width, None, error);
         y += ui.text_height(&message.state, width, None);
     }
-    ui.paragraph(&message.text, (left as i32, y), width, None, text);
+    let ink = Ink {
+        text,
+        muted: text,
+        strong: text,
+        link: text,
+        code: fill,
+        rule: border,
+    };
+    let sheet = Sheet {
+        id,
+        view,
+        at: (left as i32, y),
+        right: left as i32 + width,
+    };
+    ui.rows(&ui.text_rows(&message.text, width), &ink, &sheet);
     if message.docs.is_empty() {
         return;
     }

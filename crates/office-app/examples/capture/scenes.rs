@@ -268,6 +268,12 @@ impl Stage {
         self.steps.push(Step::Open(x, y));
     }
 
+    /// Select a text with a drag.
+    pub fn mark(&mut self, (x, y): (f32, f32), to: (f32, f32)) {
+        let steps = [Step::Hold(x, y), Step::Point(to.0, to.1), Step::Release];
+        self.steps.extend(steps);
+    }
+
     pub fn open(&mut self, x: f32, y: f32) {
         self.pointer = Some((x, y));
         self.steps.push(Step::Click(x, y));

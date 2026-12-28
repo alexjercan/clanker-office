@@ -12,6 +12,7 @@ use super::canvas::{Rect, Shade};
 use super::controls::{BadgeKind, ButtonKind, LIST_BAR_SPACE, ListState};
 use super::editor::Editor;
 use super::scroll::{Bar, Drag};
+use super::selection::DOUBLE_CLICK;
 use super::{PAD, Ui, columns};
 use crate::input::Key;
 
@@ -27,8 +28,6 @@ const MARK_WIDTH: i32 = 3;
 /// The lamp of a floor that works, in borders.
 const LAMP: (i32, i32) = (5, 3);
 const LAMP_GLOW: f32 = 0.35;
-/// The longest time between the two clicks of a double click, in seconds.
-const DOUBLE_CLICK: f64 = 0.4;
 
 const CASE_LABEL: &str = "OFFICE BUILDING DIRECTORY";
 const TITLE_START: &str = "Building Directory";

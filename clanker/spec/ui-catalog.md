@@ -448,7 +448,8 @@ Times on memo cards.
 
 **Tool call cards.** A card is one row: caret, icon, label, target, note, fact,
 badge. A colored edge at the left shows the state. A click opens a terminal
-below it. A click on the terminal copies its text ("Copied.").
+below it. A click on the terminal copies its text ("Copied."). A drag
+selects a part of it. See [9.10 Text to select](#910-text-to-select).
 
 - Labels: READ, EDIT, EXEC, SEARCH, WRITE, MCP, WHITEBOARD, SERVER RACK,
   PRINTER, DIRECTORY, TOOL, ASIDE.
@@ -1446,6 +1447,25 @@ with the kind and the number, for example `Todo #33`. It uses one column more th
 | File | Size, owner |
 | Job | State, duration, agent |
 
+### 9.10 Text to select
+
+The user can select a part of a text that nobody can edit, and copy it. Source: `ui/selection.rs`.
+These texts are: messages, memos and open tool calls in the computer and the bubble, messages at the
+coffee table, the text and the reason of a ticket, mails, text files in the Printer, the preview of a
+reply or a ticket, and the details of a call in the Machine Inspector.
+
+- The look is the same as in a text field. There is no button, menu or message for it.
+- The office has one selection. It stays in one message. A selection in a text field and a selection
+  in such a text are never there at the same time.
+- The copy has the line ends of the text, and none where a long line only continues in the next row.
+  It has the marks and the spaces of a list, and the name of a chip. It has no lines, bars or
+  backgrounds.
+- While the pointer is above or below the visible part, a drag scrolls the text.
+- A chip, a file, an image and the terminal of a tool act when the button goes up. After a drag of
+  4 pixels or more they do nothing, because the drag selects the text.
+- The selection ends when another ticket, mail, file, window or floor opens, when the user types in
+  a text field, and when the text changes at this place.
+
 ## 10. Keyboard and mouse summary
 
 | Context | Input | Result |
@@ -1473,11 +1493,15 @@ with the kind and the number, for example `Todo #33`. It uses one column more th
 | Directory | Tab, Right, Backspace, Enter | Change side, enter a folder, go up, open |
 | Directory | `1` to `9` | Enter the floor with this number |
 | Directory | Double click on a recent office | Enter this floor |
-| Text | Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V | Select all, copy, cut, paste |
-| Text | Left, Right, with Ctrl | Move by character, by word |
-| Text | Home, End, with Ctrl | Start or end of the line, of the text |
-| Text | Backspace, Delete, with Ctrl | Delete a character, a word |
-| Text | Shift with a movement key | Select |
+| Text to select | Drag | Select a part |
+| Text to select | Double click, triple click | Select the word, the line. A drag then selects more words or lines |
+| Text to select | Ctrl+C | Copy the selected part |
+| Text to select | Escape, click | Clear the selection. The next Escape is for the window |
+| Text field | Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V | Select all, copy, cut, paste |
+| Text field | Left, Right, with Ctrl | Move by character, by word |
+| Text field | Home, End, with Ctrl | Start or end of the line, of the text |
+| Text field | Backspace, Delete, with Ctrl | Delete a character, a word |
+| Text field | Shift with a movement key | Select |
 
 Keys must keep their order, also in a slow frame: text that is typed before Enter
 goes into the message, and text after it goes into the next one.

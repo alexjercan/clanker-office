@@ -134,13 +134,13 @@ fn previous(text: &str, at: usize) -> usize {
 }
 
 #[derive(PartialEq, Eq)]
-enum Class {
+pub enum Class {
     Space,
     Word,
     Punctuation,
 }
 
-fn class(c: char) -> Class {
+pub fn class(c: char) -> Class {
     match c {
         ' ' | '\n' | '\t' | '\u{a0}' | '\u{2000}'..='\u{200a}' => Class::Space,
         'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '\u{80}'.. => Class::Word,
@@ -408,6 +408,10 @@ impl Editor {
         mode: Mode,
     ) {
         self.keep_caret(field.get());
+        // Only one text has a selected part.
+        if !ui.selection.is_empty() {
+            self.anchor = self.caret;
+        }
         let rect = layout.rect;
         // A field that grows keeps its lower edge.
         let y = if matches!(shape, Shape::Grow { .. }) {
@@ -465,6 +469,7 @@ impl Editor {
             let ((x, y), width) = place;
             layout.place(ui, field.get(), (x, y), width, shape);
             reveal = true;
+            ui.selection.clear();
         }
         self.reveal(ui, field.get(), layout, old_row, reveal);
         let target = if enabled && self.focused {
@@ -575,6 +580,7 @@ impl Editor {
             .selection
             .mix(colors.selection_strong, self.highlight);
         let color = if enabled { colors.text } else { colors.muted };
+        let selected_text = color.mix(colors.selected_text, self.highlight);
         let mark_color = ui.theme.heading;
         let caret_row = self.row(layout);
         let blink = ui.clock.elapsed + ui.clock.phases.caret - self.blink_start;
@@ -588,12 +594,15 @@ impl Editor {
             let mark = |column: i32| Rect::at(left + column * cell, y - 1, cell, line);
             let mut column = 0;
             for (at, c) in text[row.clone()].char_indices() {
-                if selection.contains(&(row.start + at)) {
+                let is_selected = selection.contains(&(row.start + at));
+                if is_selected {
                     ui.fill(mark(column), selected);
                 }
                 let c = if self.is_secret { SECRET_MARK } else { c };
                 let is_marked = |mark: &Range<usize>| mark.contains(&(row.start + at));
-                let color = if layout.marks.iter().any(is_marked) {
+                let color = if is_selected {
+                    selected_text
+                } else if layout.marks.iter().any(is_marked) {
                     mark_color
                 } else {
                     color

@@ -319,7 +319,14 @@ impl ChipColors {
 
 impl Ui {
     /// Draw a chip, or its part in one row. `text` has one column less than the place.
-    pub fn reference(&mut self, floor: &FloorView, reference: Reference, text: &str, place: Rect) {
+    pub fn reference(
+        &mut self,
+        floor: &FloorView,
+        reference: Reference,
+        text: &str,
+        place: Rect,
+        is_selected: bool,
+    ) {
         let inset = ((self.line - self.size) / 2) as f32;
         let area = Rect {
             y: place.y + inset,
@@ -334,14 +341,19 @@ impl Ui {
             Tone::Good => self.chips.good,
             Tone::Bad => self.chips.bad,
         };
-        self.small_box(area, colors.border, colors.fill);
+        let (fill, color) = if is_selected {
+            (self.field.selection_strong, self.field.selected_text)
+        } else {
+            (colors.fill, colors.text)
+        };
+        self.small_box(area, colors.border, fill);
         let used = super::columns(text);
         let x = place.x as i32 + (place.width as i32 - used * self.cell) / 2;
-        self.text(text, x, place.y as i32, used, colors.text);
+        self.text(text, x, place.y as i32, used, color);
         if is_hovered {
             self.card = Tooltip::reference(floor, &self.clock, &self.theme, reference);
         }
-        if self.is_clicked(REFERENCE, &reference.label(), area) {
+        if self.is_tapped(REFERENCE, &reference.label(), area) {
             self.follows = Some(reference);
         }
     }

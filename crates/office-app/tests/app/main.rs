@@ -16,6 +16,7 @@ mod printer;
 mod props;
 mod refs;
 mod scroll;
+mod selection;
 mod settings;
 mod tickets;
 mod work;

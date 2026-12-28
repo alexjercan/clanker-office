@@ -25,6 +25,7 @@ use super::menu::Menu;
 use super::microphone::{Field, Voice};
 use super::prop::{Frame, Go, Message, agent_name, agents_by_desk};
 use super::refs::Library;
+use super::selection::TextId;
 use super::todos::{self, take_row};
 use super::{GAP, Ui, columns};
 use crate::preview::Gallery;
@@ -1023,6 +1024,7 @@ impl Tickets {
         };
         let mut document = Paper {
             name: BODY,
+            id: TextId::Ticket(ticket.id),
             text: &ticket.body,
             files: &files,
             head: None,
@@ -1181,7 +1183,7 @@ impl Tickets {
         };
         draw_facts(ui, &mut space, &[(label, fact, String::new())]);
         let reason = view.reason.as_deref().unwrap_or_default();
-        let mut paper = Paper::new(REASON, reason, &[]);
+        let mut paper = Paper::new(REASON, TextId::Reason(view.ticket.id), reason, &[]);
         paper.library = Some(Library {
             floor: place.view,
             agent: view.ticket.handler(),

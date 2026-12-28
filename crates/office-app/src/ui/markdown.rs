@@ -57,6 +57,13 @@ impl Style {
     pub const BAR: Self = Self(1 << 17);
     /// A character of a chip.
     pub const REFERENCE: Self = Self(1 << 18);
+    /// The mark at the left of a quote in a chat.
+    pub const QUOTE: Self = Self(1 << 19);
+    /// Not a part of the text: a copy does not have it.
+    pub const NO_TEXT: Self = Self::RULE
+        .with(Self::CODE_ROW)
+        .with(Self::BAR)
+        .with(Self::QUOTE);
 
     pub const fn has(self, other: Self) -> bool {
         self.0 & other.0 != 0
@@ -112,23 +119,51 @@ pub struct Block {
     pub columns: usize,
 }
 
+/// How a row continues the text of the row above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowStart {
+    /// A new line, with this space for a list.
+    New { indent: usize },
+    /// The same line. The end of the row above does not show these spaces.
+    Wrapped { spaces: usize },
+}
+
+impl Default for RowStart {
+    fn default() -> Self {
+        Self::New { indent: 0 }
+    }
+}
+
 /// The rows of a text in a width.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rows {
     /// Sorted by row.
     pub glyphs: Vec<Glyph>,
     pub count: usize,
+    /// Rows without a value begin a new line.
+    pub starts: Vec<RowStart>,
     pub blocks: Vec<Block>,
     /// The numbers that the text has, and their entries.
     asked: Vec<(Kind, u32, Option<Reference>)>,
 }
 
 impl Rows {
+    pub fn set_start(&mut self, row: usize, start: RowStart) {
+        put_start(&mut self.starts, row, start);
+    }
+
     /// The text has no reference to an entry that is new or gone.
     pub fn is_current(&self, find: Find) -> bool {
         let mut asked = self.asked.iter();
         asked.all(|(kind, number, found)| find(*kind, *number) == *found)
     }
+}
+
+fn put_start(starts: &mut Vec<RowStart>, row: usize, start: RowStart) {
+    if starts.len() <= row {
+        starts.resize(row + 1, RowStart::default());
+    }
+    starts[row] = start;
 }
 
 type Cell = (char, Style);
@@ -154,6 +189,7 @@ struct Layout<'a> {
     /// The first row of the open code block.
     code_row: Option<usize>,
     out: Vec<Glyph>,
+    starts: Vec<RowStart>,
     text: Vec<Cell>,
     /// The number of the next item of an ordered list.
     lists: Vec<Option<u64>>,
@@ -209,6 +245,7 @@ fn rows(
         hidden: 0,
         code_row: None,
         out: Vec::new(),
+        starts: Vec::new(),
         text: Vec::new(),
         lists: Vec::new(),
         spans: Vec::new(),
@@ -233,6 +270,7 @@ fn rows(
     Rows {
         glyphs: layout.out,
         count: if empty { 0 } else { layout.row.max(1) },
+        starts: layout.starts,
         blocks: layout.blocks,
         asked: layout.asked,
     }
@@ -349,7 +387,7 @@ impl Layout<'_> {
                 if self.is_document() {
                     self.glyph(column, row, '\0', Style::BAR);
                 } else {
-                    self.glyph(column, row, '|', Style::DIM);
+                    self.glyph(column, row, '|', Style::DIM.with(Style::QUOTE));
                 }
             }
         }
@@ -447,6 +485,9 @@ impl Layout<'_> {
         };
         let left = self.indent(self.lists.len()) + inset;
         let mut column = self.prefix.take().unwrap_or(left);
+        let margin = (self.quote * QUOTE_INDENT).min(self.columns / 2) + inset;
+        let indent = column.saturating_sub(margin);
+        put_start(&mut self.starts, self.row, RowStart::New { indent });
         let mut at = 0;
         loop {
             self.decoration(self.row, self.code, left);
@@ -457,6 +498,8 @@ impl Layout<'_> {
             if next >= cells.len() {
                 return;
             }
+            let spaces = next - end;
+            put_start(&mut self.starts, self.row, RowStart::Wrapped { spaces });
             at = next;
             column = left;
         }
@@ -512,9 +555,15 @@ impl Layout<'_> {
         }
         self.out[start..].sort_by_key(|glyph| (glyph.row, glyph.column));
         if self.table_header || (slots == 1 && columns > 1) {
-            self.glyph(left, self.row, '\0', Style::RULE);
-            self.row += 1;
+            self.rule(left);
         }
+    }
+
+    /// A line over the full width. It is not a line of the text.
+    fn rule(&mut self, left: usize) {
+        self.glyph(left, self.row, '\0', Style::RULE);
+        put_start(&mut self.starts, self.row, RowStart::Wrapped { spaces: 0 });
+        self.row += 1;
     }
 
     fn mark(&mut self, mark: &str) {
@@ -541,6 +590,10 @@ impl Layout<'_> {
                     rows,
                     columns: self.columns - column,
                 });
+                // An image has no text, so it is one empty line.
+                for row in self.row + 1..self.row + rows {
+                    put_start(&mut self.starts, row, RowStart::Wrapped { spaces: 0 });
+                }
                 self.row += rows;
                 self.gap = true;
                 self.hidden = 1;
@@ -615,8 +668,7 @@ impl Layout<'_> {
             Event::Rule => {
                 self.before_row();
                 let left = self.indent(self.lists.len());
-                self.glyph(left, self.row, '\0', Style::RULE);
-                self.row += 1;
+                self.rule(left);
                 self.gap = true;
             }
             Event::TaskListMarker(done) => {

@@ -9,6 +9,7 @@ use super::history::Ink;
 use super::markdown::{self, Block, BlockKind, Embed, Rows};
 use super::refs::{Find, Kind, Library};
 use super::scroll::Drag;
+use super::selection::{Marked, Sheet, TextId};
 use super::{GAP, Ui, columns};
 use crate::assets;
 use crate::preview::{Content, FileKind, Pixels, Preview, size_text};
@@ -77,6 +78,7 @@ pub type Head<'a> = (i32, &'a mut dyn FnMut(&mut Ui, Rect));
 /// What a document shows.
 pub struct Paper<'a> {
     pub name: &'a str,
+    pub id: TextId,
     pub text: &'a str,
     pub files: &'a [File<'a>],
     pub head: Option<Head<'a>>,
@@ -85,9 +87,10 @@ pub struct Paper<'a> {
 }
 
 impl<'a> Paper<'a> {
-    pub fn new(name: &'a str, text: &'a str, files: &'a [File<'a>]) -> Self {
+    pub fn new(name: &'a str, id: TextId, text: &'a str, files: &'a [File<'a>]) -> Self {
         Self {
             name,
+            id,
             text,
             files,
             head: None,
@@ -178,6 +181,7 @@ impl Document {
     pub fn draw(&mut self, ui: &mut Ui, area: Rect, paper: Paper) -> Option<usize> {
         let Paper {
             name,
+            id,
             text,
             files,
             head,
@@ -191,7 +195,7 @@ impl Document {
             let (y, height) = (start as f32, height as f32);
             draw(ui, Rect { y, height, ..view });
         }
-        let clicked = self.draw_rows(ui, view, start + above, files, library);
+        let clicked = self.draw_rows(ui, id, view, start + above, files, library);
         ui.end_scroll();
         clicked
     }
@@ -200,6 +204,7 @@ impl Document {
     pub fn draw_rows(
         &self,
         ui: &mut Ui,
+        id: TextId,
         view: Rect,
         y: i32,
         files: &[File],
@@ -207,6 +212,13 @@ impl Document {
     ) -> Option<usize> {
         let rows = &self.rows;
         let origin = (view.x as i32, y + self.top);
+        let sheet = Sheet {
+            id,
+            view,
+            at: origin,
+            right: view.right() as i32,
+        };
+        let marked = ui.select(rows, &sheet);
         let mut clicked = None;
         for block in &rows.blocks {
             let place = Rect::at(
@@ -224,7 +236,7 @@ impl Document {
             {
                 continue;
             }
-            clicked = clicked.or(draw_block(ui, block, place, files, library));
+            clicked = clicked.or(draw_block(ui, block, place, files, library, marked));
         }
         let theme = &ui.theme;
         let ink = Ink {
@@ -235,7 +247,7 @@ impl Document {
             code: theme.panel,
             rule: theme.border,
         };
-        ui.rows(rows, &ink, view, origin, view.right() as i32);
+        ui.draw_rows(rows, &ink, &sheet, marked);
         clicked
     }
 }
@@ -247,6 +259,7 @@ fn draw_block(
     place: Rect,
     files: &[File],
     library: Option<Library>,
+    marked: Marked,
 ) -> Option<usize> {
     let index = files.iter().position(|file| file.name == block.name);
     let file = index.map(|index| &files[index]);
@@ -264,7 +277,8 @@ fn draw_block(
         }
         BlockKind::Reference(reference) => {
             if let Some(library) = library {
-                ui.reference(library.floor, reference, &block.name, place);
+                let is_selected = marked.has(block.row, block.column, block.columns);
+                ui.reference(library.floor, reference, &block.name, place, is_selected);
             }
             None
         }
@@ -281,7 +295,7 @@ fn draw_block(
                 let kind = FileKind::of(Path::new(file.name)) as usize;
                 ui.image(assets::Sheet::FileIcons, kind, icon);
             }
-            index.filter(|_| ui.is_clicked(OPEN_FILE, file.name, place))
+            index.filter(|_| ui.is_tapped(OPEN_FILE, file.name, place))
         }
         BlockKind::Image => {
             let file = file?;
@@ -301,7 +315,7 @@ fn draw_block(
                 target: area.shrink(b),
                 tint: canvas::WHITE,
             });
-            index.filter(|_| ui.is_clicked(IMAGE, file.name, area))
+            index.filter(|_| ui.is_tapped(IMAGE, file.name, area))
         }
     }
 }

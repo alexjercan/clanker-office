@@ -11,8 +11,9 @@ use super::clock::TimeFormat;
 use super::history::{Entry, Ink, Kind, RowKey};
 use super::markdown::{BlockKind, Glyph, Rows, Style as TextStyle};
 use super::scroll::{Bar, Drag};
+use super::selection::{Marked, Sheet, TextId};
 use super::{BORDER, GAP, Ui, columns};
-use crate::assets::Sheet;
+use crate::assets;
 use crate::tool::{Display, Icon, Item, Pill, Tool};
 
 /// Inside the border of a message.
@@ -248,7 +249,7 @@ impl Ui {
     }
 
     pub fn icon(&mut self, icon: Icon, area: Rect) {
-        self.image(Sheet::ToolIcons, icon as usize, area);
+        self.image(assets::Sheet::ToolIcons, icon as usize, area);
     }
 
     /// A small triangle of pixels. It points right, or down when the row is open.
@@ -296,8 +297,17 @@ impl Ui {
         self.fill(bar, style.thumb);
     }
 
-    /// Draw the rows that are in the view. `right` is the end of the lines over the full width.
-    pub fn rows(&mut self, rows: &Rows, ink: &Ink, view: Rect, (x, y): (i32, i32), right: i32) {
+    /// Draw the rows that are in the view. `sheet.right` is the end of the lines over the full width. The user
+    /// can select the text. Returns the selected part.
+    pub fn rows(&mut self, rows: &Rows, ink: &Ink, sheet: &Sheet) -> Marked {
+        let marked = self.select(rows, sheet);
+        self.draw_rows(rows, ink, sheet, marked);
+        marked
+    }
+
+    /// The same for a text that has its selected part already.
+    pub fn draw_rows(&mut self, rows: &Rows, ink: &Ink, sheet: &Sheet, marked: Marked) {
+        let ((x, y), view, right) = (sheet.at, sheet.view, sheet.right);
         let line = self.line;
         // The rows are sorted, so skip those above the visible area.
         let first = rows
@@ -309,11 +319,27 @@ impl Ui {
                 break;
             }
             let x = x + glyph.column as i32 * self.cell;
-            self.styled(glyph, ink, (x, y), right);
+            let is_selected = marked.has(glyph.row, glyph.column, 1);
+            self.styled(glyph, ink, (x, y), right, is_selected);
+        }
+        let color = self.field.selection_strong;
+        for row in marked.line_ends(rows) {
+            let y = y + row as i32 * line;
+            if (y + line) as f32 > view.y && (y as f32) < view.bottom() {
+                let x = x + rows.end_of(row) as i32 * self.cell;
+                self.fill(Rect::at(x, y, self.cell, line), color);
+            }
         }
     }
 
-    fn styled(&mut self, glyph: &Glyph, ink: &Ink, (x, y): (i32, i32), right: i32) {
+    fn styled(
+        &mut self,
+        glyph: &Glyph,
+        ink: &Ink,
+        (x, y): (i32, i32),
+        right: i32,
+        is_selected: bool,
+    ) {
         let (cell, line, size, style) = (self.cell, self.line, self.size, glyph.style);
         if style.has(TextStyle::CODE_ROW) {
             self.fill(Rect::at(x, y, right - x, line), ink.code);
@@ -369,6 +395,13 @@ impl Ui {
         } else if style.has(TextStyle::CODE) {
             self.fill(Rect::at(x, y, cell, line), ink.code);
         }
+        // The same look as in a text field.
+        let color = if is_selected && !style.has(TextStyle::NO_TEXT) {
+            self.fill(Rect::at(x, y, cell, line), self.field.selection_strong);
+            self.field.selected_text
+        } else {
+            color
+        };
         let y = y + (line - size) / 2;
         self.glyph(glyph.c, x, y, color);
         if style.has(TextStyle::STRONG.with(TextStyle::PROMPT)) {
@@ -550,7 +583,7 @@ impl Painter<'_> {
         if work {
             self.copy_button(entry, right, y);
         }
-        self.text(&entry.rows, ink, (x + pad, y + head), right);
+        self.text(entry, ink, (x + pad, y + head), right);
     }
 
     /// A message between two agents. It is always open.
@@ -620,15 +653,16 @@ impl Painter<'_> {
             rule: colors.border,
         };
         let at = (left + pad, y + head + TEXT_PAD);
-        self.text(&entry.rows, &ink, at, left + width - pad);
+        self.text(entry, &ink, at, left + width - pad);
     }
 
     /// A text with the chips of its references.
-    fn text(&mut self, rows: &Rows, ink: &Ink, (x, y): (i32, i32), right: i32) {
-        self.ui.rows(rows, ink, self.view, (x, y), right);
-        let (cell, line) = (self.ui.cell, self.ui.line);
+    fn text(&mut self, entry: &Entry, ink: &Ink, (x, y): (i32, i32), right: i32) {
+        let rows = &entry.rows;
         let accept = self.ui.accept;
         self.ui.accept &= self.enabled;
+        let marked = self.ui.rows(rows, ink, &self.sheet(entry, (x, y), right));
+        let (cell, line) = (self.ui.cell, self.ui.line);
         for block in &rows.blocks {
             let place = Rect::at(
                 x + block.column as i32 * cell,
@@ -640,10 +674,21 @@ impl Painter<'_> {
                 && !place.common(&self.view).is_empty()
             {
                 let floor = self.people.floor;
-                self.ui.reference(floor, reference, &block.name, place);
+                let is_selected = marked.has(block.row, block.column, block.columns);
+                self.ui
+                    .reference(floor, reference, &block.name, place, is_selected);
             }
         }
         self.ui.accept = accept;
+    }
+
+    fn sheet(&self, entry: &Entry, at: (i32, i32), right: i32) -> Sheet {
+        Sheet {
+            id: TextId::Record(self.people.own, entry.record.id),
+            view: self.view,
+            at,
+            right,
+        }
     }
 
     /// A short text that ends at `right`, if there is much space. It moves `right`.
@@ -782,8 +827,13 @@ impl Painter<'_> {
         let top = y + bar + TEXT_PAD;
         let over = self.items(entry, Rect::at(x, top, right - x, items));
         let top = if items > 0 { top + items + GAP } else { top };
-        self.ui.rows(&entry.rows, &ink, self.view, (x, top), right);
-        if hover && !over && self.press(DETAILS, title, area).1 {
+        let accept = self.ui.accept;
+        self.ui.accept &= self.enabled;
+        let sheet = self.sheet(entry, (x, top), right);
+        self.ui.rows(&entry.rows, &ink, &sheet);
+        let clicked = hover && !over && self.ui.is_tapped(DETAILS, title, area);
+        self.ui.accept = accept;
+        if clicked {
             self.ui.copied = Some(entry.copy_text(&self.people));
             self.news.notice = Some(COPIED_ALL);
         }

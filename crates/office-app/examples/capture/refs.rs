@@ -140,6 +140,22 @@ fn chat_rack_small(stage: &mut Stage) {
     stage.steps.push(Step::Resize(640, 360));
 }
 
+fn chat_selected(stage: &mut Stage) {
+    chat(stage);
+    stage.mark((208.0, 219.0), (220.0, 282.0));
+}
+
+fn bubble_selected(stage: &mut Stage) {
+    talk(stage);
+    stage.open(80.0, 185.0);
+    stage.mark((110.0, 362.0), (285.0, 383.0));
+}
+
+fn mail_selected(stage: &mut Stage) {
+    mail(stage);
+    stage.mark((503.0, 145.0), (668.0, 187.0));
+}
+
 pub const REFERENCE_SCENES: &[Scene] = themes! {
     "v2-refs-mail", mail, TEAM;
     "v2-refs-mail-todo", mail_todo, TEAM;
@@ -149,6 +165,9 @@ pub const REFERENCE_SCENES: &[Scene] = themes! {
     "v2-refs-mail-board", mail_board, TEAM;
     "v2-refs-bubble", bubble, TEAM;
     "v2-refs-chat", chat, TEAM;
+    "v2-select-chat", chat_selected, TEAM;
+    "v2-select-bubble", bubble_selected, TEAM;
+    "v2-select-mail", mail_selected, TEAM;
     "v2-refs-chat-job", chat_job, TEAM;
     "v2-refs-chat-rack", chat_rack, TEAM;
     "v2-refs-chat-rack-small", chat_rack_small, TEAM;

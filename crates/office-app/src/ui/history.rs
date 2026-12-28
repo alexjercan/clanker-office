@@ -12,9 +12,10 @@ use office_core::transcript::{Record, RecordBody, RecordId, ToolState};
 use super::canvas::{Color, Rect};
 use super::cards::{self, CARD_GAP, CARET_COLUMNS, News, Painter, People};
 use super::chat::{SIDE_COMMAND, Style};
-use super::markdown::{self, Glyph, Rows, Style as TextStyle};
+use super::markdown::{self, Glyph, RowStart, Rows, Style as TextStyle};
 use super::refs::{Kind as Entity, Library};
 use super::scroll::Drag;
+use super::selection::TextId;
 use super::{GAP, Ui};
 use crate::input::Key;
 use crate::tool::{self, Body, Icon, Item, Line, Mark, Tool};
@@ -138,6 +139,7 @@ fn plain(text: &str, columns: usize, is_patch: bool, command: usize) -> Rows {
             if column == columns {
                 row += 1;
                 column = 0;
+                rows.set_start(row, RowStart::Wrapped { spaces: 0 });
             }
             let style = match () {
                 () if at + i < command => TextStyle::PROMPT,
@@ -451,6 +453,14 @@ fn printer_call(entries: &[Entry], files: usize) -> Option<usize> {
     })
 }
 
+/// The history without the space of its scrollbar.
+fn text_view(ui: &Ui, area: Rect) -> Rect {
+    Rect {
+        width: area.width - (4 * ui.border) as f32,
+        ..area
+    }
+}
+
 impl History {
     /// Take the records. An entry that did not change keeps its layout.
     pub fn update(&mut self, agent: AgentId, records: &[Arc<Record>], work: bool) {
@@ -583,6 +593,7 @@ impl History {
             if area.contains(ui.input.mouse()) {
                 self.scroll += (ui.input.wheel() * (WHEEL_ROWS * ui.line) as f32) as i32;
             }
+            self.scroll -= ui.take_drag_scroll(text_view(ui, area));
             if ui.input.step(Key::KEY_PAGE_UP) {
                 self.scroll += height - ui.line;
             }
@@ -617,15 +628,16 @@ impl History {
             return None;
         }
         let elapsed = ui.clock.elapsed;
+        let own = people.own;
+        ui.selection
+            .keep(|id| matches!(id, TextId::Record(agent, _) if agent == own));
         ui.begin_clip(area);
+        let view = text_view(ui, area);
         let mut painter = Painter {
             ui,
             style,
             people,
-            view: Rect {
-                width: area.width - (2 * bar) as f32,
-                ..area
-            },
+            view,
             enabled,
             copied: self
                 .copied

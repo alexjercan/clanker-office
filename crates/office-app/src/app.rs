@@ -506,6 +506,7 @@ impl App {
         self.draw_banner();
         self.notices.update(&mut self.ui);
         self.ui.microphone.end_frame(&*self.settings);
+        self.ui.selection.end(&self.ui.input);
         let pointer = self.ui.input.pointer();
         let card = std::mem::take(&mut self.ui.card);
         let shown = if card.is_empty() { &tooltip } else { &card };

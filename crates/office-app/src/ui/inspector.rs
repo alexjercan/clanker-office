@@ -14,6 +14,7 @@ use super::files::{LIST_PERCENT, OWNER_COLUMNS, TIME_COLUMNS};
 use super::history::Ink;
 use super::markdown::{self, Rows};
 use super::prop::{Frame, Message, agent_name};
+use super::selection::{Sheet, TextId};
 use super::{GAP, Ui, columns};
 
 const DOT: i32 = 6;
@@ -372,7 +373,13 @@ impl Inspector {
         let content = shown.rows.count as i32 * ui.line;
         let view = ui.scroll_area(DETAILS, area, content, false, &mut self.scroll);
         let at = (view.x as i32, view.y as i32 - self.scroll.offset);
-        ui.rows(&shown.rows, &ink, view, at, view.right() as i32);
+        let sheet = Sheet {
+            id: TextId::Call,
+            view,
+            at,
+            right: view.right() as i32,
+        };
+        ui.rows(&shown.rows, &ink, &sheet);
         ui.end_scroll();
     }
 

@@ -17,6 +17,7 @@ use super::editor::Editor;
 use super::player::{self, Player};
 use super::prop::{Frame, Go, Message};
 use super::scroll::Drag;
+use super::selection::TextId;
 use super::tickets::draw_facts;
 use super::todos::{self, take_row};
 use super::{GAP, Ui, columns};
@@ -591,7 +592,7 @@ fn draw_preview(
         None => LOADING,
         Some(Content::Note(note)) => note,
         Some(Content::Text(text)) if is_markdown(Path::new(&view.file.name)) => {
-            let paper = Paper::new(PREVIEW, text, &[]);
+            let paper = Paper::new(PREVIEW, TextId::File(view.file.id), text, &[]);
             viewers.document.draw(ui, area, paper);
             return;
         }

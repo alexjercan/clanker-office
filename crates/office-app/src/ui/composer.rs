@@ -16,6 +16,7 @@ use super::document::{CHIP_ROWS, ChipAction, Chips, Document, File, Paper, is_im
 use super::editor::Editor;
 use super::microphone::{MIC, Voice};
 use super::picker::{self, Picker};
+use super::selection::TextId;
 use super::todos::take_row;
 use super::{GAP, Ui, columns};
 use crate::assets::Sheet;
@@ -540,7 +541,7 @@ impl Composer {
             Mode::Write => self.write(ui, labels.text, space),
             Mode::Preview => {
                 let shown = views(&self.files, &self.gallery);
-                let paper = Paper::new(PREVIEW, &self.body, &shown);
+                let paper = Paper::new(PREVIEW, TextId::Draft, &self.body, &shown);
                 let clicked = self.document.draw(ui, space, paper);
                 // The user still writes, so the window stays. An image of the clipboard has no file.
                 if let Some(path) = clicked.and_then(|index| shown[index].path) {
@@ -656,7 +657,9 @@ impl Composer {
                 let inside = space.shrink((ui.border + GAP) as f32);
                 let y = inside.y as i32;
                 ui.begin_clip(inside);
-                let clicked = self.document.draw_rows(ui, inside, y, &shown, None);
+                let clicked = self
+                    .document
+                    .draw_rows(ui, TextId::Draft, inside, y, &shown, None);
                 ui.end_clip();
                 if let Some(path) = clicked.and_then(|index| shown[index].path) {
                     ui.opened = Some(path.to_owned());

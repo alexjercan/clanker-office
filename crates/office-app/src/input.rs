@@ -396,6 +396,11 @@ impl Input {
         self.frame.click.is_some()
     }
 
+    /// The left button went up in this frame.
+    pub fn released(&self) -> bool {
+        self.frame.release.is_some()
+    }
+
     /// The position of the click or of the release of this frame, or the pointer.
     pub fn mouse(&self) -> Point {
         let changed = self.frame.click.or(self.frame.release);

@@ -462,6 +462,7 @@ impl<'a> Shot<'a> {
                     }
                 }
                 Step::Hold(x, y) => {
+                    self.load(studio, self.time);
                     button_down = true;
                     self.app.ui.input.add(Poll {
                         mouse: Point::new(x, y),

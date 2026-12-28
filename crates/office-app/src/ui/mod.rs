@@ -33,6 +33,7 @@ pub mod player;
 pub mod prop;
 pub mod refs;
 pub mod scroll;
+pub mod selection;
 pub mod settings;
 pub mod tags;
 pub mod tickets;
@@ -54,8 +55,10 @@ use crate::sound::{Heard, Track};
 use canvas::{BLACK, Canvas, Color, Draw, Picture, Point, Rect, Shade};
 use clock::Clock;
 use controls::Control;
+use markdown::{Glyph, RowStart, Rows, Style as TextStyle};
 use microphone::Microphone;
 use refs::Reference;
+use selection::Selection;
 use tooltip::Tooltip;
 
 pub const PAD: i32 = 8;
@@ -90,6 +93,8 @@ pub struct FieldColors {
     /// The selection fades between these two.
     pub selection: Color,
     pub selection_strong: Color,
+    /// The text on the strong color.
+    pub selected_text: Color,
 }
 
 impl FieldColors {
@@ -101,6 +106,7 @@ impl FieldColors {
             caret: theme.border_active,
             selection: theme.accent,
             selection_strong: theme.primary,
+            selected_text: theme.primary_text,
         }
     }
 }
@@ -164,6 +170,7 @@ pub struct Ui {
     /// The place of this sound. The window sets it before the frame.
     pub heard: Option<Heard>,
     pub microphone: Microphone,
+    pub selection: Selection,
     /// The card of the reference at the pointer. It is in front of all windows.
     pub card: Tooltip,
     /// The reference that the user clicked. Its window opens.
@@ -179,7 +186,6 @@ impl Ui {
     pub fn begin(&mut self, screen: &Screen, clock: Clock, theme: &ThemeColors) {
         self.canvas.clear();
         self.controls.clear();
-        self.copied = None;
         self.opened = None;
         self.listens = None;
         self.card = Tooltip::default();
@@ -196,6 +202,8 @@ impl Ui {
         self.cell = screen.cell.max(1);
         self.border = BORDER * screen.scale;
         self.fade_step = clock.delta * FADE_RATE;
+        let input = &mut self.input;
+        self.copied = self.selection.begin(input, clock.elapsed, self.scale);
         self.clock = clock;
         if self.theme != *theme {
             self.theme = theme.clone();
@@ -442,6 +450,30 @@ impl Ui {
         for (i, row) in self.wrap(text, width, limit).into_iter().enumerate() {
             self.text(row, x, y + i as i32 * self.line, columns, color);
         }
+    }
+
+    /// A text without marks in rows, broken at spaces, so that the user can select it.
+    pub fn text_rows(&self, text: &str, width: i32) -> Rows {
+        let mut rows = Rows::default();
+        let mut last = 0;
+        for (row, part) in self.wrap(text, width, None).into_iter().enumerate() {
+            let start = part.as_ptr() as usize - text.as_ptr() as usize;
+            let between = &text[last..start];
+            if row > 0 && between != "\n" {
+                let spaces = between.len();
+                rows.set_start(row, RowStart::Wrapped { spaces });
+            }
+            last = start + part.len();
+            let glyphs = part.chars().enumerate().map(|(column, c)| Glyph {
+                c: if c < ' ' { ' ' } else { c },
+                row,
+                column,
+                style: TextStyle::default(),
+            });
+            rows.glyphs.extend(glyphs);
+            rows.count += 1;
+        }
+        rows
     }
 
     pub fn button_width(&self, label: &str) -> i32 {

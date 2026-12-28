@@ -88,6 +88,7 @@ const FIELD: FieldColors = FieldColors {
     caret: INK,
     selection: USER_FILL,
     selection_strong: USER_SHADE,
+    selected_text: INK,
 };
 
 const fn chip(border: Color, fill: Color, text: Color) -> BoxColors {

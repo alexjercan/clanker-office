@@ -274,6 +274,11 @@ fn window(stage: &mut Stage) {
     stage.open_tickets();
 }
 
+fn selected(stage: &mut Stage) {
+    window(stage);
+    stage.mark((539.0, 203.0), (600.0, 224.0));
+}
+
 fn scrolled(stage: &mut Stage) {
     window(stage);
     stage.move_to(600.0, 300.0);
@@ -510,6 +515,7 @@ pub const TICKET_ROOMS: &[Scene] = &[
 
 pub const TICKET_SCENES: &[Scene] = themes! {
     "v2-tickets-browser", window, TEAM;
+    "v2-select-ticket", selected, TEAM;
     "v2-tickets-scrolled", scrolled, TEAM;
     "v2-tickets-user", from_user, TEAM;
     "v2-tickets-planning", planning, TEAM;
