@@ -1,7 +1,7 @@
 //! One live floor: the state behind a mutex, its tasks, and the interfaces for the user and the tools.
 //! No function does I/O or waits while it holds the lock.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 
 use std::path::PathBuf;
@@ -30,6 +30,7 @@ use office_core::mail::{MailAuthor, MailForm, MailList};
 use office_core::printer::{FileData, FileError, FileOwner, FileView, NewFile, PrinterView};
 use office_core::question::QuestionItem;
 use office_core::resources::Resources;
+use office_core::resume::ResumeFile;
 use office_core::settings::FloorSettings;
 use office_core::state::{Folders, StateFolder, StateLock, resolve};
 use office_core::ticket::{
@@ -85,10 +86,18 @@ enum Stage {
     Saving,
 }
 
+#[derive(Clone)]
+struct ResumeUpdate {
+    agents: BTreeSet<AgentId>,
+    last: bool,
+}
+
 /// What is the same for all floors.
 #[derive(Clone)]
 pub(crate) struct Common {
     pub folders: Folders,
+    pub resume: ResumeFile,
+    pub resume_error: Arc<Mutex<Option<String>>>,
     pub trust: TrustStore,
     pub resources: Resources,
     pub environment: Environment,
@@ -96,6 +105,22 @@ pub(crate) struct Common {
     pub idle_sleep: Duration,
     /// Why this app has no browser review.
     pub browser_issue: Arc<dyn Fn() -> Option<&'static str> + Send + Sync>,
+}
+
+impl Common {
+    /// Share the last reported recovery error across startup and all floors.
+    pub fn new_resume_error(&self, error: &str) -> bool {
+        let mut last = lock(&self.resume_error);
+        if last.as_deref() == Some(error) {
+            return false;
+        }
+        *last = Some(error.to_owned());
+        true
+    }
+
+    pub fn resume_saved(&self) {
+        *lock(&self.resume_error) = None;
+    }
 }
 
 pub(crate) struct Shared {
@@ -129,6 +154,8 @@ pub(crate) struct Shared {
     /// One change of a work at a time. Git runs while it is held, so never take it with the lock of the state.
     pub work_turn: Mutex<()>,
     saver: Mutex<Option<JoinHandle<Result<(), String>>>>,
+    resume: watch::Sender<ResumeUpdate>,
+    resume_saver: Mutex<Option<JoinHandle<()>>>,
     hook_queue: tokio::sync::mpsc::Sender<crate::hooks::Hook>,
     pushed_todos: Mutex<BTreeMap<String, TodoId>>,
     pushed_files: Mutex<BTreeMap<String, FileId>>,
@@ -146,6 +173,7 @@ impl Shared {
         project: PathBuf,
         opened: Opened,
         common: Common,
+        interrupted: BTreeSet<AgentId>,
     ) -> Result<Arc<Self>, String> {
         let server = Server::bind()
             .await
@@ -158,6 +186,11 @@ impl Shared {
         } = opened;
         let mut state = State::new(id, project.clone(), loaded, common.idle_sleep);
         notices.into_iter().for_each(|text| state.notice(text));
+        state.resume_turns(interrupted.clone());
+        let (resume, update_resume) = watch::channel(ResumeUpdate {
+            agents: state.recoverable_turns(),
+            last: false,
+        });
         let (hook_queue, hooks) = tokio::sync::mpsc::channel(crate::hooks::QUEUE);
         common.runtime.spawn(crate::hooks::run(
             hooks,
@@ -201,6 +234,8 @@ impl Shared {
                 pushed_todos: Mutex::default(),
                 pushed_files: Mutex::default(),
                 saver: Mutex::default(),
+                resume,
+                resume_saver: Mutex::default(),
                 project,
                 common,
             }
@@ -219,6 +254,8 @@ impl Shared {
         shared.spawn(Arc::clone(&shared).watch_tools());
         let saving = Arc::clone(&shared).save(saver, state_lock);
         *lock(&shared.saver) = Some(shared.common.runtime.spawn(saving));
+        let saving_resume = Arc::clone(&shared).save_resume(update_resume, interrupted);
+        *lock(&shared.resume_saver) = Some(shared.common.runtime.spawn(saving_resume));
         shared.save.notify_one();
         shared.work_later(Self::settle_works);
         Ok(shared)
@@ -242,6 +279,16 @@ impl Shared {
         let (result, effects, save, urgent) = {
             let mut state = self.lock();
             let result = change(&mut state);
+            if !state.closing {
+                let agents = state.recoverable_turns();
+                self.resume.send_if_modified(|update| {
+                    if update.agents == agents {
+                        return false;
+                    }
+                    update.agents = agents;
+                    true
+                });
+            }
             let effects = std::mem::take(&mut state.effects);
             (result, effects, state.needs_save(), state.urgent)
         };
@@ -491,9 +538,59 @@ impl Shared {
         }
     }
 
+    /// One writer per floor, so an older value cannot overtake a newer one.
+    async fn save_resume(
+        self: Arc<Self>,
+        mut updates: watch::Receiver<ResumeUpdate>,
+        saved: BTreeSet<AgentId>,
+    ) {
+        let mut saved = Some(saved);
+        loop {
+            let ResumeUpdate { agents, last } = updates.borrow_and_update().clone();
+            if saved.as_ref() != Some(&agents) {
+                let resume = self.common.resume.clone();
+                let project = self.project.clone();
+                let write = agents.clone();
+                let result = tokio::task::spawn_blocking(move || resume.set(&project, write))
+                    .await
+                    .unwrap_or_else(|error| Err(error.to_string()));
+                match result {
+                    Ok(()) => {
+                        saved = Some(agents);
+                        self.common.resume_saved();
+                    }
+                    Err(error) => {
+                        saved = None;
+                        if self.common.new_resume_error(&error) {
+                            self.lock().notice(error);
+                        }
+                    }
+                }
+            }
+            if last {
+                return;
+            }
+            tokio::select! {
+                result = updates.changed() => if result.is_err() { return },
+                () = tokio::time::sleep(SAVE_RETRY), if saved.is_none() => {}
+            }
+        }
+    }
+
     /// Stop all work, save, and release the folder and the port.
-    pub async fn close(&self) -> Result<(), String> {
-        let endings = self.change(State::close);
+    pub async fn close(&self, preserve_turns: bool) -> Result<(), String> {
+        let endings = self.change(|state| {
+            if !state.closing {
+                let agents = if preserve_turns {
+                    state.recoverable_turns()
+                } else {
+                    Default::default()
+                };
+                self.resume
+                    .send_replace(ResumeUpdate { agents, last: true });
+            }
+            state.close()
+        });
         // A second close waits for the same tasks.
         self.stage.send_if_modified(|stage| {
             let open = *stage == Stage::Open;
@@ -516,6 +613,12 @@ impl Shared {
             }
         };
         let in_time = tokio::time::timeout(CLOSE_TIME, end).await.is_ok();
+        let resume_saver = lock(&self.resume_saver).take();
+        if let Some(saver) = resume_saver
+            && let Err(error) = saver.await
+        {
+            self.lock().notice(error.to_string());
+        }
         self.stage.send_replace(Stage::Saving);
         let saver = lock(&self.saver).take();
         if let Some(saver) = saver {

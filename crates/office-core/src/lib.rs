@@ -20,6 +20,7 @@ pub mod question;
 pub mod recent;
 pub mod repair;
 pub mod resources;
+pub mod resume;
 pub mod session;
 pub mod settings;
 pub mod state;

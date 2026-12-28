@@ -1,5 +1,6 @@
 //! One turn of an agent: prompts, the actions of the harness, tool rows, and the end of the turn.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use office_core::agent::{AwayReason, ProcessState, TurnState};
@@ -43,6 +44,33 @@ pub(crate) struct Peer {
 
 impl State {
     // The process.
+
+    pub fn recoverable_turns(&self) -> BTreeSet<AgentId> {
+        self.agents()
+            .filter(|agent| {
+                agent.turn == TurnState::Active
+                    || agent
+                        .waiting
+                        .iter()
+                        .any(|prompt| prompt.origin == Origin::Recovery)
+            })
+            .map(|agent| agent.id)
+            .collect()
+    }
+
+    pub fn resume_turns(&mut self, agents: BTreeSet<AgentId>) {
+        for id in agents {
+            if self.agent(id).is_some_and(|agent| {
+                agent.away.is_none() && agent.question.is_none() && agent.turn_failures == 0
+            }) {
+                self.enqueue(
+                    id,
+                    "Office restarted while you were in the middle of a turn. Check your current state (git status, open to-dos, messages) and continue where you left off.".to_owned(),
+                    Origin::Recovery,
+                );
+            }
+        }
+    }
 
     /// Start the harness, if it does not run and the agent is available.
     pub fn start(&mut self, id: AgentId) {
@@ -263,7 +291,7 @@ impl State {
             match waiting.origin {
                 Origin::User => agent.return_text(&waiting.text),
                 // The question is still open, and the others are not texts of the user.
-                Origin::Answer | Origin::Event | Origin::Notice => {}
+                Origin::Answer | Origin::Event | Origin::Notice | Origin::Recovery => {}
             }
         }
     }
@@ -328,12 +356,15 @@ impl State {
         let session = agent.session_live.as_mut().ok_or(text::NOT_READY)?;
         let actions = session.prompt(&sent).map_err(|error| error.to_string())?;
         let harness = agent.config.harness();
-        if !harness.needs_client_session()
-            && let Some(session) = &mut agent.session
+        let session_used = if !harness.needs_client_session()
+            && let Some(session) = agent.session.as_mut().filter(|session| !session.used)
         {
             // The harness has the conversation from the first prompt.
             session.used = true;
-        }
+            true
+        } else {
+            false
+        };
         agent.turn = TurnState::Active;
         agent.current = Turn {
             direct: matches!(origin, Origin::User | Origin::Answer),
@@ -349,12 +380,13 @@ impl State {
         let row = match (peer, origin) {
             (Some(peer), _) => Some(agent.peer_row(peer)),
             (None, Origin::User | Origin::Answer) => Some(RecordBody::User { text: shown }),
-            (None, Origin::Event | Origin::Notice) => None,
+            (None, Origin::Event | Origin::Notice | Origin::Recovery) => None,
         };
         if let Some(row) = row {
             agent.transcript.push(Some(time::now()), row);
         }
         self.act_all(id, actions);
+        self.urgent |= session_used;
         Ok(())
     }
 
@@ -471,6 +503,17 @@ impl State {
         let Some(agent) = self.agent_mut(id) else {
             return;
         };
+        // A first turn can be interrupted before its final result. Once the
+        // harness produces turn output, save its conversation ID promptly.
+        let session_used = if matches!(action, Action::Text { .. } | Action::Tool(_))
+            && agent.turn == TurnState::Active
+            && let Some(session) = agent.session.as_mut().filter(|session| !session.used)
+        {
+            session.used = true;
+            true
+        } else {
+            false
+        };
         match action {
             // The session wrote it already.
             Action::Send(_) => {}
@@ -532,6 +575,7 @@ impl State {
             }
             Action::Failed(failure) => self.failed(id, &failure),
         }
+        self.urgent |= session_used;
     }
 
     fn instructions_applied(&mut self, id: AgentId, revision: Option<u64>) {

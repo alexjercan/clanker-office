@@ -30,6 +30,8 @@ const SLEEP: Duration = Duration::from_millis(300);
 const QUIET: Duration = Duration::from_millis(700);
 const NO_RESULT: &str = "The agent ended its turn without a plan and without a refusal.";
 const STOPPED: &str = "The turn of the agent was stopped before it planned the ticket.";
+const FIRST_TICKET_PROMPT: &str = "Clanker gave you ticket #1";
+const RECOVERY_PROMPT: &str = "Office restarted while you were in the middle of a turn.";
 
 /// The statuses of a ticket with their agents.
 fn history(floor: &Floor<'_>, id: TicketId) -> Vec<(TicketStatus, Option<AgentId>)> {
@@ -474,7 +476,8 @@ fn a_ticket_is_new_after_a_crash_in_planning() {
     let floor = world.open();
     let ada = floor.hire("Ada", Harness::Claude, None);
     let file = floor.state_folder().join(TICKETS_FILE);
-    let hold = Hold::new(&world);
+    // Keep ticket prompts suspended across shutdown, independently of recovery.
+    fs::write(world.path("fake/hold"), FIRST_TICKET_PROMPT).unwrap();
     create(&floor, "Colors");
     wait_row(&floor, ada, "#1: Colors");
     // The prompt is out, so the disk knows it. A kill at this moment leaves exactly this file.
@@ -487,14 +490,15 @@ fn a_ticket_is_new_after_a_crash_in_planning() {
             reply: None,
         }
     );
-    drop((hold, floor));
+    drop(floor);
     world.shutdown();
     list.handler = TicketHandler::Nobody;
     fs::write(&file, list.to_json()).unwrap();
     world.start();
     let floor = world.open();
     assert_eq!(ticket(&floor, number(1)).status, TicketStatus::New);
-    let _hold = Hold::new(&world);
+    floor.wait_reply(ada, RECOVERY_PROMPT);
+    floor.wait_state(ada, AgentState::Idle);
     set_handler(&floor, TicketHandler::TeamLead);
     until("the agent has it again", || {
         (rows(&floor, ada) == ["#1: Colors", "#1: Colors"]).then_some(())
@@ -502,6 +506,56 @@ fn a_ticket_is_new_after_a_crash_in_planning() {
     // A number is never used again.
     change(&floor, TicketChange::Delete { ticket: number(1) });
     assert_eq!(create(&floor, "Next"), number(2));
+}
+
+#[test]
+fn an_enabled_ticket_handler_gets_the_ticket_again_after_recovery() {
+    let mut world = World::new();
+    let hold_file = world.path("fake/hold");
+    fs::write(&hold_file, FIRST_TICKET_PROMPT).unwrap();
+    let floor = world.open();
+    let id = floor.api.id();
+    let ada = floor.hire("Ada", Harness::Claude, None);
+    let file = floor.state_folder().join(TICKETS_FILE);
+    let ticket_id = create(&floor, "Colors");
+    wait_row(&floor, ada, "#1: Colors");
+    let interrupted = fs::read(&file).unwrap();
+    let saved = TicketList::parse(&interrupted, |_| true, |_| true).unwrap();
+    assert_eq!(saved.handler, TicketHandler::TeamLead);
+    assert!(matches!(
+        saved.get(ticket_id).unwrap().state,
+        TicketState::Planning { .. }
+    ));
+
+    // Let the first prompt finish just before shutdown, as the old fixture
+    // could do when it dropped its hold. The reminder adds a transcript row.
+    fs::write(&hold_file, "Ticket #1 has no result yet.").unwrap();
+    wait_row(&floor, ada, "Reminder for #1: Colors");
+    drop(floor);
+    world.shutdown();
+
+    fs::write(&file, interrupted).unwrap();
+    fs::write(&hold_file, RECOVERY_PROMPT).unwrap();
+    world.start();
+    until("the floor reopens on its own", || world.office().floor(id));
+    let floor = world.floor(id);
+    until("the harness gets the recovery prompt", || {
+        inputs(&world, Harness::Claude)
+            .iter()
+            .any(|input| input.contains(RECOVERY_PROMPT))
+            .then_some(())
+    });
+    assert_eq!(floor.agent(ada).summary.state(), AgentState::Active);
+    assert_eq!(ticket(&floor, ticket_id).status, TicketStatus::New);
+    assert_eq!(rows(&floor, ada), ["#1: Colors", "Reminder for #1: Colors"]);
+
+    // Release only recovery. The handler was enabled throughout.
+    let _hold = Hold::on(&world, FIRST_TICKET_PROMPT);
+    floor.wait_reply(ada, RECOVERY_PROMPT);
+    until("the enabled handler gets the ticket", || {
+        (rows(&floor, ada) == ["#1: Colors", "Reminder for #1: Colors", "#1: Colors"]).then_some(())
+    });
+    assert_eq!(ticket(&floor, ticket_id).status, TicketStatus::Planning);
 }
 
 #[test]

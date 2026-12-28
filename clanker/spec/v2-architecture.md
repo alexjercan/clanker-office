@@ -65,6 +65,15 @@ capabilities natively from day one:
   `todos.json`, `tickets.json`, `mail.json` and `printer.json` from per-agent
   append-only JSONL transcript files (`transcripts/agent-<id>.jsonl`), so background turns never rewrite entire
   chat histories and sleeping floors can unload transcript buffers from RAM.
+- **Restart state:** The app state directory has `resume.json` (version 1) and
+  `resume.lock`. The JSON has a `floors` object keyed by absolute project path.
+  Each value is an array of agent IDs with an active harness turn or a queued
+  recovery prompt. A background task replaces the file atomically as turns
+  start or end. Closing a floor or forgetting its project removes its entry.
+  Exiting the app saves active turns and queued recovery prompts before
+  releasing each floor lock. A wait for `resume.lock` times out and reports
+  an error if another process holds it too long.
+  `floor.json` keeps its current format.
 - **No backward compatibility, never (decision of the user):** Office reads only its
   current formats. It never reads, offers or converts the state of the C version, the
   settings of the Clanker app, or an older v2 format. Migration is a manual script
@@ -104,7 +113,7 @@ capabilities natively from day one:
 
 - Opening an Office floor loads its saved agents, desk assignments, and to-dos
   **without** spawning CLI subprocesses immediately, unless an agent already
-  has pending assigned or auto-claimable work.
+  has pending assigned or auto-claimable work or an interrupted turn to resume.
 - Every hired employee is always visually present in the room. There is no
   manual "Stopped" state or Stop/Stop All UI in Office.
 - A sleeping agent's CLI subprocess is transparently started (woken) whenever:
@@ -114,7 +123,20 @@ capabilities natively from day one:
      awake),
   3. A to-do is assigned to it or becomes eligible for auto-claim,
   4. A finished background-job notice or pending user answer needs delivery, or
-  5. Auto-compaction needs to run.
+  5. Auto-compaction needs to run, or
+  6. The app restarts after interrupting a turn.
+- **Restart recovery:** The Building Directory opens normally and shows
+  recovered floors as they come online. The app reads `resume.json` in the
+  background and opens up to the live floor limit in directory order. It skips
+  missing project folders and floors already open in another Office. Recovery
+  keeps the order of recent projects. A missing recovery file is normal. The Office
+  reports a recovery file error once until the error changes or a save succeeds.
+  A floor keeps its recovery entry while the harness starts.
+  An agent from the entry receives one prompt to check its current work and
+  continue in its saved conversation, if available. Agents that are away, have an open question, or
+  have recorded turn failures receive no recovery prompt. Queued work uses its
+  usual delivery path. When the resumed turn ends, its entry is removed if no
+  other agent is working on the floor.
 - **Second prompt during wake:** Queues cleanly rather than rejecting with
   `"Wait for the provider session to open"`.
 - **Failure isolation:** Keep `Failed` / `Away` strictly separate from

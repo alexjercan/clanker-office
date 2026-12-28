@@ -148,6 +148,24 @@ impl RecentFile {
         .map(|(list, ())| list)
     }
 
+    /// Keep a recovered floor in its place. An unknown floor goes at the end.
+    pub fn remember(
+        &self,
+        path: &Path,
+        is_live: impl Fn(FloorId) -> bool,
+    ) -> Result<(RecentFloors, FloorId), String> {
+        self.change(|list| {
+            if let Some(floor) = list.find(path) {
+                return Ok(floor);
+            }
+            let floor = list
+                .visit(path, is_live)
+                .ok_or_else(|| "There are no more floor numbers.".to_owned())?;
+            list.floors.rotate_left(1);
+            Ok(floor)
+        })
+    }
+
     fn change<T>(
         &self,
         change: impl FnOnce(&mut RecentFloors) -> Result<T, String>,

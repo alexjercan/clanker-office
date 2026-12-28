@@ -31,6 +31,8 @@ pub(crate) enum Origin {
     Answer,
     /// A claimed to-do or a ticket. It has no record of the user.
     Event,
+    /// A turn interrupted by an Office restart.
+    Recovery,
     /// A report about a message or a job. It does not carry the initial instructions.
     Notice,
 }

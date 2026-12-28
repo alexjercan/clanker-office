@@ -27,7 +27,7 @@ use crate::jobs::Tail;
 use crate::saver::{OnDisk, Saver};
 use crate::state::Loaded;
 
-const IN_USE: &str = "Another Clanker Office has this project open.";
+pub(crate) const IN_USE: &str = "Another Clanker Office has this project open.";
 const MISSING: &str = "the file is missing, but this office is not new";
 const MISSING_INDEX: &str = "the file is missing, but there are copies in the printer";
 
@@ -51,6 +51,7 @@ pub(crate) fn settings_texts(settings: &FloorSettings) -> [(String, String); 2] 
 
 pub(crate) enum Found {
     Ready(Box<Opened>),
+    InUse,
     /// The repair makes these changes.
     Damaged {
         error: String,
@@ -159,7 +160,9 @@ pub(crate) fn open(
 ) -> Result<Found, String> {
     let text = |error: office_core::state::StateError| error.to_string();
     let folder = StateFolder::create(folders.floor(project)).map_err(text)?;
-    let lock = folder.try_lock(FLOOR_LOCK).map_err(text)?.ok_or(IN_USE)?;
+    let Some(lock) = folder.try_lock(FLOOR_LOCK).map_err(text)? else {
+        return Ok(Found::InUse);
+    };
     let transcripts = StateFolder::create(folder.path().join(TRANSCRIPT_FOLDER)).map_err(text)?;
     let data = read_file(&folder, FLOOR_FILE, floor::VERSION)?;
     let last = last_agent(&transcripts)?;

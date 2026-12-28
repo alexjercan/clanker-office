@@ -14,6 +14,7 @@ use office_core::ids::{FileId, FloorId, TicketId, TodoId};
 use office_core::printer::NewFile;
 use office_core::recent::{RecentFile, RecentFloors};
 use office_core::resources::Resources;
+use office_core::resume::ResumeFile;
 use office_core::settings::{FloorSettings, Loaded, VoiceSettings};
 use office_core::state::{Folders, StateFolder, resolve};
 use office_core::ticket::{TicketForm, TicketOrigin, TicketSource};
@@ -42,6 +43,7 @@ pub const IDLE_SLEEP: Duration = Duration::from_secs(10 * 60);
 pub const IDLE_SLEEP_VARIABLE: &str = "OFFICE_IDLE_SLEEP_SECS";
 const READ_FAILED: &str = "Could not read the recent offices.";
 const SAVE_FAILED: &str = "Could not save the recent offices.";
+const RESUME_FAILED: &str = "Could not read the interrupted turns.";
 
 pub struct OfficeOptions {
     pub folders: Folders,
@@ -108,7 +110,7 @@ pub struct Office {
 }
 
 impl Office {
-    /// It reads only small files: the known projects, and the settings of the newest one.
+    /// Read the startup state and reopen interrupted projects in the background.
     pub fn start(options: OfficeOptions) -> Self {
         let OfficeOptions {
             folders,
@@ -141,6 +143,8 @@ impl Office {
                 me: me.clone(),
                 common: Common {
                     folders: folders.clone(),
+                    resume: ResumeFile::new(folders.clone()),
+                    resume_error: Arc::default(),
                     trust: TrustStore::new(folders.clone()),
                     resources,
                     environment,
@@ -173,6 +177,7 @@ impl Office {
             }),
         });
         *lock(&inner.bridge) = Some(bridge);
+        inner.spawn(Arc::clone(&inner).reopen());
         Self { inner }
     }
 
@@ -212,8 +217,9 @@ impl Inner {
     async fn open(self: Arc<Self>, id: OpenId, project: PathBuf, answer: Option<OpenAnswer>) {
         let _turn = self.gate.lock().await;
         let state = self
-            .open_project(project, answer)
+            .open_project(project, answer, false)
             .await
+            .map(|state| state.unwrap_or_else(|| OpenState::Failed(store::IN_USE.to_owned())))
             .unwrap_or_else(OpenState::Failed);
         self.set_opening(id, state);
     }
@@ -222,7 +228,11 @@ impl Inner {
         &self,
         project: PathBuf,
         answer: Option<OpenAnswer>,
-    ) -> Result<OpenState, String> {
+        recovering: bool,
+    ) -> Result<Option<OpenState>, String> {
+        if lock(&self.registry).ended {
+            return Err(text::NOT_OPEN.to_owned());
+        }
         let project = blocking(move || {
             let path =
                 resolve(&project).map_err(|error| format!("{}: {error}", project.display()))?;
@@ -235,38 +245,124 @@ impl Inner {
         .await?;
         self.wait_closed(&project).await;
         if self.is_live(&project) {
-            self.visit(&project).await?;
+            self.record_floor(&project, false).await?;
             if let Some(floor) = self.bring_front(&project) {
-                return Ok(OpenState::Ready(floor));
+                return Ok(Some(OpenState::Ready(floor)));
             }
             // The user closed it at this moment.
             self.wait_closed(&project).await;
         }
         if !self.has_room() {
-            return Ok(OpenState::TooManyFloors);
+            return Ok(Some(OpenState::TooManyFloors));
         }
         let folders = self.common.folders.clone();
         let path = project.clone();
         let opened = match blocking(move || store::open(&folders, &path, answer)).await? {
             Found::Ready(opened) => *opened,
-            Found::Damaged { error, repair } => return Ok(OpenState::Damaged { error, repair }),
-        };
-        if !self.make_room().await {
-            return Ok(OpenState::TooManyFloors);
-        }
-        let floor = self.visit(&project).await?;
-        let shared = Shared::open(floor, project, opened, self.common.clone()).await?;
-        let ended = {
-            let mut registry = lock(&self.registry);
-            if !registry.ended {
-                registry.live.insert(0, Arc::clone(&shared));
+            Found::InUse => return Ok(None),
+            Found::Damaged { error, repair } => {
+                return Ok(Some(OpenState::Damaged { error, repair }));
             }
-            registry.ended
         };
-        if ended {
-            shared.close().await?;
+        // Recheck the marker with the floor lock held. The other Office may
+        // have completed the turn and closed this floor since startup.
+        let resume = self.common.resume.clone();
+        let path = project.clone();
+        let interrupted = match blocking(move || resume.agents(&path)).await {
+            Ok(agents) => agents,
+            Err(error) => {
+                self.resume_notice(error);
+                Default::default()
+            }
+        };
+        if recovering && interrupted.is_empty() {
+            return Ok(None);
         }
-        Ok(OpenState::Ready(floor))
+        if !self.make_room().await {
+            return Ok(Some(OpenState::TooManyFloors));
+        }
+        let floor = self.record_floor(&project, recovering).await?;
+        let shared = Shared::open(floor, project, opened, self.common.clone(), interrupted).await?;
+        let mut registry = lock(&self.registry);
+        if recovering {
+            registry.live.push(shared);
+        } else {
+            registry.live.insert(0, shared);
+        }
+        Ok(Some(OpenState::Ready(floor)))
+    }
+
+    async fn reopen(self: Arc<Self>) {
+        let resume = self.common.resume.clone();
+        let mut interrupted = match blocking(move || resume.load()).await {
+            Ok(floors) => floors,
+            Err(error) => {
+                self.resume_notice(error);
+                return;
+            }
+        };
+        if interrupted.is_empty() {
+            return;
+        }
+        let recent: Vec<_> = lock(&self.registry)
+            .recent
+            .floors()
+            .iter()
+            .filter(|floor| interrupted.remove(&floor.path).is_some())
+            .map(|floor| floor.path.clone())
+            .collect();
+        for project in recent.into_iter().chain(interrupted.into_keys()) {
+            let _turn = self.gate.lock().await;
+            {
+                let registry = lock(&self.registry);
+                if registry.ended || registry.live.len() >= FLOOR_LIMIT {
+                    return;
+                }
+            }
+            if self.is_live(&project) {
+                continue;
+            }
+            let path = project.clone();
+            let exists = blocking(move || match std::fs::metadata(path) {
+                Ok(info) => Ok(info.is_dir()),
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+                {
+                    Ok(false)
+                }
+                Err(error) => Err(error.to_string()),
+            })
+            .await;
+            let error = match exists {
+                Ok(false) => {
+                    self.clear_resume(project.clone()).await;
+                    None
+                }
+                Ok(true) => match self.open_project(project.clone(), None, true).await {
+                    Ok(None | Some(OpenState::Ready(_))) => None,
+                    Ok(Some(OpenState::Damaged { error, .. })) | Err(error) => Some(error),
+                    Ok(Some(_)) => return,
+                },
+                Err(error) => Some(error),
+            };
+            if let Some(error) = error {
+                self.notice(format!("Could not reopen {}.\n{error}", project.display()));
+            }
+        }
+    }
+
+    fn resume_notice(&self, error: String) {
+        if self.common.new_resume_error(&error) {
+            self.notice(format!("{RESUME_FAILED}\n{error}"));
+        }
+    }
+
+    async fn clear_resume(&self, project: PathBuf) {
+        let resume = self.common.resume.clone();
+        match blocking(move || resume.remove(&project)).await {
+            Ok(()) => self.common.resume_saved(),
+            Err(error) => self.resume_notice(error),
+        }
     }
 
     fn is_live(&self, project: &Path) -> bool {
@@ -299,7 +395,7 @@ impl Inner {
         }
     }
 
-    async fn visit(&self, project: &Path) -> Result<FloorId, String> {
+    async fn record_floor(&self, project: &Path, recovering: bool) -> Result<FloorId, String> {
         let live: Vec<FloorId> = lock(&self.registry)
             .live
             .iter()
@@ -307,8 +403,15 @@ impl Inner {
             .collect();
         let recent = self.recent.clone();
         let project = project.to_owned();
-        let (list, floor) =
-            blocking(move || recent.visit(&project, |floor| live.contains(&floor))).await?;
+        let (list, floor) = blocking(move || {
+            let is_live = |floor| live.contains(&floor);
+            if recovering {
+                recent.remember(&project, is_live)
+            } else {
+                recent.visit(&project, is_live)
+            }
+        })
+        .await?;
         lock(&self.registry).recent = list;
         Ok(floor)
     }
@@ -328,7 +431,7 @@ impl Inner {
             return false;
         };
         if self.take(oldest.id).is_some() {
-            self.end_floor(Arc::clone(oldest)).await;
+            self.end_floor(Arc::clone(oldest), false).await;
         }
         true
     }
@@ -342,8 +445,8 @@ impl Inner {
         Some(floor)
     }
 
-    async fn end_floor(&self, floor: Arc<Shared>) {
-        let result = floor.close().await;
+    async fn end_floor(&self, floor: Arc<Shared>, preserve_turns: bool) {
+        let result = floor.close(preserve_turns).await;
         if let Err(error) = result {
             self.notice(format!("{}: {error}", floor.project.display()));
         }
@@ -360,6 +463,7 @@ impl Inner {
     async fn end(self: Arc<Self>) {
         drop(lock(&self.bridge).take());
         let live = {
+            let _turn = self.gate.lock().await;
             let mut registry = lock(&self.registry);
             registry.ended = true;
             registry.live.clone()
@@ -368,7 +472,7 @@ impl Inner {
         for floor in live {
             if self.take(floor.id).is_some() {
                 let office = Arc::clone(&self);
-                endings.spawn(async move { office.end_floor(floor).await });
+                endings.spawn(async move { office.end_floor(floor, true).await });
             }
         }
         while endings.join_next().await.is_some() {}
@@ -496,7 +600,7 @@ impl OfficeApi for Office {
         }
         if let (Some(live), Some(office)) = (self.inner.take(floor), self.inner.me.upgrade()) {
             self.inner
-                .spawn(async move { office.end_floor(live).await });
+                .spawn(async move { office.end_floor(live, false).await });
         }
         CloseResult::Closing
     }
@@ -509,6 +613,19 @@ impl OfficeApi for Office {
             return;
         };
         self.inner.spawn(async move {
+            let _turn = office.gate.lock().await;
+            if office.live(floor).is_some() {
+                return;
+            }
+            let project = lock(&office.registry)
+                .recent
+                .floors()
+                .iter()
+                .find(|entry| entry.floor == floor)
+                .map(|entry| entry.path.clone());
+            let Some(project) = project else { return };
+            office.wait_closed(&project).await;
+            office.clear_resume(project).await;
             let recent = office.recent.clone();
             match blocking(move || recent.remove(floor)).await {
                 Ok(list) => lock(&office.registry).recent = list,
