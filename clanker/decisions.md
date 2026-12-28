@@ -44,8 +44,12 @@ a task says something else, stop and ask the user. Do not choose one yourself.
 
 - The work belongs to the to-do, and the user sees it at the desk of its agent. There is no own
   machine and no tab in the Whiteboard for it.
-- The user and the team lead approve. The lead approves alone only if the words of the user allow it.
-  Engineers never bring work into the project themselves.
+- The user and the team lead approve. For simple, self-contained tasks (bug fixes, small UI polish,
+  tests, refactors, additive changes that do not break the running app or saved formats), the team
+  lead may approve and merge directly after review without waiting for the user (posting an optional
+  update in the topic's mail chain with `needs_answer: false`). Always ask the user for approval
+  first on big architecture changes, saved-format/breaking changes, new windows/looks, or anything
+  that breaks the currently running version. Engineers never bring work into the project themselves.
 - The tool `sprout` is not used.
 
 ## Code
