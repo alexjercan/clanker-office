@@ -422,9 +422,15 @@ impl Files {
     }
 }
 
-/// The user knows a mail by its sender.
+/// The user knows a mail by its sender, or by the agent that got it.
 fn mail_label(view: Option<&MailView>) -> String {
-    let agent = view.and_then(|view| view.mail.agent());
+    let Some(mail) = view.map(|view| &view.mail) else {
+        return MAIL.to_owned();
+    };
+    if let Some(recipient) = &mail.recipient {
+        return format!("{MAIL} to {}", recipient.name);
+    }
+    let agent = mail.agent();
     agent.map_or_else(
         || MAIL.to_owned(),
         |(_, name)| format!("{MAIL} from {name}"),

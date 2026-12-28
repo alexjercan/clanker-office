@@ -24,6 +24,7 @@ use crate::desktop::{Desktop, FLOOR, floor};
 use crate::tickets::{add, drop_files, files, give, image, install_bays, office, plan};
 
 const ROW: &str = "Mail";
+const NEW: &str = "New mail";
 const TICKET: &str = "Ticket";
 const CHIP: &str = "Attachment";
 const FIELD: &str = "Message";
@@ -770,4 +771,211 @@ fn a_mail_stays_after_its_agent_and_its_ticket() {
         desktop.size = (960, 512);
         desktop.frame();
     }
+}
+
+fn started(floor: &FakeFloor, to: u32, subject: &str, body: &str) -> MailId {
+    let result = floor.send_user_mail(agent_id(to), subject.into(), text(body));
+    result.recv().unwrap().unwrap()
+}
+
+#[test]
+fn the_user_writes_a_new_mail() {
+    let floor = typed();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_mail();
+    let unread = mails(&floor);
+    desktop.press(NEW, "");
+    // The team lead gets it, and the first letters are for the subject.
+    desktop.sees(&["To", "Ada", "Subject", FIELD]);
+    desktop.write("Bigger text");
+    assert!(!desktop.offers("Send"));
+    desktop.key(Key::KEY_TAB);
+    desktop.write("The chat is too small.");
+    assert!(desktop.offers("Send"));
+    desktop.press("To", "");
+    assert_eq!(desktop.items(CHOICE), ["Ada", "Bob"]);
+    // Escape closes only the list.
+    desktop.key(Key::KEY_ESCAPE);
+    assert!(desktop.is_mail() && desktop.items(CHOICE).is_empty());
+    desktop.press("To", "");
+    desktop.press(CHOICE, "Bob");
+
+    // Another mail, and the end of the window, keep the text.
+    desktop.press(ROW, "News");
+    assert!(desktop.offers("Reply") && !desktop.shows("The chat is too small."));
+    desktop.press(NEW, "");
+    desktop.sees(&["Bob", "Bigger text", "The chat is too small."]);
+    desktop.key(Key::KEY_ESCAPE);
+    assert!(!desktop.has_window());
+    desktop.open_mail();
+    desktop.sees(&["Bigger text", "The chat is too small."]);
+    assert_eq!(mails(&floor), unread - 1, "only the opened mail is read");
+
+    // The filter would hide the sent mail.
+    desktop.press(FILTER, "");
+    desktop.press(CHOICE, "Work");
+    desktop.key(Key::KEY_ESCAPE);
+    assert_eq!(desktop.items(ROW), ["Clock"]);
+    floor.set_ticket_time(NOON + 600);
+    desktop.press("Send", "");
+    desktop.frame();
+    assert_eq!(desktop.items(ROW)[..2], ["Bigger text", "Plan"]);
+    desktop.sees(&["Bob: You: The chat is too small.", "to Bob"]);
+    assert!(desktop.offers("Reply"));
+    let view = floor.view();
+    let mail = &view.mails.newest().unwrap().mail;
+    assert_eq!(mail.recipient.as_ref().unwrap().id, agent_id(2));
+
+    // The next one starts empty, and Cancel drops it and shows the mail again.
+    desktop.press(NEW, "");
+    assert!(!desktop.offers("Send"));
+    desktop.write("Wrong");
+    desktop.press("Cancel", "");
+    desktop.sees(&["to Bob"]);
+    desktop.press(NEW, "");
+    assert!(!desktop.shows("Wrong"));
+}
+
+#[test]
+fn a_filter_with_updates_stays_after_a_new_mail() {
+    let floor = typed();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_mail();
+    desktop.press(FILTER, "");
+    desktop.press(CHOICE, "Updates");
+    desktop.key(Key::KEY_ESCAPE);
+    desktop.press(NEW, "");
+    desktop.write("Hello");
+    desktop.key(Key::KEY_TAB);
+    desktop.write("Text");
+    floor.set_ticket_time(NOON + 600);
+    desktop.press("Send", "");
+    desktop.frame();
+    assert_eq!(desktop.items(ROW), ["Hello", "Plan", "News"]);
+}
+
+#[test]
+fn a_new_mail_waits_for_its_files() {
+    let floor = office();
+    floor.mail(1, None, "News", text("Text"), NOON);
+    let (_folder, [first, ..]) = files();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_mail();
+    desktop.press(NEW, "");
+    desktop.write("A file");
+    drop_files(&mut desktop, &[&first]);
+    assert_eq!(desktop.items(CHIP).len(), 1);
+    floor.hold_saves();
+    desktop.press("Send", "");
+    for name in ["Send", "Cancel", "Attach...", "To"] {
+        assert!(!desktop.offers(name), "{name}");
+    }
+    drop_files(&mut desktop, &[&first]);
+    desktop.sees(&["Wait until the message is sent."]);
+    floor.finish_new_mail(Some("The disk is full."));
+    desktop.frame();
+    desktop.sees(&["The disk is full.", "A file"]);
+    assert!(desktop.offers("Send"));
+
+    // The user reads another mail while the new one goes. It stays open.
+    floor.hold_saves();
+    desktop.press("Send", "");
+    desktop.press(ROW, "News");
+    floor.finish_new_mail(None);
+    desktop.frame();
+    assert_eq!(desktop.items(ROW).len(), 2);
+    desktop.sees(&["to You"]);
+    desktop.press(NEW, "");
+    assert!(!desktop.shows("The disk is full.") && desktop.items(CHIP).is_empty());
+}
+
+#[test]
+fn nobody_answers_for_an_agent_that_left() {
+    let floor = office();
+    started(&floor, 2, "Bigger text", "The chat is too small.");
+    floor.mail(2, None, "News", text("From Bob"), NOON + 60);
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_mail();
+    desktop.press(NEW, "");
+    desktop.write("Hello");
+    desktop.key(Key::KEY_TAB);
+    desktop.write("Text");
+    desktop.press("To", "");
+    desktop.press(CHOICE, "Bob");
+    desktop.press(ROW, "Bigger text");
+    assert!(desktop.offers("Reply") && !desktop.shows("left the office."));
+    desktop.press("Reply", "");
+    desktop.write("Please");
+    assert!(desktop.offers("Send"));
+
+    floor.change(|view| view.agents.retain(|agent| agent.summary.id != agent_id(2)));
+    desktop.frame();
+    desktop.sees(&["Bob left the office.", "Please"]);
+    assert!(!desktop.offers("Send"));
+    desktop.press("Cancel", "");
+    assert!(!desktop.offers("Reply") && desktop.offers("Archive"));
+    let (_folder, [first, ..]) = files();
+    drop_files(&mut desktop, &[&first]);
+    assert!(!desktop.shows("Reply to") && desktop.items(CHIP).is_empty());
+
+    // The new mail needs another agent.
+    desktop.press(NEW, "");
+    desktop.sees(&["Bob", "left the office."]);
+    assert!(!desktop.offers("Send"));
+    desktop.press("To", "");
+    assert_eq!(desktop.items(CHOICE), ["Ada"]);
+    desktop.press(CHOICE, "Ada");
+    desktop.frame();
+    assert!(desktop.offers("Send") && !desktop.shows("left the office."));
+
+    // The team lead answers a mail that Bob started.
+    desktop.press(ROW, "News");
+    assert!(desktop.offers("Reply") && !desktop.shows("left the office."));
+}
+
+#[test]
+fn the_new_mail_fits_in_a_small_window() {
+    let floor = office();
+    let (_folder, [first, ..]) = files();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_mail();
+    desktop.size = (640, 360);
+    desktop.frame();
+    desktop.press(NEW, "");
+    drop_files(&mut desktop, &[&first]);
+    let names = [
+        NEW,
+        FILTER,
+        "To",
+        "Subject",
+        "Mic",
+        "Write",
+        "Preview",
+        FIELD,
+        "Attach...",
+        "Cancel",
+    ];
+    for name in names {
+        let area = desktop.control(name, "");
+        let area = area.unwrap_or_else(|| panic!("no {name}"));
+        assert!(area.x >= 0.0 && area.right() <= 640.0, "{name}");
+        assert!(area.y >= 0.0 && area.bottom() <= 360.0, "{name}");
+    }
+    assert!(desktop.control(FIELD, "").unwrap().height >= 40.0);
+    // The file browser covers the form.
+    desktop.press("Attach...", "");
+    assert!(!desktop.offers("To") && !desktop.offers("Subject"));
+}
+
+#[test]
+fn the_printer_names_the_agent_that_got_a_mail() {
+    let floor = office();
+    let form = with_file("See the file.", "plan.md");
+    let sent = floor.send_user_mail(agent_id(2), "Plan".into(), form);
+    sent.recv().unwrap().unwrap();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_mail();
+    desktop.press(CHIP, "plan.md");
+    desktop.press("Used in", "Mail to Bob");
+    assert!(desktop.is_mail());
 }

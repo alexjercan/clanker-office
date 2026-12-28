@@ -149,6 +149,39 @@ fn a_reply_to_a_mail() {
 }
 
 #[test]
+fn a_new_mail() {
+    let floor = office();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open_mail();
+    desktop.press("New mail", "");
+    desktop.dictate();
+    desktop.press("Cancel", "");
+
+    // Without a subject, the recording is not enough. Without a text, it is.
+    desktop.press("New mail", "");
+    desktop.press(MIC, "");
+    assert!(!desktop.offers("Send"));
+    desktop.press("Subject", "");
+    desktop.write("Clock");
+    desktop.press("Send", "");
+    assert!(floor.view().mails.mails.is_empty());
+    desktop.settings.finish();
+    desktop.frame();
+    assert!(floor.view().mails.mails.is_empty() && !desktop.offers("Send"));
+    desktop.press(MIC, "");
+    desktop.press("Send", "");
+    desktop.finish("It ticks.");
+    let view = floor.view();
+    let mail = &view.mails.mails[0].mail;
+    let texts = (mail.subject.as_str(), mail.last().body.as_str());
+    assert_eq!(texts, ("Clock", "It ticks."));
+
+    desktop.frame();
+    desktop.press("New mail", "");
+    desktop.loses(|desktop| desktop.press("Mail", "Clock"));
+}
+
+#[test]
 fn a_ticket() {
     let floor = office();
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));

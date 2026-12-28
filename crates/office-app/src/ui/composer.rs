@@ -1,4 +1,5 @@
-//! The editor for a Markdown text with attachments: a ticket with a title, or a reply in a chain of messages.
+//! The editor for a Markdown text with attachments: a ticket or a mail with a title, or a reply in a chain of
+//! messages.
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -27,8 +28,6 @@ const LOW_ROWS: i32 = 14;
 const REPLY_ROWS: i32 = 10;
 /// It gets lower if the chain has little space, but not lower than this.
 const REPLY_LEAST_ROWS: i32 = 3;
-const TITLE: &str = "Title";
-const DESCRIPTION: &str = "Description";
 const WRITE: &str = "Write";
 const PREVIEW: &str = "Preview";
 const CANCEL: &str = "Cancel";
@@ -119,11 +118,45 @@ pub struct Held {
     pointer: Option<HiddenPointer>,
 }
 
+/// The fields of a text with a title. A field and its label have the same name.
+#[derive(Debug)]
+pub struct Labels {
+    pub title: &'static str,
+    pub text: &'static str,
+    /// The label of the title is always at the left of its field.
+    pub is_beside: bool,
+    /// The title alone is not enough.
+    pub needs_text: bool,
+}
+
+impl Labels {
+    pub const TICKET: Self = Self {
+        title: "Title",
+        text: "Description",
+        is_beside: false,
+        needs_text: false,
+    };
+    pub const MAIL: Self = Self {
+        title: "Subject",
+        text: MESSAGE,
+        is_beside: true,
+        needs_text: true,
+    };
+
+    /// The space for the label at the left of the title.
+    pub fn indent(&self, ui: &Ui) -> f32 {
+        ((columns(self.title) + 1) * ui.cell) as f32
+    }
+}
+
 /// What the owner of the editor wants of it.
 #[derive(Clone, Copy)]
 pub struct Task<'a> {
+    pub labels: &'a Labels,
     /// The button at the end.
     pub submit: &'a str,
+    /// The rule of the owner for this button.
+    pub can_submit: bool,
     /// The old text is on its way. Nothing can change now.
     pub is_busy: bool,
     /// The user can also attach its files.
@@ -291,6 +324,16 @@ impl Composer {
         }
     }
 
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// The file browser covers the editor.
+    pub fn is_picking(&self) -> bool {
+        self.picker.is_some()
+    }
+
+    /// There is no text and no file.
     pub fn is_empty(&self) -> bool {
         self.body.trim().is_empty() && self.files.is_empty()
     }
@@ -455,32 +498,32 @@ impl Composer {
         report: &mut impl FnMut(String),
     ) -> Option<Answer> {
         let held = self.hold(ui);
+        let labels = task.labels;
 
         let (gap, button) = (GAP as f32, ui.button_height() as f32);
         let mut space = area;
         let is_low = area.height < (LOW_ROWS * ui.line) as f32;
         let muted = ui.theme.muted;
         let field = (ui.line + 2 * FIELD_PAD) as f32;
-        let row = if is_low {
-            // The label is at the left of the field.
+        let row = if is_low || labels.is_beside {
             let mut row = take_row(&mut space, field, gap);
-            ui.label(TITLE, row, muted);
-            let label = ((columns(TITLE) + 1) * ui.cell) as f32;
+            ui.label(labels.title, row, muted);
+            let label = labels.indent(ui);
             row.x += label;
             row.width -= label;
             row
         } else {
             let row = take_row(&mut space, ui.line as f32, 0.0);
-            ui.label(TITLE, row, muted);
+            ui.label(labels.title, row, muted);
             take_row(&mut space, field, gap)
         };
         if !ui.input.clicked() && std::mem::take(&mut self.takes_focus) {
             self.title_edit.focus(ui.clock.elapsed);
         }
         let title = &mut self.title_edit;
-        ui.line_field(TITLE, title, &mut self.title, row, "");
+        ui.line_field(labels.title, title, &mut self.title, row, "");
         let row = take_row(&mut space, button, gap);
-        let writes = self.draw_modes(ui, DESCRIPTION, row, task.voice, report);
+        let writes = self.draw_modes(ui, labels.text, row, task.voice, report);
 
         let buttons = Rect {
             y: space.bottom() - button,
@@ -494,7 +537,7 @@ impl Composer {
         let action = self.chips.update(ui, &mut space, &shown, can_change);
         drop(shown);
         match self.mode {
-            Mode::Write => self.write(ui, DESCRIPTION, space),
+            Mode::Write => self.write(ui, labels.text, space),
             Mode::Preview => {
                 let shown = views(&self.files, &self.gallery);
                 let paper = Paper::new(PREVIEW, &self.body, &shown);
@@ -850,6 +893,7 @@ impl Composer {
 
     fn draw_buttons(&mut self, ui: &mut Ui, row: Rect, task: Task) -> Option<Answer> {
         let is_free = !task.is_busy;
+        let can_submit = task.can_submit && !self.title.trim().is_empty();
         let place = Rect {
             width: ui.button_width(CANCEL) as f32,
             ..row
@@ -857,10 +901,11 @@ impl Composer {
         let cancels = ui.button(CANCEL, "", place, is_free, ButtonKind::Plain);
         let mut right = row.right();
         let place = ui.from_right(&mut right, row.y, task.submit);
-        let has_title = !self.title.trim().is_empty();
-        let is_ready = is_free && has_title && task.voice.can_submit(ui, true);
+        let has_text = !task.labels.needs_text || !self.is_empty();
+        // The text can still come from the recording.
+        let is_ready = is_free && can_submit && task.voice.can_submit(ui, has_text);
         let clicked = ui.button(task.submit, "", place, is_ready, ButtonKind::Primary);
-        let submits = task.voice.submit(ui, clicked) && has_title;
+        let submits = task.voice.submit(ui, clicked) && can_submit && has_text;
         if cancels {
             Some(Answer::Cancel)
         } else {

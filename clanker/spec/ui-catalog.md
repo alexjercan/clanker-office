@@ -902,7 +902,7 @@ The right side has the name, the facts, the preview and the buttons.
 | --- | --- |
 | From | Who, and the day and time: "Ada, today 12:02", "yesterday 16:05", "Dec 22, 16:05" |
 | Size | "131 B". An image has also its width and height. A sound has also its length, sample rate and channels: "15 KB, 0.17 s, 44.1 kHz, mono", "1.2 MB, 0:18, 48 kHz, stereo". A long text adds "only the start is visible". "not readable" if the copy is gone |
-| Used in | Each ticket as `#id title`, and each mail as "Mail from <name>". A click opens it. More than 3 rows scroll |
+| Used in | Each ticket as `#id title`, and each mail as "Mail from <name>", or "Mail to <name>" if the user started it. A click opens it. More than 3 rows scroll |
 | Until | The end of the 24 hours. Only if no ticket or mail uses the file, and the user does not keep it |
 
 - Markdown shows as a document. Other text shows its source.
@@ -1599,7 +1599,8 @@ show unread mail. See [room-sim-assets.md](room-sim-assets.md#mailbox).
 
 ### 13.2 List
 
-The toolbar has "Show archived" or "Hide archived", and a box with the type of the mails.
+The toolbar has "New mail" (primary), "Show archived" or "Hide archived", and a box with the
+type of the mails.
 The list at the left has 47% of the width. The mail with the newest message is at the top. A row has the face of the
 agent and two lines:
 
@@ -1657,6 +1658,34 @@ the files, "Attach...", Cancel and Send (primary).
 - The draft of each mail stays in memory if the window closes.
 - If Reply of a ticket opened the window, Send and Cancel go back to the ticket. After an
   error, the reply stays open.
+
+If the user started the mail and its agent is gone, "<name> left the office." is below the
+title. Reply and Send are then disabled, and dropped files give the same text as an error. The
+messages stay, and Archive and "Delete..." work.
+
+### 13.5 New mail
+
+"New mail" opens a form at the right, in place of the mail. No row of the list is selected. It
+is the editor of section 12.4 with other fields:
+
+| Field | Rules |
+| --- | --- |
+| To | A list with all agents by desk, for one choice. A new form has the team lead |
+| Subject | One line, needed. It has the focus when the form opens. Tab goes to Message and back |
+| Message | Mic, Write, Preview, `@`, "Attach...", files and images as in a ticket. A text or a file is needed |
+
+The labels To and Subject are always at the left of their fields. At the bottom are Cancel and
+Send (primary). Send is disabled until all needed fields have content.
+
+- A click on a mail, another window and the end of the window keep the form. "New mail" opens
+  it again. Only Cancel and Send remove it. Cancel shows the mail from before.
+- While Office copies the files, the form is disabled. An error shows at the bottom of the
+  window, and the form stays.
+- After Send, the new mail is open and at the top of the list. It has the type Updates. If the
+  filter hides this type, the filter goes back to "All". If the user reads another mail at
+  that moment, nothing changes for them.
+- If the chosen agent leaves, "left the office." is beside To, and Send is disabled until the
+  user chooses another agent.
 
 ## 14. Way back
 
@@ -1744,7 +1773,7 @@ A mail about a to-do with work has the button "Show work".
 ## 16. Mic
 
 These boxes have a Mic button: the message to an employee, a free answer, the coffee table, the
-ticket form, the reply to a mail, the description of a to-do, a comment on a line, "Send back...", and
+ticket form, a new mail, the reply to a mail, the description of a to-do, a comment on a line, "Send back...", and
 the instructions of an employee. Fields with one line, tags and filters have none.
 
 - A click records, and the button is a red Rec. The spoken text goes to the end of the box. The next
@@ -1753,7 +1782,7 @@ the instructions of an employee. Fields with one line, tags and filters have non
   records. They stop the recording, wait for the last text, and then submit the box. After an error, or
   if nobody spoke, the box stays open. The coffee table and the message to an employee do this only
   for Enter.
-- "Create ticket" and Add still need a title.
+- "Create ticket" and Add still need a title, and the Send of a new mail needs a subject.
 - An error shows at the place for the errors of the window.
 - If the box goes away, also by a change of the tab, the recording stops and its last text is lost.
   The text that is in the box follows the rules of the box. While a comment records, a click on

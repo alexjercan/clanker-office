@@ -72,6 +72,9 @@ fn receiver(mail: &Mail, message: usize) -> &str {
     if agent(&mail.messages[message].author) {
         return MailAuthor::User.label();
     }
+    if let Some(recipient) = &mail.recipient {
+        return &recipient.name;
+    }
     let mut before = mail.messages[..message].iter().rev();
     let sender = before.find(|message| agent(&message.author));
     sender.map_or("", |message| message.author.label())

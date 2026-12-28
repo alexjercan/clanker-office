@@ -114,7 +114,7 @@ fn the_button_has_the_name_of_the_place_before() {
     desktop.close();
     desktop.open_mail();
     assert!(backs(&desktop).is_empty());
-    let archived = desktop.control("Show archived", "").unwrap();
+    let first = desktop.control("New mail", "").unwrap();
 
     desktop.press(TICKET, "#1");
     assert_eq!(
@@ -123,7 +123,7 @@ fn the_button_has_the_name_of_the_place_before() {
     );
     // It is the first button of the row, and the others are beside it.
     let back = desktop.control(TO_MAIL, "").unwrap();
-    assert_eq!((back.x, back.y), (archived.x, archived.y));
+    assert_eq!((back.x, back.y), (first.x, first.y));
     assert!(back.right() < desktop.control("New ticket", "").unwrap().x);
 
     desktop.press("x Planned", "");

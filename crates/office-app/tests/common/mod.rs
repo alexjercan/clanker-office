@@ -214,6 +214,7 @@ struct FloorState {
     holds_saves: bool,
     held_save: Option<(Option<TicketId>, TicketForm, Sender<Saved>)>,
     held_reply: Option<(MailId, MailForm, Sender<Replied>)>,
+    held_mail: Option<(AgentId, String, MailForm, Sender<Sent>)>,
 
     changes: HashMap<WorkSource, Result<Changes, String>>,
     lines: HashMap<(WorkSource, PathBuf, FileMode), FileLines>,
@@ -226,6 +227,7 @@ struct FloorState {
 
 type Saved = Result<TicketId, String>;
 type Replied = Result<(), String>;
+type Sent = Result<MailId, String>;
 
 /// The answer of an agent to a prompt: its name, the number of the turn and the prompt. The turn runs on
 /// without an answer.
@@ -665,6 +667,45 @@ impl FakeFloor {
         lock(&self.state).holds_saves = true;
     }
 
+    fn start_mail(&self, to: AgentId, subject: String, form: MailForm) -> Result<MailId, String> {
+        let time = {
+            let mut state = lock(&self.state);
+            if let Some(error) = state.error.take() {
+                return Err(error);
+            }
+            state.ticket_time.unwrap_or(NOON)
+        };
+        let view = self.view();
+        let agent = view.agent(to).ok_or("Unknown agent")?;
+        let recipient = office_core::mail::MailRecipient {
+            id: to,
+            name: agent.summary.name.clone(),
+        };
+        office_core::mail::check_subject(&subject).map_err(|error| error.to_string())?;
+        form.check().map_err(|error| error.to_string())?;
+        let files = self.attach(&form.attach, &FileOwner::User, time)?;
+        let mut result = Err("Could not save the mails.".to_owned());
+        self.change_office(|_, mails| {
+            result = mails
+                .send_user(subject, recipient, form, files, time)
+                .map_err(|error| error.to_string());
+        });
+        result
+    }
+
+    /// The new mail of the user is saved, or it fails.
+    pub fn finish_new_mail(&self, error: Option<&str>) {
+        let mut state = lock(&self.state);
+        state.holds_saves = false;
+        let (to, subject, form, sender) = state.held_mail.take().expect("a mail is on its way");
+        drop(state);
+        let result = match error {
+            Some(error) => Err(error.to_owned()),
+            None => self.start_mail(to, subject, form),
+        };
+        sender.send(result).unwrap();
+    }
+
     pub fn finish_save(&self, error: Option<&str>) {
         let mut state = lock(&self.state);
         state.holds_saves = false;
@@ -895,32 +936,13 @@ impl FloorApi for FakeFloor {
         form: MailForm,
     ) -> Receiver<Result<MailId, String>> {
         let (sender, receiver) = channel();
-        let result = (|| {
-            let time = {
-                let mut state = lock(&self.state);
-                if let Some(error) = state.error.take() {
-                    return Err(error);
-                }
-                state.ticket_time.unwrap_or(NOON)
-            };
-            let view = self.view();
-            let agent = view.agent(to).ok_or("Unknown agent")?;
-            let recipient = office_core::mail::MailRecipient {
-                id: to,
-                name: agent.summary.name.clone(),
-            };
-            office_core::mail::check_subject(&subject).map_err(|error| error.to_string())?;
-            form.check().map_err(|error| error.to_string())?;
-            let files = self.attach(&form.attach, &FileOwner::User, time)?;
-            let mut result = Err("Could not save the mails.".to_owned());
-            self.change_office(|_, mails| {
-                result = mails
-                    .send_user(subject, recipient, form, files, time)
-                    .map_err(|error| error.to_string());
-            });
-            result
-        })();
-        sender.send(result).unwrap();
+        let mut state = lock(&self.state);
+        if state.holds_saves {
+            state.held_mail = Some((to, subject, form, sender));
+        } else {
+            drop(state);
+            sender.send(self.start_mail(to, subject, form)).unwrap();
+        }
         receiver
     }
 

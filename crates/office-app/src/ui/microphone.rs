@@ -22,6 +22,7 @@ const FINISHING: &str = "...";
 pub enum Field {
     Meeting(MeetingKind),
     Reply(MailId),
+    NewMail,
     /// `None` is a new ticket.
     Ticket(Option<TicketId>),
     Todo(Subject),

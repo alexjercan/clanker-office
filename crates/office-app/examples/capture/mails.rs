@@ -40,6 +40,7 @@ const REASON: &str = "I did not plan this ticket. The style guide of the project
                       If you want a new font, change the style guide first, or tell me to ignore it here.";
 const MORNING: &str = "The night was quiet.\n\n\
                        - Bob corrected the footer\n- The search is still slow";
+const NEW_MAIL: &str = "New mail";
 const FILTER: &str = "Filter";
 const CHOICE: &str = "Choice";
 /// The to-do "Use them on the page".
@@ -335,6 +336,102 @@ fn sent(stage: &mut Stage) {
     stage.press("Send");
 }
 
+/// The new mail with a text and one file.
+fn new(stage: &mut Stage) {
+    window(stage);
+    stage.press(NEW_MAIL);
+    std::fs::write(stage.file("columns.png"), columns()).unwrap();
+    stage.steps.push(Step::Text("Bigger text in the chat"));
+    stage.press("Message");
+    for text in [
+        "The text in the chat is **too small** on my second screen.",
+        "",
+        "- Can you make it one step bigger?",
+    ] {
+        stage.steps.push(Step::Text(text));
+        stage.steps.push(Step::NewLine);
+    }
+    stage.steps.push(Step::Text("- The picture shows it: "));
+    stage.steps.push(Step::Drop(&["columns.png"]));
+    stage.press("To");
+    stage.choose(CHOICE, "Bob");
+}
+
+fn new_empty(stage: &mut Stage) {
+    window(stage);
+    stage.press(NEW_MAIL);
+}
+
+fn new_to(stage: &mut Stage) {
+    new(stage);
+    stage.press("To");
+}
+
+fn new_recording(stage: &mut Stage) {
+    new(stage);
+    stage.press("Mic");
+    stage.steps.push(Step::Hear("please also check it"));
+}
+
+fn new_preview(stage: &mut Stage) {
+    new(stage);
+    stage.press("Preview");
+}
+
+fn new_error(stage: &mut Stage) {
+    new(stage);
+    stage.steps.push(Step::Change(|stage| {
+        stage
+            .floor
+            .fail_next("The message could not be saved: the disk is full.");
+    }));
+    stage.press("Send");
+}
+
+fn new_sent(stage: &mut Stage) {
+    new(stage);
+    stage.floor.set_ticket_time(minute(4));
+    stage.press("Send");
+}
+
+fn bob_leaves(stage: &mut Stage) {
+    // The simulation still has Bob until the next frame.
+    stage.fired.push((BOB, "Bob", 2));
+    stage.steps.push(Step::Change(|stage| {
+        stage.floor.change(|view| {
+            view.agents
+                .retain(|agent| agent.summary.id != agent_id(BOB));
+        });
+    }));
+}
+
+/// Bob left after the mail came.
+fn new_sent_left(stage: &mut Stage) {
+    new_sent(stage);
+    bob_leaves(stage);
+}
+
+/// Bob left before the user sent the mail.
+fn new_left(stage: &mut Stage) {
+    new(stage);
+    bob_leaves(stage);
+}
+
+fn small_new(stage: &mut Stage) {
+    new(stage);
+    stage.steps.push(Step::Resize(640, 360));
+}
+
+fn small_new_recording(stage: &mut Stage) {
+    new_recording(stage);
+    stage.steps.push(Step::Resize(640, 360));
+}
+
+fn small_new_left(stage: &mut Stage) {
+    new_left(stage);
+    stage.steps.push(Step::Resize(640, 360));
+}
+
 fn many(stage: &mut Stage) {
     tickets(stage);
     for i in 0..30 {
@@ -500,6 +597,18 @@ pub const MAIL_SCENES: &[Scene] = themes! {
     "v2-mail-reply-long", reply_long, TEAM;
     "v2-mail-reply-error", reply_error, TEAM;
     "v2-mail-sent", sent, TEAM;
+    "v2-mail-new", new, TEAM;
+    "v2-mail-new-empty", new_empty, TEAM;
+    "v2-mail-new-to", new_to, TEAM;
+    "v2-mail-new-recording", new_recording, TEAM;
+    "v2-mail-new-preview", new_preview, TEAM;
+    "v2-mail-new-error", new_error, TEAM;
+    "v2-mail-new-sent", new_sent, TEAM;
+    "v2-mail-new-sent-left", new_sent_left, TEAM;
+    "v2-mail-new-left", new_left, TEAM;
+    "v2-mail-small-new", small_new, TEAM;
+    "v2-mail-small-new-recording", small_new_recording, TEAM;
+    "v2-mail-small-new-left", small_new_left, TEAM;
     "v2-mail-many", many, TEAM;
     "v2-mail-left", left, LEFT;
     "v2-mail-small", small, TEAM;

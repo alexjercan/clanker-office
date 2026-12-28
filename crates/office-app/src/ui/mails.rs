@@ -1,23 +1,24 @@
-//! The window of the mailbox: all mails, and one of them with its messages and the editor for a reply.
+//! The window of the mailbox: all mails, and one of them with its messages and the editor for a reply. The user can
+//! also write a new mail to an agent.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use office_core::api::{Command, FloorView, MailChange};
-use office_core::ids::{MailId, TicketId};
-use office_core::mail::{Mail, MailAuthor, MailView, Topic};
+use office_core::ids::{AgentId, MailId, TicketId};
+use office_core::mail::{Mail, MailAuthor, MailRecipient, MailView, Topic};
 use office_core::todo::{Todo, TodoTree};
 
 use super::canvas::Rect;
 use super::chain::{Chain, Top, face_size};
 use super::clock::TimeFormat;
-use super::composer::Composer;
+use super::composer::{Answer, Composer, Labels, Task};
 use super::computer::Place;
 use super::controls::{ButtonKind, ListState};
 use super::markdown;
 use super::menu::Menu;
 use super::microphone::{Field, Voice};
-use super::prop::{Frame, Go, Message};
+use super::prop::{Frame, Go, Message, agent_name, agents_by_desk};
 use super::todos::{self, take_row};
 use super::work::{self, SHOW_WORK};
 use super::{GAP, Ui, columns};
@@ -27,6 +28,7 @@ const LIST_PERCENT: f32 = 47.0;
 const ROW_PAD: i32 = 6;
 const TITLE_ROWS: usize = 2;
 const UNREAD_MARK: &str = "[*]";
+const NEW_MAIL: &str = "New mail";
 const SHOW_ARCHIVED: &str = "Show archived";
 const HIDE_ARCHIVED: &str = "Hide archived";
 const ARCHIVE: &str = "Archive";
@@ -42,6 +44,11 @@ const FILTER: &str = "Filter";
 const ALL_TYPES: &str = "All";
 /// The names of all types fit in the box, with a space before the arrow.
 const FILTER_COLUMNS: i32 = 34;
+/// The box with the agent that gets a new mail.
+const TO: &str = "To";
+const TO_COLUMNS: i32 = 18;
+/// Comes after the name of an agent.
+const LEFT: &str = "left the office.";
 /// A row of the list.
 const ROW: &str = "Mail";
 /// The number in the title.
@@ -98,11 +105,57 @@ struct Draft {
     sending: Option<Receiver<Result<(), String>>>,
 }
 
+/// A new mail that is not sent yet.
+#[derive(Debug)]
+struct NewMail {
+    /// `None` if the office had no agent. The name stays when the agent leaves.
+    to: Option<MailRecipient>,
+    composer: Composer,
+    sending: Option<Receiver<Result<MailId, String>>>,
+}
+
+impl NewMail {
+    fn to(place: &Place, agent: AgentId) -> Option<MailRecipient> {
+        let name = agent_name(place, agent)?.to_owned();
+        Some(MailRecipient { id: agent, name })
+    }
+
+    /// The team lead gets it, if the user does not choose another agent.
+    fn open(place: &Place) -> Self {
+        let lead = place.view.tickets.team_lead;
+        Self {
+            to: lead.and_then(|lead| Self::to(place, lead)),
+            composer: Composer::new(&place.view.path),
+            sending: None,
+        }
+    }
+}
+
+/// The box whose list is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Selector {
+    Types,
+    To,
+}
+
+/// The agent of a mail that the user started, if it is gone. Nobody else can answer such a mail.
+fn gone<'a>(mail: &'a Mail, floor: &FloorView) -> Option<&'a str> {
+    let recipient = mail.recipient.as_ref()?;
+    let is_gone = floor.agent(recipient.id).is_none();
+    is_gone.then_some(&recipient.name)
+}
+
+fn left_text(name: &str) -> String {
+    format!("{name} {LEFT}")
+}
+
 /// What the window shows. It comes back when the user goes back to the window.
 #[derive(Debug, Default)]
 pub struct View {
     /// `None` until the first frame.
     selected: Option<MailId>,
+    /// The new mail is there, in place of the selected mail.
+    writes: bool,
     list: ListState,
     shows_archived: bool,
     /// One of these is enough. Empty: all mails.
@@ -113,13 +166,14 @@ pub struct View {
 }
 
 impl View {
+    /// The open mail.
     pub fn mail(&self) -> Option<MailId> {
-        self.selected
+        self.selected.filter(|_| !self.writes)
     }
 
     /// The reply ended. Returns true if the user must go back.
     fn end_reply(&mut self, mail: MailId) -> bool {
-        self.returns.take_if(|returns| *returns == mail).is_some() && self.selected == Some(mail)
+        self.returns.take_if(|returns| *returns == mail).is_some() && self.mail() == Some(mail)
     }
 }
 
@@ -129,10 +183,10 @@ pub struct Mails {
     view: View,
     /// The open replies.
     drafts: BTreeMap<MailId, Draft>,
+    new_mail: Option<NewMail>,
     /// The question about the selected mail is open.
     confirms_delete: bool,
-    /// The list of the types is open.
-    menu: Option<Menu>,
+    menu: Option<(Selector, Menu)>,
 }
 
 /// The user sees the mail now.
@@ -150,6 +204,9 @@ impl Mails {
     /// The window opens. It shows the open draft, or the newest mail.
     pub fn open(&mut self) {
         self.view.returns = None;
+        if self.view.writes {
+            return;
+        }
         self.select(
             self.view
                 .selected
@@ -171,6 +228,7 @@ impl Mails {
         self.menu = None;
         let next = View {
             selected: self.view.selected,
+            writes: self.view.writes,
             list: self.view.list,
             shows_archived: self.view.shows_archived,
             types: self.view.types.clone(),
@@ -188,12 +246,30 @@ impl Mails {
     }
 
     fn selected_draft(&mut self) -> Option<&mut Draft> {
-        self.drafts.get_mut(&self.view.selected?)
+        self.drafts.get_mut(&self.view.mail()?)
     }
 
     fn select(&mut self, mail: Option<MailId>) {
         self.view.selected = mail;
+        self.view.writes = false;
         self.confirms_delete = false;
+    }
+
+    /// Show the new mail. A text that is not sent is still there.
+    fn write(&mut self, place: &Place) {
+        self.confirms_delete = false;
+        self.view.writes = true;
+        let mail = self.new_mail.get_or_insert_with(|| NewMail::open(place));
+        mail.composer.resume();
+    }
+
+    /// The editor that the window shows.
+    fn composer(&self) -> Option<&Composer> {
+        if self.view.writes {
+            return self.new_mail.as_ref().map(|mail| &mail.composer);
+        }
+        let draft = self.drafts.get(&self.view.selected?);
+        draft.map(|draft| &draft.composer)
     }
 
     /// Show a mail only for a reply. Send and Cancel go back.
@@ -222,14 +298,17 @@ impl Mails {
         if self.menu.take().is_some() || std::mem::take(&mut self.confirms_delete) {
             return true;
         }
+        if self.view.writes {
+            let mail = self.new_mail.as_mut();
+            return mail.is_some_and(|mail| mail.composer.escape());
+        }
         let draft = self.selected_draft();
         draft.is_some_and(|draft| draft.composer.escape())
     }
 
     /// Another thread still reads a file for the window.
     pub fn is_loading(&self) -> bool {
-        let draft = self.view.selected.and_then(|mail| self.drafts.get(&mail));
-        self.view.chain.is_loading() || draft.is_some_and(|draft| draft.composer.is_loading())
+        self.view.chain.is_loading() || self.composer().is_some_and(Composer::is_loading)
     }
 
     pub fn update(&mut self, ui: &mut Ui, frame: Frame) {
@@ -244,6 +323,7 @@ impl Mails {
         if self.finish_replies(message) {
             *go = Some(Go::Back);
         }
+        self.finish_new_mail(message);
         // A new message can be newer than the view of this frame.
         let floor = place.floor.view();
         let place = &Place {
@@ -255,7 +335,7 @@ impl Mails {
         let accept = ui.accept;
         let menu_was_open = self.menu.is_some();
         ui.accept &= !menu_was_open;
-        let filter_box = self.draw_header(ui, header);
+        let filter_box = self.draw_header(ui, place, header, message);
         self.find_mail(&floor);
         self.take_drop(ui, place, message);
         let list = Rect {
@@ -265,7 +345,10 @@ impl Mails {
         let x = list.right() + 2.0 * GAP as f32;
         let pane = Rect::new(x, body.y, body.right() - x, body.height);
         self.draw_list(ui, place, list, message);
-        if let Some(view) = self.view.selected.and_then(|mail| mails.get(mail)) {
+        let mut to_box = Rect::default();
+        if self.view.writes {
+            to_box = self.draw_new_mail(ui, place, pane, message);
+        } else if let Some(view) = self.view.selected.and_then(|mail| mails.get(mail)) {
             if ui.accept {
                 mark_read(place, view, message);
             }
@@ -278,12 +361,31 @@ impl Mails {
                 height: body.bottom() - header.y,
                 ..body
             };
-            self.update_filter(ui, filter_box, screen);
+            match self.menu {
+                Some((Selector::Types, _)) => self.update_filter(ui, filter_box, screen),
+                Some((Selector::To, _)) => self.update_to(ui, place, to_box, screen),
+                None => {}
+            }
+        }
+    }
+
+    fn update_to(&mut self, ui: &mut Ui, place: &Place, area: Rect, screen: Rect) {
+        let (Some((_, menu)), Some(mail)) = (&mut self.menu, &mut self.new_mail) else {
+            return;
+        };
+        let agents = agents_by_desk(place);
+        let names: Vec<&str> = agents.iter().map(|agent| agent.name.as_str()).collect();
+        let answer = menu.update(ui, &names, area, screen);
+        if let Some(picked) = answer.picked {
+            mail.to = NewMail::to(place, agents[picked].id);
+        }
+        if answer.closes {
+            self.menu = None;
         }
     }
 
     fn update_filter(&mut self, ui: &mut Ui, area: Rect, screen: Rect) {
-        let Some(menu) = &mut self.menu else {
+        let Some((_, menu)) = &mut self.menu else {
             return;
         };
         let types = &mut self.view.types;
@@ -329,20 +431,66 @@ impl Mails {
         goes_back
     }
 
-    /// Files that the user drops go to the reply.
+    /// The sent mail opens, but not if the user reads another one now.
+    fn finish_new_mail(&mut self, message: &mut Message) {
+        let Some(new) = &mut self.new_mail else {
+            return;
+        };
+        let Some(sending) = &new.sending else {
+            return;
+        };
+        let sent = match sending.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(NOT_SENT.to_owned()),
+        };
+        new.sending = None;
+        let mail = match sent {
+            Ok(mail) => mail,
+            Err(error) => return message.error(error),
+        };
+        self.new_mail = None;
+        if self.view.writes {
+            message.clear();
+            let types = &mut self.view.types;
+            if !types.contains(&MailType::Updates) {
+                types.clear();
+            }
+            self.view.list.scroll = 0;
+            self.select(Some(mail));
+        }
+    }
+
+    /// Files that the user drops go to the new mail or to the reply.
     fn take_drop(&mut self, ui: &mut Ui, place: &Place, message: &mut Message) {
         if !ui.accept {
             return;
         }
         let files: Vec<PathBuf> = ui.input.take_files();
-        let Some(mail) = self.view.selected.filter(|_| !files.is_empty()) else {
+        if files.is_empty() {
             return;
+        }
+        let (composer, is_busy) = if self.view.writes {
+            let Some(mail) = &mut self.new_mail else {
+                return;
+            };
+            (&mut mail.composer, mail.sending.is_some())
+        } else {
+            let mails = &place.view.mails;
+            let Some(view) = self.view.selected.and_then(|mail| mails.get(mail)) else {
+                return;
+            };
+            if let Some(name) = gone(&view.mail, place.view) {
+                message.error(left_text(name));
+                return;
+            }
+            let draft = self.draft(place, view.mail.id);
+            (&mut draft.composer, draft.sending.is_some())
         };
-        let draft = self.draft(place, mail);
-        if draft.sending.is_some() {
+        if is_busy {
             message.error(STILL_SENDING);
         } else {
-            draft.composer.drop_files(files, ui.clock.elapsed);
+            composer.drop_files(files, ui.clock.elapsed);
         }
     }
 
@@ -356,11 +504,9 @@ impl Mails {
         let mails = &floor.mails;
         // A mail that went away takes its reply with it.
         self.drafts.retain(|mail, _| mails.get(*mail).is_some());
-        if self
-            .view
-            .selected
-            .is_none_or(|mail| mails.get(mail).is_none())
-        {
+        self.view.writes &= self.new_mail.is_some();
+        let is_there = |mail| mails.get(mail).is_some();
+        if !self.view.writes && !self.view.selected.is_some_and(is_there) {
             let mut newest = mails.mails.iter();
             let newest = newest.find(|view| self.is_listed(floor, view));
             self.select(newest.map(|view| view.mail.id));
@@ -368,13 +514,29 @@ impl Mails {
     }
 
     /// Returns the place of the box with the types.
-    fn draw_header(&mut self, ui: &mut Ui, header: Rect) -> Rect {
+    fn draw_header(
+        &mut self,
+        ui: &mut Ui,
+        place: &Place,
+        header: Rect,
+        message: &mut Message,
+    ) -> Rect {
+        let gap = GAP as f32;
+        let new = Rect {
+            width: ui.button_width(NEW_MAIL) as f32,
+            ..header
+        };
+        if ui.button(NEW_MAIL, "", new, true, ButtonKind::Primary) {
+            message.clear();
+            self.write(place);
+        }
         let label = if self.view.shows_archived {
             HIDE_ARCHIVED
         } else {
             SHOW_ARCHIVED
         };
         let toggle = Rect {
+            x: new.right() + gap,
             width: ui.button_width(label) as f32,
             ..header
         };
@@ -382,7 +544,6 @@ impl Mails {
             self.view.shows_archived = !self.view.shows_archived;
             self.view.list.scroll = 0;
         }
-        let gap = GAP as f32;
         let x = toggle.right() + gap;
         let width = ((FILTER_COLUMNS + 3) * ui.cell) as f32;
         let filter = Rect {
@@ -396,8 +557,9 @@ impl Mails {
         } else {
             names.join(", ")
         };
-        if ui.select_box(FILTER, &value, filter, self.menu.is_some(), true) {
-            self.menu = Some(Menu::default());
+        let is_open = matches!(self.menu, Some((Selector::Types, _)));
+        if ui.select_box(FILTER, &value, filter, is_open, true) {
+            self.menu = Some((Selector::Types, Menu::default()));
         }
         filter
     }
@@ -408,10 +570,9 @@ impl Mails {
         let shown: Vec<&MailView> = shown.collect();
         let selected = shown
             .iter()
-            .position(|view| Some(view.mail.id) == self.view.selected);
+            .position(|view| Some(view.mail.id) == self.view.mail());
         self.view.list.selected = selected;
-        let draft = self.view.selected.and_then(|mail| self.drafts.get(&mail));
-        let keys = draft.is_none_or(|draft| !draft.composer.has_focus());
+        let keys = !self.composer().is_some_and(Composer::has_focus);
         let height = 2 * (ui.line + ROW_PAD);
         let list = ui.high_list(area, shown.len(), height, keys, &mut self.view.list);
         if shown.is_empty() {
@@ -443,6 +604,69 @@ impl Mails {
         }
     }
 
+    /// Returns the place of the box with the agent.
+    fn draw_new_mail(
+        &mut self,
+        ui: &mut Ui,
+        place: &Place,
+        area: Rect,
+        message: &mut Message,
+    ) -> Rect {
+        let Some(mail) = &mut self.new_mail else {
+            return Rect::default();
+        };
+        let is_busy = mail.sending.is_some();
+        let to = mail.to.as_ref();
+        let to = to.filter(|to| place.view.agent(to.id).is_some());
+        let agent = to.map(|to| to.id);
+        let mut space = area;
+        let mut to_box = Rect::default();
+        if !mail.composer.is_picking() {
+            let row = take_row(&mut space, ui.button_height() as f32, GAP as f32);
+            let (muted, heading) = (ui.theme.muted, ui.theme.heading);
+            ui.label(TO, row, muted);
+            to_box = Rect {
+                x: row.x + Labels::MAIL.indent(ui),
+                width: ((TO_COLUMNS + 3) * ui.cell) as f32,
+                ..row
+            };
+            let is_open = matches!(self.menu, Some((Selector::To, _)));
+            let name = mail.to.as_ref().map_or("", |to| to.name.as_str());
+            if ui.select_box(TO, name, to_box, is_open, !is_busy) {
+                self.menu = Some((Selector::To, Menu::default()));
+            }
+            if mail.to.is_some() && agent.is_none() {
+                let x = to_box.right() + ui.cell as f32;
+                let width = row.right() - x;
+                ui.label(LEFT, Rect { x, width, ..row }, heading);
+            }
+        }
+        let task = Task {
+            labels: &Labels::MAIL,
+            submit: SEND,
+            can_submit: agent.is_some(),
+            is_busy,
+            printer: &place.view.printer,
+            voice: Voice::new(place.settings, Field::NewMail),
+        };
+        let composer = &mut mail.composer;
+        let answer = composer.update(ui, space, task, |problem| message.error(problem));
+        match (answer, agent) {
+            (Some(Answer::Cancel), _) => {
+                message.clear();
+                self.new_mail = None;
+                self.view.writes = false;
+            }
+            (Some(Answer::Submit), Some(agent)) => {
+                message.clear();
+                let (subject, form) = (composer.title().to_owned(), composer.message());
+                mail.sending = Some(place.floor.send_user_mail(agent, subject, form));
+            }
+            _ => {}
+        }
+        to_box
+    }
+
     fn draw_mail(
         &mut self,
         ui: &mut Ui,
@@ -468,6 +692,12 @@ impl Mails {
         let mut space = area;
         if let Some(ticket) = draw_title(ui, place, view, &mut space) {
             *go = Some(Go::Ticket(ticket));
+        }
+        let gone = gone(mail, place.view);
+        if let Some(name) = gone {
+            let row = take_row(&mut space, ui.line as f32, gap);
+            let heading = ui.theme.heading;
+            ui.label(&left_text(name), row, heading);
         }
         let button = ui.button_height() as f32;
         let row = Rect {
@@ -511,9 +741,10 @@ impl Mails {
         };
         let cancels = ui.button(CANCEL, "", cancel, !is_busy, ButtonKind::Plain);
         let send = ui.from_right(&mut row.right(), row.y, SEND);
-        let is_ready = !is_busy && voice.can_submit(ui, !draft.composer.is_empty());
+        let can_send = !is_busy && gone.is_none();
+        let is_ready = can_send && voice.can_submit(ui, !draft.composer.is_empty());
         let clicked = ui.button(SEND, "", send, is_ready, ButtonKind::Primary);
-        let sends = voice.submit(ui, clicked);
+        let sends = voice.submit(ui, clicked) && gone.is_none();
         draft.composer.release(ui, area, held);
         if draft.composer.take_change() {
             self.view.chain.go_up();
@@ -583,7 +814,8 @@ impl Mails {
         }
         let mut right = row.right();
         let reply = ui.from_right(&mut right, row.y, REPLY);
-        if ui.button(REPLY, "", reply, true, ButtonKind::Primary) {
+        let can_reply = gone(mail, place.view).is_none();
+        if ui.button(REPLY, "", reply, can_reply, ButtonKind::Primary) {
             message.clear();
             self.reply(place, mail.id);
         }

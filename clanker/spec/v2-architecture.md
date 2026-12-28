@@ -442,8 +442,9 @@ picture and its times are in [room-sim-assets.md](room-sim-assets.md#mailbox), a
 window is in [ui-catalog.md](ui-catalog.md#13-mail).
 
 **Mail.** ID, subject (the rules of a to-do title), topic (a ticket, a to-do or nothing),
-the messages, unread or not, archived or not, and if it is a report. An agent writes the
-first message. A message has its author, the time, a Markdown body without a length
+the messages, unread or not, archived or not, and if it is a report. An agent or the user
+writes the first message. A mail that the user starts also has its recipient, one agent with
+its name. It has no topic, and only the recipient can reply to it. A message has its author, the time, a Markdown body without a length
 limit, attachments as in a ticket, and if it needs an answer. A new message of an agent
 makes the mail unread and brings it back from the archive.
 
@@ -451,10 +452,14 @@ makes the mail unread and brings it back from the archive.
 a question that stops all its work. A mail with `needs_answer` returns at once, and the
 agent does other work.
 
-**Answer of the user.** It goes to the last agent that wrote in the mail, when the agent is
-free. It wakes a sleeping agent. An agent that is away gets it after its return. If the
-agent left, the team lead gets it with the full chain. Office saves the answer first, so a
-restart loses nothing.
+**Message of the user.** It goes to the last agent that wrote in the mail, or to the
+recipient if the user started the mail, when the agent is free. It wakes a sleeping agent. An
+agent that is away gets it after its return. Office saves the message first, so a restart
+loses nothing.
+
+If the agent left, the team lead gets the answer with the full chain. This is only for a mail
+that an agent started. If the recipient of a mail of the user left, nobody gets the message,
+and the window does not let the user reply.
 
 **Tickets.**
 

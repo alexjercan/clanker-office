@@ -15,7 +15,7 @@ use office_core::transcript::{Record, RecordBody, TICKET_RECEIVED, ToolState};
 use super::canvas::{Color, Rect};
 use super::chain::Chain;
 use super::clock::TimeFormat;
-use super::composer::{Answer, Composer, Task};
+use super::composer::{Answer, Composer, Labels, Task};
 use super::computer::Place;
 use super::controls::{ButtonKind, ListState, Scroll};
 use super::document::{ChipAction, Chips, Document, File, Paper};
@@ -707,7 +707,9 @@ impl Tickets {
             return;
         };
         let task = Task {
+            labels: &Labels::TICKET,
             submit: if id.is_none() { CREATE } else { SAVE },
+            can_submit: true,
             is_busy: draft.saving.is_some(),
             printer: &place.view.printer,
             voice: Voice::new(place.settings, Field::Ticket(id)),
