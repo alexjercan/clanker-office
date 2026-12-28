@@ -637,9 +637,9 @@ the parsed map. Unknown color keys, missing colors,
 invalid hex values, and missing `warm-amber` are errors. Accept six hex
 digits as opaque and eight as RGBA, never as ARGB. A load error leaves no
 themes available and the program shows a diagnostic. Restore the selected
-ID from the office's `theme` file. No saved value selects `warm-amber`.
+ID from the `theme` file in the state folder of the app. No saved value selects `warm-amber`.
 An unknown saved ID shows an error with the default selected. The theme
-setting is per project office, independent of the CRT's live draw state.
+setting is for all floors and the start screen, independent of the CRT's live draw state.
 
 | Color token | Phosphor Green CRT (`phosphor-green`) | 90s Cozy Pixel OS (`retro-90s`) | Warm Amber CRT (`warm-amber`) |
 | --- | --- | --- | --- |
@@ -768,9 +768,9 @@ starts only if its file loaded and its cooldown expired. Pick a pitch
 uniformly from the discrete values `1 + k/1000`, `k=-40..40`. The
 volume of each cue is fixed at 0.49. A sound file in the printer plays at
 its own volume. The Clock's Office tab persists
-`on` or `off` in the office's `sounds` file. Theme and sound files are
-written via temporary files `theme.tmp` and `sounds.tmp` in that same
-office state directory. New offices enable sounds. Startup device or
+`on` or `off` in the `sounds` file, for all floors. Theme and sound files are
+written via temporary files `theme.tmp` and `sounds.tmp` in the
+state folder of the app. Without a saved value, the sounds are on. Startup device or
 file failures log a diagnostic, leave the setting enabled, and skip
 unavailable audio. Turning sounds off unloads all sounds and closes the
 device. There is no user volume level to persist.

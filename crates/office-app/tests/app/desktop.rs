@@ -51,9 +51,13 @@ pub struct Desktop {
 
 impl Desktop {
     pub fn closed(floors: &[Arc<FakeFloor>]) -> Self {
+        Self::closed_with(floors, FakeSettings::new())
+    }
+
+    fn closed_with(floors: &[Arc<FakeFloor>], settings: Arc<FakeSettings>) -> Self {
         let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
         let themes = Themes::load(&Resources::at(root).unwrap()).unwrap();
-        let (office, settings) = (FakeOffice::new(floors), FakeSettings::new());
+        let office = FakeOffice::new(floors);
         let app = App::new(office.clone(), settings.clone(), themes, PROJECT.into());
         Self {
             app,
@@ -71,7 +75,12 @@ impl Desktop {
 
     /// Open the project of the first floor.
     pub fn new(floors: &[Arc<FakeFloor>]) -> Self {
-        let mut desktop = Self::closed(floors);
+        Self::with(floors, FakeSettings::new())
+    }
+
+    /// The same, with settings from before the start of the app.
+    pub fn with(floors: &[Arc<FakeFloor>], settings: Arc<FakeSettings>) -> Self {
+        let mut desktop = Self::closed_with(floors, settings);
         desktop.app.open(&floors[0].view().path);
         desktop.frame();
         desktop.point(FLOOR);

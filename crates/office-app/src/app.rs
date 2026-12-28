@@ -10,7 +10,6 @@ use office_core::api::{
 };
 use office_core::ids::{AgentId, FloorId, MachineId};
 use office_core::machine::{self, MachineApproval, MachineStatus, MachineView};
-use office_core::settings::FloorSettings;
 use office_core::theme::{ThemeColors, Themes};
 use office_sim::cues::{Cue, OpenWindows, Pointer, RoomCues};
 use office_sim::map::{PropKind, RoomMap, View};
@@ -66,25 +65,13 @@ struct Floor {
     clock: Option<Settings>,
     /// In front of all other windows of the floor.
     feedback: Option<Feedback>,
-    /// Why a saved setting is not usable. The clock window tells the user.
-    settings_problem: Option<String>,
     /// The user wants to answer later. The hashes tell what these machines asked for.
     postponed: Vec<(MachineId, String)>,
 }
 
 impl Floor {
-    fn new(api: Arc<dyn FloorApi>, themes: &Themes) -> Self {
+    fn new(api: Arc<dyn FloorApi>) -> Self {
         let view = api.view();
-        let theme = api.settings().theme;
-        let missing = theme.filter(|theme| themes.find(theme).is_none());
-        let settings_problem = missing.map_or_else(
-            || api.settings_problem(),
-            |theme| {
-                Some(format!(
-                    "The theme {theme} does not exist. Select another one."
-                ))
-            },
-        );
         Self {
             pan: Pan::default(),
             sim: Sim::new(RoomMap::office(view.floor, &view.machines.machines)),
@@ -102,7 +89,6 @@ impl Floor {
             memory: Memory::default(),
             clock: None,
             feedback: None,
-            settings_problem,
             postponed: Vec::new(),
         }
     }
@@ -308,8 +294,8 @@ pub struct App {
     prefix: Option<f64>,
     notices: Notices,
     banner: Banner,
-    /// Of the active floor, or of the last one.
-    last_settings: FloorSettings,
+    /// Why the saved look is not usable. The clock window of the first floor tells the user.
+    look_problem: Option<String>,
     /// The sounds of this frame.
     cues: Vec<Cue>,
 }
@@ -322,7 +308,16 @@ impl App {
         themes: Themes,
         folder: PathBuf,
     ) -> Self {
-        let last_settings = office.start_settings();
+        let theme = settings.look().theme;
+        let missing = theme.filter(|theme| themes.find(theme).is_none());
+        let look_problem = missing.map_or_else(
+            || settings.look_problem(),
+            |theme| {
+                Some(format!(
+                    "The theme {theme} does not exist. Select another one."
+                ))
+            },
+        );
         let directory = Directory::start(&*office, &folder);
         Self {
             office,
@@ -337,7 +332,7 @@ impl App {
             prefix: None,
             notices: Notices::default(),
             banner: Banner::default(),
-            last_settings,
+            look_problem,
             cues: Vec::new(),
         }
     }
@@ -468,7 +463,7 @@ impl App {
         self.active = Some(id);
         if let Some(floor) = self.floors.get_mut(&id) {
             floor.sim.elevator.call();
-            if let Some(problem) = floor.settings_problem.take() {
+            if let Some(problem) = self.look_problem.take() {
                 floor.clock = Some(Settings::open(&*self.settings, Some(problem)));
             }
         }
@@ -487,7 +482,7 @@ impl App {
             if !self.floors.contains_key(&id)
                 && let Some(api) = self.office.floor(id)
             {
-                self.floors.insert(id, Floor::new(api, &self.themes));
+                self.floors.insert(id, Floor::new(api));
             }
         }
         let mut notices = self.office.drain_notices();
@@ -536,13 +531,9 @@ impl App {
     pub fn frame(&mut self, screen: &Screen, clock: Clock) -> Vec<Cue> {
         let seconds = clock.delta;
         self.update_floors(seconds, clock.elapsed);
-        let active = self.active.and_then(|id| self.floors.get(&id));
-        if let Some(floor) = active {
-            self.last_settings = floor.api.settings();
-        }
         self.update_prefix(clock.elapsed);
-        let settings = self.last_settings.clone();
-        let colors = self.colors(settings.theme.as_deref()).clone();
+        let look = self.settings.look();
+        let colors = self.colors(look.theme.as_deref()).clone();
         self.ui.begin(screen, clock, &colors);
 
         // The notices are in front of all windows. A drag can go over them, and over the banner.
@@ -592,7 +583,11 @@ impl App {
         self.ui.input.keys_are_commands =
             !self.has_start_window() && !floor.is_some_and(has_window);
         let cues = std::mem::take(&mut self.cues);
-        if settings.sounds { cues } else { Vec::new() }
+        if self.settings.look().sounds {
+            cues
+        } else {
+            Vec::new()
+        }
     }
 
     /// Ctrl+Space and then S opens the Building Directory over all windows of the floor. Ctrl can be up or
@@ -787,7 +782,6 @@ impl App {
         if let Some(mut clock) = floor.clock.take() {
             self.ui.accept = accept;
             let context = settings::Context {
-                floor: &*floor.api,
                 settings: &*self.settings,
                 themes: &self.themes,
                 browser_issue: floor.view.browser_issue.as_deref(),

@@ -14,7 +14,6 @@ use office_core::json;
 use office_core::mail::{self, MAIL_FILE, MailList};
 use office_core::printer::{self, FILES_FOLDER, FileList, PRINTER_FILE};
 use office_core::repair::{repair, repair_mail, repair_printer, repair_tickets, repair_todos};
-use office_core::settings::{FloorSettings, SOUNDS_FILE, THEME_FILE};
 use office_core::state::{Folders, StateFolder, StateLock};
 use office_core::ticket::{self, TICKETS_FILE, TicketList};
 use office_core::time;
@@ -37,16 +36,6 @@ pub(crate) struct Opened {
     pub lock: StateLock,
     /// Problems that did not stop the open.
     pub notices: Vec<String>,
-}
-
-/// The settings as small files.
-pub(crate) fn settings_texts(settings: &FloorSettings) -> [(String, String); 2] {
-    let theme = settings.theme.clone().unwrap_or_default();
-    let sounds = FloorSettings::sounds_text(settings.sounds).to_owned();
-    [
-        (THEME_FILE.to_owned(), theme),
-        (SOUNDS_FILE.to_owned(), sounds),
-    ]
 }
 
 pub(crate) enum Found {
@@ -331,9 +320,6 @@ pub(crate) fn open(
     let (rack, jobs) = crate::rack_store::Rack::open(&folder, &mut live);
     notices.extend(rack.commands_error.iter().cloned());
     notices.extend(rack.jobs_error.iter().cloned());
-    let settings = FloorSettings::load(&folder);
-    // A damaged file stays until the user changes the setting.
-    texts.extend(settings_texts(&settings.value));
     let saved_todos = todos.save();
     Ok(Found::Ready(Box::new(Opened {
         loaded: Loaded {
@@ -345,8 +331,6 @@ pub(crate) fn open(
             files: Arc::clone(&files),
             files_folder: printer.copies.path().to_owned(),
             agents: live,
-            settings: settings.value,
-            settings_problem: settings.warning,
         },
         saver: Saver::new(
             folder,

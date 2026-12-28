@@ -196,32 +196,6 @@ fn the_directory_lists_the_subfolders() {
 }
 
 #[test]
-fn the_start_has_the_theme_of_the_newest_project() {
-    let mut world = World::new();
-    assert_eq!(
-        world.office().start_settings(),
-        office_core::settings::FloorSettings::default()
-    );
-    let floor = world.open();
-    let mut settings = floor.api.settings();
-    settings.sounds = !settings.sounds;
-    floor.api.save_settings(settings.clone());
-    let file = floor.state_folder().join("sounds");
-    drop(floor);
-    world.restart();
-    assert_eq!(world.office().start_settings(), settings);
-    assert!(world.office().drain_notices().is_empty());
-
-    // Damaged settings give a notice, and the start screen still works.
-    world.shutdown();
-    assert!(file.exists());
-    fs::write(&file, "maybe").unwrap();
-    world.start();
-    world.office().start_settings();
-    assert_eq!(world.office().drain_notices().len(), 1);
-}
-
-#[test]
 fn the_user_can_forget_a_closed_floor_and_its_state_stays() {
     let world = World::new();
     let floor = world.open();

@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -30,6 +31,8 @@ pub enum StateError {
     NotPrivate(PathBuf),
     #[error("{path} is larger than 1 GiB.", path = .0.display())]
     TooLarge(PathBuf),
+    #[error("{path}: timed out waiting for the lock.", path = .0.display())]
+    Locked(PathBuf),
 }
 
 impl StateError {
@@ -42,6 +45,9 @@ impl StateError {
 }
 
 type Result<T> = std::result::Result<T, StateError>;
+
+const LOCK_WAIT: Duration = Duration::from_secs(1);
+const LOCK_RETRY: Duration = Duration::from_millis(20);
 
 /// The base folders of the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -328,6 +334,21 @@ impl StateFolder {
             Ok(()) => Ok(Some(StateLock { file })),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => Err(StateError::io(&self.file(name))(error)),
+        }
+    }
+
+    /// Wait a short time for the lock. A process that keeps it cannot stop the start or the end of the app.
+    pub fn lock_in_time(&self, name: &str) -> Result<StateLock> {
+        let start = Instant::now();
+        loop {
+            if let Some(lock) = self.try_lock(name)? {
+                return Ok(lock);
+            }
+            let remaining = LOCK_WAIT.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return Err(StateError::Locked(self.file(name)));
+            }
+            std::thread::sleep(LOCK_RETRY.min(remaining));
         }
     }
 

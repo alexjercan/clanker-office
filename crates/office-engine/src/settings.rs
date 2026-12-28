@@ -1,4 +1,4 @@
-//! Settings of all floors: accounts, models, skills, prompts and voice.
+//! Settings of all floors: the look, accounts, models, skills, prompts and voice.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -11,7 +11,7 @@ use office_core::content::{Content, Prompt, PromptTemplate, Skill};
 use office_core::harness::Harness;
 use office_core::models::{Model, ModelCatalog};
 use office_core::resources::Resources;
-use office_core::settings::VoiceSettings;
+use office_core::settings::{LookProblems, LookSettings, VoiceSettings};
 use office_core::state::{Folders, StateFolder};
 use office_harnesses::environment::Environment;
 use office_harnesses::launch;
@@ -30,6 +30,11 @@ type Work = Box<dyn FnOnce(&Inner) + Send>;
 
 #[derive(Default)]
 struct State {
+    look: LookSettings,
+    look_problems: LookProblems,
+    /// The file does not have the newest value.
+    unsaved_theme: bool,
+    unsaved_sounds: bool,
     accounts: Vec<AccountView>,
     models: Arc<ModelCatalog>,
     models_warning: Option<String>,
@@ -86,6 +91,7 @@ impl Settings {
             accounts: accounts.into(),
             ..State::default()
         };
+        (state.look, state.look_problems) = LookSettings::load(&folders)?;
         let models = ModelCatalog::load(&folders)?;
         state.models = Arc::new(models.value);
         state.models_warning = models.warning;
@@ -133,6 +139,28 @@ impl Drop for Settings {
 }
 
 impl Inner {
+    /// Only the worker calls this, so an older value cannot come after a newer one.
+    fn save_look(&self) {
+        let (theme, sounds) = {
+            let mut state = lock(&self.state);
+            let theme = std::mem::take(&mut state.unsaved_theme);
+            let sounds = std::mem::take(&mut state.unsaved_sounds);
+            (
+                state.look.theme.clone().filter(|_| theme),
+                sounds.then_some(state.look.sounds),
+            )
+        };
+        // The problem of a setting stays until its file is written.
+        if let Some(theme) = theme {
+            let problem = LookSettings::save_theme(&self.folders, &theme).err();
+            lock(&self.state).look_problems.theme = problem;
+        }
+        if let Some(on) = sounds {
+            let problem = LookSettings::save_sounds(&self.folders, on).err();
+            lock(&self.state).look_problems.sounds = problem;
+        }
+    }
+
     fn read_content(&self) {
         let skills = self.content.skills();
         let custom = self.content.custom_prompts();
@@ -209,6 +237,28 @@ impl Inner {
 }
 
 impl SettingsApi for Settings {
+    fn look(&self) -> LookSettings {
+        lock(&self.inner.state).look.clone()
+    }
+
+    fn save_theme(&self, theme: &str) {
+        self.change_look(|state| {
+            state.look.theme = Some(theme.to_owned());
+            state.unsaved_theme = true;
+        });
+    }
+
+    fn save_sounds(&self, on: bool) {
+        self.change_look(|state| {
+            state.look.sounds = on;
+            state.unsaved_sounds = true;
+        });
+    }
+
+    fn look_problem(&self) -> Option<String> {
+        lock(&self.inner.state).look_problems.text()
+    }
+
     fn accounts(&self) -> Vec<AccountView> {
         lock(&self.inner.state).accounts.clone()
     }
@@ -372,6 +422,13 @@ impl SettingsApi for Settings {
 }
 
 impl Settings {
+    /// The windows see the change at once. The file gets the newest value later, so many quick changes
+    /// need only a few writes.
+    fn change_look(&self, change: impl FnOnce(&mut State)) {
+        change(&mut lock(&self.inner.state));
+        self.later(Inner::save_look);
+    }
+
     /// The memory has the change already. If the file does not get it, the memory goes back to the file.
     fn change_models(
         &self,

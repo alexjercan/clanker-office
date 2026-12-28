@@ -32,7 +32,6 @@ use office_core::question::QuestionItem;
 use office_core::repository::{GitHub, GitHubOverview, History, PushPlan, RemoteBranch};
 use office_core::resources::Resources;
 use office_core::resume::ResumeFile;
-use office_core::settings::FloorSettings;
 use office_core::state::{Folders, StateFolder, StateLock, resolve};
 use office_core::ticket::{
     AttachmentData, NewAttachment, TicketError, TicketForm, TicketList, TicketOrigin, TicketSource,
@@ -1395,21 +1394,6 @@ impl FloorApi for Shared {
             if !same && let Some(agent) = state.agent_mut(agent) {
                 agent.draft = text.to_owned();
             }
-        });
-    }
-
-    fn settings(&self) -> FloorSettings {
-        self.lock().settings.clone()
-    }
-
-    fn settings_problem(&self) -> Option<String> {
-        self.lock().settings_problem.clone()
-    }
-
-    fn save_settings(&self, settings: FloorSettings) {
-        self.change(|state| {
-            state.settings = settings;
-            state.touch();
         });
     }
 

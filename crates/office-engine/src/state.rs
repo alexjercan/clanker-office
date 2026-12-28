@@ -18,7 +18,6 @@ use office_core::ids::{AgentId, FileId, FloorId, MessageId, QuestionId, TicketId
 use office_core::machine::MachinesView;
 use office_core::mail::{Mail, MailList, MailsView};
 use office_core::printer::{FileError, FileList, FileOwner, PrinterView};
-use office_core::settings::FloorSettings;
 use office_core::ticket::{
     Attachment, AttachmentData, NewAttachment, TicketList, TicketsView, attachment_name,
 };
@@ -36,7 +35,6 @@ use crate::agent::Agent;
 use crate::files::Copied;
 use crate::hooks::{self, Event as HookEvent, Hook};
 use crate::mails::ReportsKey;
-use crate::store::settings_texts;
 use crate::text;
 
 /// A running turn changes its last record all the time, so it is not saved with each change.
@@ -187,8 +185,6 @@ pub(crate) struct State {
     /// The numbers of new tickets whose files are on their way.
     pub reserved_tickets: BTreeSet<TicketId>,
     presets: Vec<Prompt>,
-    pub settings: FloorSettings,
-    pub settings_problem: Option<String>,
     pub events: EventQueue,
     hooks: VecDeque<Hook>,
     notices: Vec<String>,
@@ -255,8 +251,6 @@ pub(crate) struct Loaded {
     pub files: Arc<FileList>,
     pub files_folder: PathBuf,
     pub agents: Vec<Agent>,
-    pub settings: FloorSettings,
-    pub settings_problem: Option<String>,
 }
 
 impl State {
@@ -270,8 +264,6 @@ impl State {
             files,
             files_folder,
             mut agents,
-            settings,
-            settings_problem,
         } = loaded;
         agents.sort_by_key(|agent| agent.id);
         let todos = Arc::new(todos);
@@ -305,8 +297,6 @@ impl State {
             last_file: None,
             reserved_tickets: BTreeSet::new(),
             presets: file.prompt_presets,
-            settings,
-            settings_problem,
             events: EventQueue::default(),
             hooks: VecDeque::new(),
             notices: Vec::new(),
@@ -618,7 +608,7 @@ impl State {
     pub fn snapshot(&mut self) -> Snapshot {
         self.urgent = false;
         let mut transcripts = Vec::new();
-        let mut texts = BTreeMap::from(settings_texts(&self.settings));
+        let mut texts = BTreeMap::new();
         let closing = self.closing;
         for agent in &mut self.agents {
             if agent.leaving {

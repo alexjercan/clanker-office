@@ -3,13 +3,13 @@
 use office_app::input::Key;
 use office_app::ui::canvas::Point;
 use office_core::account::{Account, AccountState, AccountView, Quota};
-use office_core::api::{FloorApi, VoiceCheck};
+use office_core::api::{SettingsApi, VoiceCheck};
 use office_core::harness::Harness;
 use office_core::models::Model;
 use office_core::settings::VoiceSettings;
 use office_sim::map::PropKind;
 
-use crate::common::{FakeFloor, SettingsCall};
+use crate::common::{FakeSettings, SettingsCall};
 use crate::desktop::{Desktop, FLOOR, PROJECT, alpha, floor};
 
 const CLOCK: PropKind = PropKind::Clock;
@@ -21,8 +21,8 @@ const THEMES: [(&str, &str); 3] = [
     ("Warm Amber CRT", "warm-amber"),
 ];
 
-fn theme(floor: &FakeFloor) -> Option<String> {
-    floor.settings().theme
+fn theme(desktop: &Desktop) -> Option<String> {
+    desktop.settings.look().theme
 }
 
 fn account(harness: Harness, state: AccountState, quotas: Vec<Quota>) -> AccountView {
@@ -57,8 +57,7 @@ impl Desktop {
 
 #[test]
 fn a_theme_changes_the_window_at_once() {
-    let floor = alpha();
-    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    let mut desktop = Desktop::new(&[alpha()]);
     desktop.point(desktop.prop(&CLOCK));
     desktop.sees(&["Clock", "settings"]);
     desktop.open(&CLOCK);
@@ -69,7 +68,7 @@ fn a_theme_changes_the_window_at_once() {
     let mut colors = Vec::new();
     for (name, id) in THEMES {
         desktop.press("Theme", name);
-        assert_eq!(theme(&floor).as_deref(), Some(id));
+        assert_eq!(theme(&desktop).as_deref(), Some(id));
         assert!(desktop.app.clock().is_some());
         let theme = &desktop.app.ui.theme;
         colors.push((theme.casing_light, theme.screen, theme.text));
@@ -84,7 +83,7 @@ fn a_theme_changes_the_window_at_once() {
         (Key::KEY_UP, "phosphor-green"),
     ] {
         desktop.key(key);
-        assert_eq!(theme(&floor).as_deref(), Some(id));
+        assert_eq!(theme(&desktop).as_deref(), Some(id));
     }
     desktop.press("X", "");
     assert!(desktop.app.clock().is_none());
@@ -96,24 +95,22 @@ fn a_theme_changes_the_window_at_once() {
 
 #[test]
 fn the_sounds_have_a_switch() {
-    let floor = alpha();
-    floor.set_sounds(true);
-    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    let mut desktop = Desktop::new(&[alpha()]);
     desktop.open(&CLOCK);
     desktop.sees(&["Audio Settings", "On"]);
     for sounds in [false, true, false] {
         desktop.press("Sounds", "");
-        assert_eq!(floor.settings().sounds, sounds);
+        assert_eq!(desktop.settings.look().sounds, sounds);
         desktop.sees(&[if sounds { "On" } else { "Off" }]);
     }
-    assert_eq!(theme(&floor), None, "the theme does not change");
+    assert_eq!(theme(&desktop), None, "the theme does not change");
 }
 
 #[test]
 fn a_bad_saved_setting_opens_the_clock() {
-    let floor = alpha();
-    floor.set_theme("gone");
-    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    let settings = FakeSettings::new();
+    settings.set_theme("gone");
+    let mut desktop = Desktop::with(&[alpha()], settings);
     let missing = "The theme gone does not exist. Select another one.";
     assert!(desktop.app.clock().is_some());
     desktop.sees(&[missing]);
@@ -123,10 +120,12 @@ fn a_bad_saved_setting_opens_the_clock() {
     desktop.wait(1.0);
     assert!(desktop.app.clock().is_none(), "the error shows only once");
 
-    let floor = alpha();
+    let settings = FakeSettings::new();
     let damaged = "The saved sound setting is not on or off.";
-    floor.set_settings_problem(damaged);
-    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    settings.set_sounds_problem(damaged);
+    let mut desktop = Desktop::with(&[alpha()], settings);
+    desktop.sees(&[damaged]);
+    desktop.press("Theme", "90s Cozy Pixel OS");
     desktop.sees(&[damaged]);
     desktop.press("Sounds", "");
     assert!(!desktop.shows(damaged));

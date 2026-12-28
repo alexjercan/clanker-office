@@ -18,6 +18,7 @@ use crate::common::{FakeFloor, machine};
 use crate::desktop::{Desktop, FLOOR, HELD, PROJECT, alpha, floor};
 
 const BETA: &str = "/projects/beta";
+const GAMMA: &str = "/projects/gamma";
 const ENTER: &str = "Enter Office \u{2192}";
 
 fn question(floor: &FakeFloor) {
@@ -80,6 +81,56 @@ fn the_elevator_opens_the_directory() {
     assert_eq!(desktop.active_floor(), Some(2));
     assert!(desktop.app.directory().is_none());
     desktop.sees(&["Mira"]);
+}
+
+#[test]
+fn all_floors_and_the_start_have_the_same_theme_and_sounds() {
+    let mut desktop = Desktop::new(&[alpha(), floor(2, BETA, &["Mira"])]);
+    for path in [PROJECT, BETA, GAMMA] {
+        desktop.office.set_folder(path, &[]);
+    }
+    let first = desktop.app.ui.theme.screen;
+    desktop.open(&PropKind::Clock);
+    desktop.press("Theme", "90s Cozy Pixel OS");
+    desktop.press("Sounds", "");
+    desktop.key(Key::KEY_ESCAPE);
+    let colors = desktop.app.ui.theme.screen;
+    assert_ne!(colors, first);
+    desktop.cues.clear();
+
+    // A floor that was open before, and a new one.
+    desktop.open_door();
+    assert_eq!(desktop.app.ui.theme.screen, colors);
+    desktop.press("Recent", "beta");
+    desktop.press(ENTER, "");
+    assert_eq!(desktop.active_floor(), Some(2));
+    assert_eq!(desktop.app.ui.theme.screen, colors);
+    desktop.office.add_floor(&floor(3, GAMMA, &["Otto"]));
+    desktop.app.open(Path::new(GAMMA));
+    desktop.frame();
+    assert_eq!(desktop.active_floor(), Some(3));
+    assert_eq!(desktop.app.ui.theme.screen, colors);
+    assert!(desktop.cues.is_empty(), "{:?}", desktop.cues);
+
+    // A change on another floor comes back to the first one.
+    desktop.open(&PropKind::Clock);
+    desktop.press("Theme", "Warm Amber CRT");
+    desktop.press("Sounds", "");
+    desktop.key(Key::KEY_ESCAPE);
+    desktop.app.open(Path::new(PROJECT));
+    desktop.frame();
+    assert_eq!(desktop.active_floor(), Some(1));
+    assert_eq!(desktop.app.ui.theme.screen, first);
+    desktop.cues.clear();
+    desktop.open_door();
+    assert!(!desktop.cues.is_empty());
+
+    // The start screen without a floor.
+    let mut start = Desktop::closed(&[]);
+    start.settings.set_theme("retro-90s");
+    start.frame();
+    assert!(start.app.directory().is_some());
+    assert_eq!(start.app.ui.theme.screen, colors);
 }
 
 #[test]

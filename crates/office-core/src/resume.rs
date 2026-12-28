@@ -2,19 +2,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::ids::AgentId;
 use crate::json;
-use crate::state::{Folders, StateFolder, StateLock};
+use crate::state::{Folders, StateFolder};
 
 const FILE: &str = "resume.json";
 const LOCK: &str = "resume.lock";
 const VERSION: u32 = 1;
-const LOCK_WAIT: Duration = Duration::from_secs(1);
-const LOCK_RETRY: Duration = Duration::from_millis(20);
 
 pub type ResumeFloors = BTreeMap<PathBuf, BTreeSet<AgentId>>;
 
@@ -43,7 +40,9 @@ impl ResumeFile {
         };
         // The private-file check requires a single link. A replacement can
         // unlink the old file between opening it and checking its metadata.
-        let _lock = lock(&folder)?;
+        let _lock = folder
+            .lock_in_time(LOCK)
+            .map_err(|error| error.to_string())?;
         read(&folder)
     }
 
@@ -57,7 +56,9 @@ impl ResumeFile {
 
     pub fn set(&self, project: &Path, agents: BTreeSet<AgentId>) -> Result<(), String> {
         let folder = StateFolder::create(self.folders.app()).map_err(|error| error.to_string())?;
-        let _lock = lock(&folder)?;
+        let _lock = folder
+            .lock_in_time(LOCK)
+            .map_err(|error| error.to_string())?;
         let mut floors = read(&folder)?;
         if agents.is_empty() {
             if floors.remove(project).is_none() {
@@ -77,23 +78,6 @@ impl ResumeFile {
         folder
             .replace(FILE, &data)
             .map_err(|error| error.to_string())
-    }
-}
-
-fn lock(folder: &StateFolder) -> Result<StateLock, String> {
-    let start = Instant::now();
-    loop {
-        if let Some(lock) = folder.try_lock(LOCK).map_err(|error| error.to_string())? {
-            return Ok(lock);
-        }
-        let remaining = LOCK_WAIT.saturating_sub(start.elapsed());
-        if remaining.is_zero() {
-            return Err(format!(
-                "{}: timed out waiting for the lock.",
-                folder.file(LOCK).display()
-            ));
-        }
-        std::thread::sleep(LOCK_RETRY.min(remaining));
     }
 }
 

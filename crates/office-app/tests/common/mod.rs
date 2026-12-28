@@ -31,7 +31,7 @@ use office_core::printer::{
 };
 use office_core::rack::{CommandForm, CommandRow, JobKey, JobProfile, RackJob, SavedCommand};
 use office_core::repository::{GitHub, GitHubProblem, History, PushPlan, RemoteBranch};
-use office_core::settings::{FloorSettings, VoiceSettings};
+use office_core::settings::{LookProblems, LookSettings, VoiceSettings};
 use office_core::state::sha256_hex;
 use office_core::ticket::{
     AttachmentData, NewAttachment, TicketError, TicketForm, TicketHandler, TicketList,
@@ -221,14 +221,12 @@ struct FloorState {
     drafts: BTreeMap<AgentId, String>,
     events: Vec<AgentEvent>,
     notices: Vec<String>,
-    settings: FloorSettings,
     commands: Vec<Command>,
     todo_forms: Vec<(TodoTarget, TodoForm)>,
     /// The next command fails with this error.
     error: Option<String>,
     unsent: Option<String>,
     outputs: BTreeMap<(AgentId, JobId), JobOutput>,
-    settings_problem: Option<String>,
 
     answers: Option<Answers>,
     tickets: TicketList,
@@ -334,10 +332,6 @@ impl FakeFloor {
             ..records(bodies)
         };
         state.transcripts.insert(agent_id(agent), view);
-    }
-
-    pub fn set_theme(&self, theme: &str) {
-        lock(&self.state).settings.theme = Some(theme.into());
     }
 
     /// Each prompt gets an answer at once.
@@ -457,10 +451,6 @@ impl FakeFloor {
         result.map_err(|error| error.to_string())
     }
 
-    pub fn set_sounds(&self, sounds: bool) {
-        lock(&self.state).settings.sounds = sounds;
-    }
-
     pub fn set_draft(&self, agent: u32, text: &str) {
         lock(&self.state)
             .drafts
@@ -480,11 +470,6 @@ impl FakeFloor {
 
     pub fn fail_next(&self, error: &str) {
         lock(&self.state).error = Some(error.into());
-    }
-
-    /// Why the saved settings are not usable.
-    pub fn set_settings_problem(&self, problem: &str) {
-        lock(&self.state).settings_problem = Some(problem.into());
     }
 
     pub fn set_output(&self, agent: u32, job: u32, text: &str, truncated: bool) {
@@ -1295,18 +1280,6 @@ impl FloorApi for FakeFloor {
         lock(&self.state).drafts.insert(agent, text.into());
     }
 
-    fn settings(&self) -> FloorSettings {
-        lock(&self.state).settings.clone()
-    }
-
-    fn save_settings(&self, settings: FloorSettings) {
-        lock(&self.state).settings = settings;
-    }
-
-    fn settings_problem(&self) -> Option<String> {
-        lock(&self.state).settings_problem.clone()
-    }
-
     fn job_output(&self, agent: AgentId, job: JobId, known: Option<u64>) -> Option<JobOutput> {
         let output = lock(&self.state).outputs.get(&(agent, job)).cloned()?;
         (known != Some(output.revision)).then_some(output)
@@ -1458,7 +1431,6 @@ struct OfficeState {
     notices: Vec<String>,
     /// The subfolders of a folder. A folder that is not here does not exist.
     folders: BTreeMap<PathBuf, Vec<String>>,
-    start_settings: FloorSettings,
 }
 
 /// `open` finds the floors of the list at once, or after `hold_openings(false)`.
@@ -1478,10 +1450,6 @@ impl FakeOffice {
 
     pub fn hold_openings(&self, holds: bool) {
         lock(&self.0).holds_openings = holds;
-    }
-
-    pub fn set_start_theme(&self, theme: &str) {
-        lock(&self.0).start_settings.theme = Some(theme.into());
     }
 
     /// Open the window without a floor.
@@ -1531,10 +1499,6 @@ impl FakeOffice {
 }
 
 impl OfficeApi for FakeOffice {
-    fn start_settings(&self) -> FloorSettings {
-        lock(&self.0).start_settings.clone()
-    }
-
     fn floors(&self) -> Vec<FloorEntry> {
         let state = lock(&self.0);
         let live = state.floors.iter().map(|floor| FloorEntry {
@@ -1636,6 +1600,8 @@ fn default_voice() -> VoiceView {
 
 #[derive(Default)]
 struct SettingsState {
+    look: LookSettings,
+    look_problems: LookProblems,
     accounts: Vec<AccountView>,
     voice: Option<VoiceView>,
     calls: Vec<SettingsCall>,
@@ -1661,6 +1627,19 @@ impl FakeSettings {
         let settings = Self::default();
         lock(&settings.0).models = Arc::new(ModelCatalog::defaults());
         Arc::new(settings)
+    }
+
+    pub fn set_theme(&self, theme: &str) {
+        lock(&self.0).look.theme = Some(theme.into());
+    }
+
+    pub fn set_sounds(&self, sounds: bool) {
+        lock(&self.0).look.sounds = sounds;
+    }
+
+    /// Why the saved sound setting is not usable.
+    pub fn set_sounds_problem(&self, problem: &str) {
+        lock(&self.0).look_problems.sounds = Some(problem.into());
     }
 
     pub fn set_problem(&self, harness: Harness, problem: &str) {
@@ -1738,6 +1717,26 @@ impl FakeSettings {
 }
 
 impl SettingsApi for FakeSettings {
+    fn look(&self) -> LookSettings {
+        lock(&self.0).look.clone()
+    }
+
+    fn save_theme(&self, theme: &str) {
+        let mut state = lock(&self.0);
+        state.look.theme = Some(theme.into());
+        state.look_problems.theme = None;
+    }
+
+    fn save_sounds(&self, on: bool) {
+        let mut state = lock(&self.0);
+        state.look.sounds = on;
+        state.look_problems.sounds = None;
+    }
+
+    fn look_problem(&self) -> Option<String> {
+        lock(&self.0).look_problems.text()
+    }
+
     fn accounts(&self) -> Vec<AccountView> {
         lock(&self.0).accounts.clone()
     }

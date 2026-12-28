@@ -21,7 +21,7 @@ use crate::models::{Model, ModelCatalog};
 use crate::printer::{NewFile, PrinterView};
 use crate::question::{Answer, Question};
 use crate::repository::{GitHub, History, PushPlan, RemoteBranch};
-use crate::settings::{FloorSettings, VoiceSettings};
+use crate::settings::{LookSettings, VoiceSettings};
 use crate::ticket::{TicketForm, TicketHandler, TicketsView};
 use crate::todo::{TodoChange, TodoForm, TodoTarget, TodoTree};
 use crate::transcript::TranscriptView;
@@ -320,11 +320,6 @@ pub trait FloorApi: Send + Sync {
     fn draft(&self, agent: AgentId) -> String;
     fn save_draft(&self, agent: AgentId, text: &str);
 
-    fn settings(&self) -> FloorSettings;
-    fn save_settings(&self, settings: FloorSettings);
-    /// Why a saved setting was not usable at the start of the floor.
-    fn settings_problem(&self) -> Option<String>;
-
     /// `None` if there is no such job, or if its output did not change since the known revision.
     fn job_output(&self, agent: AgentId, job: JobId, known: Option<u64>) -> Option<JobOutput>;
 
@@ -437,8 +432,6 @@ pub enum CloseResult {
 
 /// All floors of the app. No function waits for a disk or a process.
 pub trait OfficeApi: Send + Sync {
-    /// The settings of the newest project at the start of the app. The first screen uses them.
-    fn start_settings(&self) -> FloorSettings;
     /// The projects of the elevator, newest first.
     fn floors(&self) -> Vec<FloorEntry>;
     fn floor(&self, floor: FloorId) -> Option<Arc<dyn FloorApi>>;
@@ -496,8 +489,15 @@ pub enum DictationEvent {
     Error(String),
 }
 
-/// Settings of all floors: accounts, models, voice, and the content for the hire form.
+/// Settings of all floors: the look, accounts, models, voice, and the content for the hire form.
 pub trait SettingsApi: Send + Sync {
+    /// The theme and the sounds of all floors and of the start screen.
+    fn look(&self) -> LookSettings;
+    fn save_theme(&self, theme: &str);
+    fn save_sounds(&self, on: bool);
+    /// Why a saved theme or sound setting was not usable, or why the last change is not on the disk.
+    fn look_problem(&self) -> Option<String>;
+
     fn accounts(&self) -> Vec<AccountView>;
     /// Start the account probes again.
     fn refresh_accounts(&self);

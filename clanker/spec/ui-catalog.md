@@ -1308,7 +1308,8 @@ Theme and sound.
 
 "Color theme" has one row for each theme: `[x]` or `[ ]`, the name, and 7 color
 swatches. A click, or Up and Down, selects a theme at once. "Audio Settings" has
-"Sounds" with On and Off. Theme and sound are saved for each office.
+"Sounds" with On and Off. Theme and sound are the same on all floors
+and on the start screen.
 
 The same page at 960 x 540.
 

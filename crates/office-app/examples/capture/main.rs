@@ -163,10 +163,9 @@ impl<'a> Shot<'a> {
         let mut stage = Stage::new(scene.name);
         let themes = studio.themes.all();
         if let Some(theme) = themes.iter().find(|theme| scene.name.contains(&theme.id)) {
-            stage.floor.set_theme(&theme.id);
-            stage.office.set_start_theme(&theme.id);
+            stage.settings.set_theme(&theme.id);
         }
-        stage.floor.set_sounds(false);
+        stage.settings.set_sounds(false);
         (scene.build)(&mut stage);
         let mut app = App::new(
             stage.office.clone(),

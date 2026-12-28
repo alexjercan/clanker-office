@@ -202,7 +202,6 @@ impl Stage {
     /// The floor with this number, in its own room.
     pub fn on_floor(&mut self, number: u32) {
         self.floor = FakeFloor::new(number, "/project");
-        self.floor.set_sounds(false);
         self.office = FakeOffice::new(std::slice::from_ref(&self.floor));
         self.room = floor_id(number);
     }

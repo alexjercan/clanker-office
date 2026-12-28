@@ -70,7 +70,7 @@ fn each_short_click_works_at_its_place_and_in_order() {
 #[test]
 fn each_click_of_a_burst_counts() {
     let (world, screen, mut app) = office(&[]);
-    let sounds = || fs::read_to_string(world.state(&world.project()).join(SOUNDS_FILE)).unwrap();
+    let sounds = || fs::read_to_string(world.folders().app().join(SOUNDS_FILE)).unwrap();
     let mut is_on = false;
     screen.click(CLOCK);
     screen.wait_window();

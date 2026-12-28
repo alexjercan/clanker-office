@@ -91,7 +91,7 @@ capabilities natively from day one:
 - **Missing file:** A new office has no files, and its first open writes `printer.json`
   and `mail.json`. If one of them is missing later, that is damage with the normal repair
   question. After a repair of the mails, work that ended already gets no new report.
-  Without `recent.json`, `models.json` or `voice.json`, Office uses its defaults.
+  Without `recent.json`, `models.json`, `voice.json`, `theme` or `sounds`, Office uses its defaults.
 
 ### C-Era Limitations Eliminated by Rust v2
 
@@ -190,9 +190,12 @@ capabilities natively from day one:
   - Per-floor `AgentNamespace` (workspace lock, MCP HTTP listener, agents,
     to-dos, jobs, printer files),
   - Per-floor `OfficeSim` (employee positions, animations, speech bubbles),
-  - Per-floor UI state (drafts, scroll offsets, active Coffee Table retro,
-    per-floor theme/sound settings as in v1, with an optional global default
-    for newly opened floors).
+  - Per-floor UI state (drafts, scroll offsets, active Coffee Table retro).
+- **One theme and one sound setting:** They are for the whole app: all floors, new floors
+  and the start screen. The files `theme` and `sounds` are in the state folder of the app,
+  with `look.lock`. A wait for the lock ends after 1 second: a load then reads the files without
+  it, and a save reports an error. Each setting keeps its error until its own file is written.
+  Files with these names in the folder of a floor have no effect.
 - **Zero ID collisions:** Because agent IDs start at 1 on every floor, all UI
   state (monitor, bubble, coffee table, whiteboard, printer, server rack) is
   keyed by `(FloorId, AgentId)` or owned directly by the floor - never static

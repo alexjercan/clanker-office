@@ -1,10 +1,10 @@
-//! The clock on the wall: the theme and the sounds of the floor, and the settings of all floors.
+//! The clock on the wall: the settings of all floors, such as the theme and the sounds.
 
 use office_core::account::{AccountState, AccountView, Quota};
-use office_core::api::{FloorApi, SettingsApi, VoiceCheck, VoiceView};
+use office_core::api::{SettingsApi, VoiceCheck, VoiceView};
 use office_core::harness::Harness;
 use office_core::models::Model;
-use office_core::settings::{FloorSettings, VoiceSettings};
+use office_core::settings::VoiceSettings;
 use office_core::theme::{ThemeColors, Themes};
 
 use super::canvas::{Color, Rect};
@@ -92,7 +92,6 @@ impl Page {
 /// What the window reads and changes.
 #[derive(Clone, Copy)]
 pub struct Context<'a> {
-    pub floor: &'a dyn FloorApi,
     pub settings: &'a dyn SettingsApi,
     pub themes: &'a Themes,
     /// Why this app has no browser review.
@@ -412,9 +411,9 @@ impl Settings {
         sheet.text(THEMES, sheet.x, sheet.y, sheet.width, muted);
         sheet.y += label;
 
-        let settings = context.floor.settings();
+        let look = context.settings.look();
         let themes = context.themes.all();
-        let wanted = settings.theme.as_deref();
+        let wanted = look.theme.as_deref();
         let found = wanted.and_then(|id| context.themes.find(id));
         let current = &found.unwrap_or(context.themes.default_theme()).id;
         let mut chosen = None;
@@ -454,7 +453,7 @@ impl Settings {
         let mut toggled = false;
         if sheet.draws {
             let ui = &mut *sheet.ui;
-            let sounds = settings.sounds;
+            let sounds = look.sounds;
             let value = if sounds { ON } else { OFF };
             let used = columns(value);
             let room = (area.width as i32 - 2 * GAP) / ui.cell - used - 1;
@@ -473,7 +472,8 @@ impl Settings {
             sheet.text(issue, sheet.x, sheet.y, sheet.width, muted);
             sheet.y += line;
         }
-        if let Some(notice) = &self.notice {
+        let problem = context.settings.look_problem();
+        if let Some(notice) = self.notice.as_ref().or(problem.as_ref()) {
             sheet.y += GAP;
             let color = sheet.ui.theme.danger_text;
             sheet.text(notice, sheet.x, sheet.y, sheet.width, color);
@@ -482,16 +482,10 @@ impl Settings {
         }
         // The engine reports a file that it cannot write.
         if let Some(chosen) = chosen {
-            context.floor.save_settings(FloorSettings {
-                theme: Some(themes[chosen].id.clone()),
-                ..settings
-            });
+            context.settings.save_theme(&themes[chosen].id);
             self.notice = None;
         } else if toggled {
-            context.floor.save_settings(FloorSettings {
-                sounds: !settings.sounds,
-                ..settings
-            });
+            context.settings.save_sounds(!look.sounds);
             self.notice = None;
         }
     }

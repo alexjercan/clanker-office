@@ -15,8 +15,8 @@ use office_core::printer::NewFile;
 use office_core::recent::{RecentFile, RecentFloors};
 use office_core::resources::Resources;
 use office_core::resume::ResumeFile;
-use office_core::settings::{FloorSettings, Loaded, VoiceSettings};
-use office_core::state::{Folders, StateFolder, resolve};
+use office_core::settings::VoiceSettings;
+use office_core::state::{Folders, resolve};
 use office_core::ticket::{TicketForm, TicketOrigin, TicketSource};
 use office_core::todo::TodoFields;
 use office_harnesses::environment::Environment;
@@ -79,7 +79,6 @@ struct Opening {
 #[derive(Default)]
 struct Registry {
     recent: RecentFloors,
-    start_settings: FloorSettings,
     /// The newest visit first.
     live: Vec<Arc<Shared>>,
     /// These floors still save their state.
@@ -123,18 +122,7 @@ impl Office {
         let recent = RecentFile::new(folders.clone());
         let mut registry = Registry::default();
         match recent.load() {
-            Ok(list) => {
-                let newest = list.floors().first();
-                match newest.map(|newest| read_settings(&folders, &newest.path)) {
-                    Some(Ok(settings)) => {
-                        registry.start_settings = settings.value;
-                        registry.notices.extend(settings.warning);
-                    }
-                    Some(Err(error)) => registry.notices.push(error),
-                    None => {}
-                }
-                registry.recent = list;
-            }
+            Ok(list) => registry.recent = list,
             Err(error) => registry.notices.push(format!("{READ_FAILED}\n{error}")),
         }
         let scheduler = Arc::new(crate::rack_queue::Scheduler::new(1, None));
@@ -495,18 +483,6 @@ async fn blocking<T: Send + 'static>(
         .unwrap_or_else(|error| Err(error.to_string()))
 }
 
-/// The settings of a project that is not open.
-fn read_settings(folders: &Folders, project: &Path) -> Result<Loaded<FloorSettings>, String> {
-    let folder = StateFolder::open(folders.floor(project)).map_err(|error| error.to_string())?;
-    Ok(folder.map_or_else(
-        || Loaded {
-            value: FloorSettings::default(),
-            warning: None,
-        },
-        |folder| FloorSettings::load(&folder),
-    ))
-}
-
 /// The subfolders that are not hidden.
 fn read_folder(folder: &Path) -> std::io::Result<FolderContents> {
     let mut names = Vec::new();
@@ -523,10 +499,6 @@ fn read_folder(folder: &Path) -> std::io::Result<FolderContents> {
 }
 
 impl OfficeApi for Office {
-    fn start_settings(&self) -> FloorSettings {
-        lock(&self.inner.registry).start_settings.clone()
-    }
-
     fn floors(&self) -> Vec<FloorEntry> {
         let registry = lock(&self.inner.registry);
         let entry = |known: &office_core::recent::RecentFloor| FloorEntry {

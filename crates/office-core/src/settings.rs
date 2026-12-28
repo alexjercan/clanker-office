@@ -1,23 +1,25 @@
-//! Settings files of the user and of each floor.
+//! Settings files of the user, for all floors.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 
 use crate::json;
-use crate::state::{Folders, StateFolder};
+use crate::state::{Folders, StateError, StateFolder};
 
 pub const VOICE_DEFAULT_URL: &str = "http://127.0.0.1:10301/inference";
 const VOICE_FILE: &str = "voice.json";
 const VOICE_LOCK: &str = "voice.lock";
 
-/// Files of one floor.
 pub const THEME_FILE: &str = "theme";
 pub const SOUNDS_FILE: &str = "sounds";
+const LOOK_LOCK: &str = "look.lock";
 const SOUNDS_ON: &str = "on";
 const SOUNDS_OFF: &str = "off";
 const THEME_PROBLEM: &str = "Could not read the saved theme.";
 const SOUNDS_PROBLEM: &str = "Could not read the saved sound setting.";
+const THEME_NOT_SAVED: &str = "Could not save the theme.";
+const SOUNDS_NOT_SAVED: &str = "Could not save the sound setting.";
 const SOUNDS_INVALID: &str = "The saved sound setting is not on or off.";
 
 /// A loaded setting, and a text for the user if the source was not usable.
@@ -142,15 +144,32 @@ impl VoiceSettings {
     }
 }
 
-/// The look and the sound of one floor.
+/// The look and the sound of the app. All floors and the start screen have the same.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FloorSettings {
+pub struct LookSettings {
     /// The ID of a theme. `None` means the default theme.
     pub theme: Option<String>,
     pub sounds: bool,
 }
 
-impl Default for FloorSettings {
+/// Why the file of a setting is not usable, or does not have the newest value.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LookProblems {
+    pub theme: Option<String>,
+    pub sounds: Option<String>,
+}
+
+impl LookProblems {
+    pub fn text(&self) -> Option<String> {
+        let problems: Vec<&str> = [&self.theme, &self.sounds]
+            .into_iter()
+            .filter_map(|problem| problem.as_deref())
+            .collect();
+        (!problems.is_empty()).then(|| problems.join(" "))
+    }
+}
+
+impl Default for LookSettings {
     fn default() -> Self {
         Self {
             theme: None,
@@ -159,36 +178,58 @@ impl Default for FloorSettings {
     }
 }
 
-impl FloorSettings {
-    /// Read the settings of a floor. The floor can be closed. A setting that is not usable gets its default
-    /// value and a warning.
-    pub fn load(folder: &StateFolder) -> Loaded<Self> {
-        let mut warnings = Vec::new();
-        let mut read = |name: &str, problem: &str| match folder.read(name) {
-            Ok(data) => data.map(|data| String::from_utf8_lossy(&data).trim().to_owned()),
-            Err(error) => {
-                warnings.push(format!("{problem} {error}"));
-                None
+impl LookSettings {
+    /// A setting that is not usable gets its default value and a problem. Its file stays until the user
+    /// changes the setting.
+    pub fn load(folders: &Folders) -> Result<(Self, LookProblems), String> {
+        let folder = StateFolder::create(folders.app()).map_err(|error| error.to_string())?;
+        // The private-file check can fail while another app replaces the file, so the lock is better. The
+        // files are complete without it too, so an app that keeps the lock does not hide the settings.
+        let _lock = folder.lock_in_time(LOOK_LOCK).ok();
+        let read = |name: &str, problem: &str| match folder.read(name) {
+            Ok(data) => {
+                let text = data.map(|data| String::from_utf8_lossy(&data).trim().to_owned());
+                (text, None)
             }
+            Err(error) => (None, Some(format!("{problem} {error}"))),
         };
-        let theme = read(THEME_FILE, THEME_PROBLEM).filter(|theme| !theme.is_empty());
-        let sounds = read(SOUNDS_FILE, SOUNDS_PROBLEM);
+        let (theme, theme_problem) = read(THEME_FILE, THEME_PROBLEM);
+        let (sounds, mut sounds_problem) = read(SOUNDS_FILE, SOUNDS_PROBLEM);
         let sounds = match sounds.as_deref() {
             None | Some(SOUNDS_ON) => true,
             Some(SOUNDS_OFF) => false,
             Some(_) => {
-                warnings.push(SOUNDS_INVALID.to_owned());
+                sounds_problem = Some(SOUNDS_INVALID.to_owned());
                 true
             }
         };
-        Loaded {
-            value: Self { theme, sounds },
-            warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
-        }
+        let look = Self {
+            theme: theme.filter(|theme| !theme.is_empty()),
+            sounds,
+        };
+        let problems = LookProblems {
+            theme: theme_problem,
+            sounds: sounds_problem,
+        };
+        Ok((look, problems))
     }
 
-    pub const fn sounds_text(on: bool) -> &'static str {
-        if on { SOUNDS_ON } else { SOUNDS_OFF }
+    pub fn save_theme(folders: &Folders, theme: &str) -> Result<(), String> {
+        Self::write(folders, THEME_FILE, theme)
+            .map_err(|error| format!("{THEME_NOT_SAVED} {error}"))
+    }
+
+    pub fn save_sounds(folders: &Folders, on: bool) -> Result<(), String> {
+        let text = if on { SOUNDS_ON } else { SOUNDS_OFF };
+        Self::write(folders, SOUNDS_FILE, text)
+            .map_err(|error| format!("{SOUNDS_NOT_SAVED} {error}"))
+    }
+
+    /// Each setting has its own file, so another app with old values cannot undo the other setting.
+    fn write(folders: &Folders, name: &str, text: &str) -> Result<(), StateError> {
+        let folder = StateFolder::create(folders.app())?;
+        let _lock = folder.lock_in_time(LOOK_LOCK)?;
+        folder.replace(name, text.as_bytes())
     }
 }
 
@@ -259,25 +300,27 @@ mod tests {
     }
 
     #[test]
-    fn floor_settings_have_plain_files() {
+    fn the_look_has_plain_files() {
         let root = tempfile::tempdir().unwrap();
-        let folder = StateFolder::create(root.path().join("f")).unwrap();
+        let folders = folders(&root);
         let load = || {
-            let loaded = FloorSettings::load(&folder);
-            (loaded.value, loaded.warning)
+            let (look, problems) = LookSettings::load(&folders).unwrap();
+            (look, problems.text())
         };
-        assert_eq!(load(), (FloorSettings::default(), None));
-        folder.replace(THEME_FILE, b"retro-90s\n").unwrap();
-        folder
-            .replace(SOUNDS_FILE, FloorSettings::sounds_text(false).as_bytes())
-            .unwrap();
-        let settings = |sounds| FloorSettings {
+        assert_eq!(load(), (LookSettings::default(), None));
+        LookSettings::save_theme(&folders, "retro-90s").unwrap();
+        LookSettings::save_sounds(&folders, false).unwrap();
+        let settings = |sounds| LookSettings {
             theme: Some("retro-90s".into()),
             sounds,
         };
         assert_eq!(load(), (settings(false), None));
         // One damaged file does not change the other setting.
+        let folder = StateFolder::create(folders.app()).unwrap();
         folder.replace(SOUNDS_FILE, b"loud").unwrap();
         assert_eq!(load(), (settings(true), Some(SOUNDS_INVALID.into())));
+        // A new theme does not touch the damaged file.
+        LookSettings::save_theme(&folders, "retro-90s").unwrap();
+        assert_eq!(folder.read(SOUNDS_FILE).unwrap().unwrap(), b"loud");
     }
 }

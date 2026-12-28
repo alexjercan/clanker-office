@@ -14,6 +14,7 @@ use office_core::agent::AgentState;
 use office_core::api::AgentForm;
 use office_core::harness::Harness;
 use office_core::ids::AgentId;
+use office_core::settings::LookSettings;
 
 use crate::world::{Mcp, World, form, until};
 
@@ -422,19 +423,17 @@ pub fn wait_end(world: &World, app: &mut Running) {
     assert_eq!(children(world), [""; 0]);
 }
 
-/// A project without sounds, with or without a boss.
+/// A project in an app without sounds, with or without a boss.
 pub fn prepare(world: &World, project: &Path, has_boss: bool) -> Option<AgentId> {
     let team = [form("Boss", Harness::Pi, None)];
     let team = prepare_team(world, project, if has_boss { &team } else { &[] });
     team.first().copied()
 }
 
-/// A project without sounds. Its agents have the IDs 1, 2 and so on.
+/// A project in an app without sounds. Its agents have the IDs 1, 2 and so on.
 pub fn prepare_team(world: &World, project: &Path, team: &[AgentForm]) -> Vec<AgentId> {
     let floor = world.open_at(project);
-    let mut settings = floor.api.settings();
-    settings.sounds = false;
-    floor.api.save_settings(settings);
+    LookSettings::save_sounds(&world.folders(), false).unwrap();
     let hire = |form: &AgentForm| {
         let id = floor.hire_form(form.clone());
         floor.wait_state(id, AgentState::Idle);

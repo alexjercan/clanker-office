@@ -806,13 +806,13 @@ fn the_buttons_that_remove_something_are_red() {
     let floor = &ada_bob();
     for theme in THEMES {
         for (size, height) in [((960, 512), 512), ((1920, 1052), 1052)] {
-            floor.set_theme(theme);
             floor.change(|view| {
                 for agent in &mut view.agents {
                     agent.jobs.clear();
                 }
             });
             let mut desktop = Desktop::new(std::slice::from_ref(floor));
+            desktop.settings.set_theme(theme);
             let now = desktop.now;
             floor.present(1, &notes, now);
             start(floor, now, &job(1, 1, JobState::Running, 60, "server"));

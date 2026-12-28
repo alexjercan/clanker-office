@@ -174,8 +174,10 @@ fn a_sound_stops_on_another_floor() {
 #[test]
 fn the_switch_for_sounds_does_not_stop_a_file() {
     let files = sounds();
-    files.floor.set_sounds(false);
-    let desktop = playing(&files);
+    let mut desktop = playing(&files);
+    desktop.settings.set_sounds(false);
+    desktop.cues.clear();
+    desktop.settle();
     assert!(desktop.track().unwrap().plays);
     assert!(desktop.cues.is_empty());
 }

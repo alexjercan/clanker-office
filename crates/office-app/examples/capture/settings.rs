@@ -64,7 +64,7 @@ fn open_tall(stage: &mut Stage) {
 }
 
 fn small(stage: &mut Stage) {
-    stage.floor.set_sounds(true);
+    stage.settings.set_sounds(true);
     stage.hire(2, "An agent with a very long name", 2);
     stage.hire(3, "Ada", 7);
 }
@@ -78,7 +78,7 @@ fn office_small(stage: &mut Stage) {
 }
 
 fn office(stage: &mut Stage) {
-    stage.floor.set_sounds(true);
+    stage.settings.set_sounds(true);
     open_tall(stage);
     let theme = stage.by_theme(THEMES);
     stage.hover(THEME, theme);
@@ -90,24 +90,22 @@ fn sounds_off(stage: &mut Stage) {
 
 fn sounds_error(stage: &mut Stage) {
     small(stage);
-    stage.floor.set_theme("phosphor-green");
+    stage.settings.set_theme("phosphor-green");
     let problem = "The saved sound setting is not on or off.";
-    stage.floor.set_settings_problem(problem);
+    stage.settings.set_sounds_problem(problem);
     stage.is_window = true;
 }
 
 fn theme_missing(stage: &mut Stage) {
     small(stage);
-    stage.floor.set_sounds(false);
-    stage.floor.set_theme("gone");
-    let problem = "The theme gone does not exist. Select another one.";
-    stage.floor.set_settings_problem(problem);
+    stage.settings.set_sounds(false);
+    stage.settings.set_theme("gone");
     stage.is_window = true;
 }
 
 fn browser_issue(stage: &mut Stage) {
     stage.hire(1, "Ada", 1);
-    stage.floor.set_sounds(true);
+    stage.settings.set_sounds(true);
     let issue = "Another app has browser review.";
     stage
         .floor
