@@ -13,9 +13,10 @@
     // At most this many window scroll positions per screenshot. Tall elements lose their bottom rows first.
     const TILE_LIMIT = 12;
     const TRUNCATED_NOTE = `The screenshot shows only the first ${TILE_LIMIT} screens of the element.`;
-    // The Office transcribes parts of 3 seconds, see CHUNK_BYTES in crates/office-harnesses/src/voice.rs. While the user
-    // speaks, the next text comes within this time.
-    const SPEECH_PART_MS = 4000;
+    // The Office sends speech at a pause, or after 12 seconds, see Chunker in crates/office-harnesses/src/voice.rs. A text
+    // has no time of its own, so its length tells when the user began to say it. The numbers are for fast speech and a
+    // fast transcription: if it is not clear, the text comes after the click. A short phrase ends with a longer pause.
+    const SPEECH = {characterMs: 55, transcriptionMs: 300, pauseMs: 400, shortMs: 1500, shortPauseMs: 1000};
     const MIC_ICON = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
                     <rect x="5.5" y="1.5" width="5" height="8" rx="2.5" fill="currentColor"/>
                     <path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2M5.5 14.5h5"/>
@@ -143,7 +144,7 @@
     let captures = Promise.resolve(); // Clicks are faster than screenshots, so they wait here.
     let newest = null; // The element that Esc removes.
     let busy = false; // The draft loads or is on its way to the Office. Nothing can change it.
-    let voice = null; // The recording for a box: {box, port, stopping, sends, heard, spokenAt, early}.
+    let voice = null; // The recording for a box: {box, port, stopping, sends, heard, spokenAt, stoppedAt}.
 
     // The two places for a text. Each has a field, a microphone button and a line for its state.
     const comment = {
@@ -410,15 +411,24 @@
         if (follows && at === value.length) field.scrollTop = field.scrollHeight;
     }
 
-    // Add spoken text at the end. The app does the same. Only the words that the user said before a click come before
-    // the marker of the click.
+    // When the user began to say a text that comes now. After a stop there is no pause.
+    function spokenFrom(length) {
+        const now = Date.now(), time = length * SPEECH.characterMs;
+        const pause = time < SPEECH.shortMs ? SPEECH.shortPauseMs : SPEECH.pauseMs;
+        const end = voice.stopping ? Math.min(voice.stoppedAt, now - SPEECH.transcriptionMs) : now - SPEECH.transcriptionMs - pause;
+        return Math.max(voice.spokenAt, end - time);
+    }
+
+    // Add spoken text at the end. The app does the same. If the user clicked while saying it, it comes before the marker
+    // of the first of these clicks. The text before it already has its place, so older clicks do not count.
     function appendSpoken(text) {
-        const {box, early} = voice;
-        voice.early = null;
+        const {box} = voice;
         const spoken = text.replace(/^[ \n\r\t]+|[ \n\r\t]+$/g, '').replace(/[\x00-\x1f\x7f]/g, ' ');
         if (!spoken) return;
+        const begin = spokenFrom(spoken.length);
         voice.spokenAt = Date.now();
-        const at = early && voice.spokenAt < early.until ? box.field.value.indexOf(marker(elements.indexOf(early.element))) : -1;
+        const click = elements.findIndex(({clickedAt}) => clickedAt > begin);
+        const at = click < 0 ? -1 : box.field.value.indexOf(marker(click));
         insert(box, at < 0 ? box.field.value.length : at, spoken);
         box.changed();
     }
@@ -434,7 +444,7 @@
 
     function startVoice(box) {
         const own = {box, port: chrome.runtime.connect({name: VOICE_PORT}), stopping: false, sends: false, heard: false,
-            spokenAt: 0, early: null};
+            spokenAt: Date.now(), stoppedAt: 0};
         const fail = error => {
             endVoice();
             setStatus(box, error, true);
@@ -465,6 +475,7 @@
         voice.sends ||= sends;
         if (voice.stopping) return;
         voice.stopping = true;
+        voice.stoppedAt = Date.now();
         voice.port.postMessage({type: NATIVE.voiceStop});
         showMic(voice.box, MIC.finishing);
         setStatus(voice.box, 'Finishing...');
@@ -548,16 +559,13 @@
 
     // Put the marker into the text at once. The screenshot follows.
     function addElement(target, node) {
-        const element = {id: newNonce(), label: target.text || target.selector};
+        const element = {id: newNonce(), label: target.text || target.selector, clickedAt: Date.now()};
         elements.push(element);
         newest = element;
         outline.style.display = 'none';
         insert(report, report.field.selectionStart, marker(elements.length - 1));
         if (report.field.selectionStart === report.field.value.length) insertSpace();
         if (!voice) showNote(report);
-        // The Office still transcribes the last words, if the user was speaking.
-        else if (!voice.early && Date.now() - voice.spokenAt < SPEECH_PART_MS)
-            voice.early = {element, until: Date.now() + SPEECH_PART_MS};
         showElements();
         savePrompt();
         captures = captures.then(() => captureClick(element, target, node));

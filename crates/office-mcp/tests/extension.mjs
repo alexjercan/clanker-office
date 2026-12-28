@@ -691,6 +691,63 @@ test('a click puts the marker of its element into the prompt', async () => {
     assert.equal(ports.length, 0);
 });
 
+test('spoken text comes before the first marker that the user clicked while saying it', async () => {
+    // The user talks at 15 characters each second. A text comes 1 second after its last word.
+    const words = seconds => 'word '.repeat(seconds * 3).trim();
+    const after = async (clicks, texts) => {
+        const {part, field, click, clock, ports} = await builder();
+        part('speak').fire('click');
+        const steps = [...clicks.map(at => [at, null]), ...texts].sort(([a], [b]) => a - b);
+        for (const [at, text] of steps) {
+            clock.now = at * 1000;
+            if (text === null) await click('p');
+            else ports[0].answer({text});
+        }
+        return field.value.replace(/(word ?)+/g, found => `${found.trim().split(' ').length} `).trim();
+    };
+    // Six seconds without a pause, a click, and three more seconds.
+    assert.equal(await after([6], [[10, words(9)]]), '27 [Element #1]');
+    // The longest part has 12 seconds. The next part belongs to the text after the click.
+    assert.equal(await after([11], [[13, words(12)], [25, words(12)]]), '36 [Element #1] 36');
+    // The last words are still on their way.
+    assert.equal(await after([3], [[4, words(2)]]), '6 [Element #1]');
+    // The first words come after the click, directly after the start and after a long silence.
+    assert.equal(await after([1], [[7, words(4)]]), '[Element #1] 12');
+    assert.equal(await after([40], [[4, words(2)], [54, words(12)]]), '6 [Element #1] 36');
+    // The text is there, then the user clicks and goes on.
+    assert.equal(await after([5], [[4, words(2)], [9, words(2)]]), '6 [Element #1] 6');
+    // One click before the words, and one during them.
+    assert.equal(await after([1, 5], [[8, words(4)]]), '[Element #1] 12 [Element #2]');
+    // Two clicks during the same words.
+    assert.equal(await after([4, 5], [[8, words(5)]]), '15 [Element #1] [Element #2]');
+});
+
+test('words that the user says directly after a click come after its marker', async () => {
+    // The click is at 3 seconds. The recording ends with a pause as in voice.rs, or with the button.
+    const place = async (rate, start, seconds, transcription, stops) => {
+        const {part, field, click, clock, ports} = await builder();
+        part('speak').fire('click');
+        clock.now = 3000;
+        await click('p');
+        clock.now += (start + seconds) * 1000;
+        if (stops) {
+            clock.now += 300;
+            part('speak').fire('click');
+        } else clock.now += seconds < 1.5 ? 1000 : 400;
+        clock.now += transcription * 1000;
+        ports[0].answer({text: 'a'.repeat(Math.round(rate * seconds))});
+        return field.value.startsWith('[Element #1]');
+    };
+    for (const rate of [12, 15, 18])
+        for (const start of [0, 0.3, 1])
+            for (const seconds of [1, 3, 8])
+                for (const transcription of [0.3, 0.6, 1])
+                    for (const stops of [false, true])
+                        assert.ok(await place(rate, start, seconds, transcription, stops), JSON.stringify({rate, start, seconds, transcription, stops}));
+    // The click was during the words, and then the user stopped.
+    for (const stops of [false, true]) assert.ok(!(await place(15, -4, 6, 0.6, stops)));
+});
+
 test('the microphone goes on while the user clicks', async () => {
     const {part, field, click, clock, ports, wait, asked, last} = await builder();
     const say = (now, text) => { clock.now = now; ports[0].answer({text}); };
