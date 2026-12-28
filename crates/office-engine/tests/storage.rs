@@ -359,10 +359,8 @@ fn an_error_of_the_disk_is_shown_and_the_change_comes_later() {
     let file = folder.join(FLOOR);
     let kept = folder.join("kept");
     until("the state is saved", || {
-        fs::read_to_string(&file)
-            .unwrap()
-            .contains("Ada")
-            .then_some(())
+        let saved = fs::read_to_string(&file).ok()?;
+        saved.contains("Ada").then_some(())
     });
     // A folder with the name of the file makes each write fail.
     let todos = folder.join(office_core::todo::TODOS_FILE);

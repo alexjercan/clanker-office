@@ -1169,6 +1169,8 @@ Window from the door.
   name, and the path. The last visited office is on top. A floor keeps its number.
 - The keys `1` to `9`, also on the keypad, enter the floor with this number at
   once. A double click on a card does the same.
+- An open floor shows at once, and the user can use its room at once. Only a problem with the visit shows a
+  window.
 - **OPEN ANOTHER FOLDER** at the right: Up, a path field ("/path/to/project"), and
   the subfolders ("No subfolders").
 - The heading of the active side has the `heading` color.

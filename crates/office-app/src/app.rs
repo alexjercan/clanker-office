@@ -462,9 +462,12 @@ impl App {
             && let OpenState::Ready(id) = self.office.opening(opening.id)
             && self.floors.contains_key(&id)
         {
+            // A floor that shows already can have a new directory in front of it.
+            if !opening.is_there {
+                self.directory = None;
+                self.visit(id);
+            }
             self.opening = None;
-            self.directory = None;
-            self.visit(id);
         }
     }
 
@@ -536,7 +539,12 @@ impl App {
     }
 
     fn has_start_window(&self) -> bool {
-        self.directory.is_some() || self.opening.is_some()
+        self.directory.is_some() || self.waits_for_floor()
+    }
+
+    fn waits_for_floor(&self) -> bool {
+        let opening = self.opening.as_ref();
+        opening.is_some_and(|opening| opening.blocks(&self.office.opening(opening.id)))
     }
 
     /// Offer the restart in the room, but not behind another window.
@@ -836,7 +844,7 @@ impl App {
                 None => {}
             }
         } else if let Some(mut directory) = self.directory.take() {
-            self.ui.accept &= self.opening.is_none();
+            self.ui.accept &= !self.waits_for_floor();
             let choice = directory.update(&mut self.ui, &*self.office, self.active);
             self.directory = Some(directory);
             match choice {
@@ -868,6 +876,9 @@ impl App {
         if let Some(floor) = live {
             self.directory = None;
             self.visit(floor);
+            if let Some(opening) = &mut self.opening {
+                opening.is_there = true;
+            }
         }
     }
 

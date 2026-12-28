@@ -81,6 +81,38 @@ fn the_elevator_opens_the_directory() {
     desktop.sees(&["Mira"]);
 }
 
+/// The office saves the visit of a live floor. On a busy disk this needs some time, but the room is there.
+#[test]
+fn a_live_floor_does_not_wait_for_the_office() {
+    let mut desktop = Desktop::new(&[alpha(), floor(2, BETA, &["Mira"])]);
+    let office = desktop.office.clone();
+    for path in [PROJECT, BETA] {
+        office.set_folder(path, &[]);
+    }
+    desktop.open_door();
+    office.hold_openings(true);
+    desktop.key(Key::KEY_TWO);
+    assert_eq!(desktop.active_floor(), Some(2));
+    desktop.wait(0.5);
+    assert!(!desktop.shows("Opening the office..."));
+    // The room gets the click, and the end of the save does not close the window.
+    desktop.open_door();
+    office.hold_openings(false);
+    desktop.frame();
+    assert!(desktop.app.directory().is_some());
+    office.hold_openings(true);
+    desktop.key(Key::KEY_ONE);
+    assert_eq!(desktop.active_floor(), Some(1));
+
+    // The user still sees a problem.
+    office.set_opening(OpenState::Failed("The disk is full.".into()));
+    desktop.frame();
+    desktop.sees(&["Could not open the office", "The disk is full."]);
+    desktop.press("Back", "");
+    assert_eq!(desktop.active_floor(), Some(1));
+    desktop.open_door();
+}
+
 /// The visited floor is on top of the list, so the numbers have another order.
 fn three_floors() -> Desktop {
     let floors = [

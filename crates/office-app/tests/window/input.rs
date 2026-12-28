@@ -2,7 +2,9 @@
 
 use crate::screen::*;
 use crate::world::*;
+use office_core::floor::draft_file;
 use office_core::harness::Harness;
+use office_core::ids::AgentId;
 use office_core::settings::SOUNDS_FILE;
 use std::fs;
 use std::process::{Command, Stdio};
@@ -134,22 +136,26 @@ fn fast_text_arrives_complete_and_before_the_next_key() {
     end(&world, &mut app);
 }
 
-/// The time from a move of the pointer to the picture with its hover frame.
+/// The time from a move of the pointer to the picture with its hover frame. If other programs need the
+/// processors, all pictures are late by about the same time. A room that waits for its next slow picture is
+/// late by a different time after each move, with and without other programs.
 #[test]
 fn the_picture_follows_the_pointer_in_a_quiet_room() {
-    const SAMPLES: u32 = 40;
-    /// The old pace of a quiet room gave 45 ms.
-    const LIMIT: Duration = Duration::from_millis(30);
-    const LATE: Duration = Duration::from_secs(1);
-    /// Other programs can need all processors for some time.
+    const SAMPLES: usize = 40;
+    const LATE: Duration = Duration::from_secs(5);
+    /// The fastest tenth. A quiet computer needs 8 ms, and a busy one 26 ms.
+    const LIMIT: Duration = Duration::from_millis(40);
+    /// From the fastest tenth to the slowest quarter: 10 ms, and 20 ms on a busy computer. The old pace of a
+    /// quiet room gave 48 ms and more.
+    const SPREAD: Duration = Duration::from_millis(30);
     const TRIES: usize = 3;
     let (world, screen, mut app) = office(&[]);
     let mut tool = screen.tool();
-    let mut median = || {
+    let mut measure = || {
         let mut times: Vec<Duration> = (0..SAMPLES)
             .map(|at| {
                 // Never in step with the frames.
-                sleep(MOMENT / 2 + Duration::from_millis(u64::from(at * 13 % 80)));
+                sleep(MOMENT / 2 + Duration::from_millis(at as u64 * 13 % 80));
                 let place = if at % 2 == 0 { DESK_3 } else { FLOOR };
                 let (before, start) = (screen.pixels(), Instant::now());
                 tool.send(&[screen.moves_to(place)]);
@@ -160,14 +166,17 @@ fn the_picture_follows_the_pointer_in_a_quiet_room() {
             })
             .collect();
         times.sort();
-        times[times.len() / 2]
+        let fastest = times[SAMPLES / 10];
+        (fastest, times[SAMPLES * 3 / 4] - fastest)
     };
     let mut found = Vec::new();
-    while found.len() < TRIES && found.last().is_none_or(|time| *time > LIMIT) {
-        found.push(median());
-    }
-    println!("move to picture: {found:?}");
-    assert!(*found.last().unwrap() <= LIMIT, "{found:?}");
+    let is_fast = (0..TRIES).any(|_| {
+        let (fastest, spread) = measure();
+        found.push((fastest, spread));
+        fastest <= LIMIT && spread <= SPREAD
+    });
+    println!("move to picture, the fastest and the spread: {found:?}");
+    assert!(is_fast, "{found:?}");
     tool.end();
     end(&world, &mut app);
 }
@@ -179,6 +188,16 @@ fn signal(process: &Running, signal: &str) {
     assert!(done.unwrap().success());
 }
 
+/// The app used all input before this text. Then the clipboard can change.
+fn wait_draft(world: &World, text: &str) {
+    let file = world
+        .state(&world.project())
+        .join(draft_file(AgentId::new(1).unwrap()));
+    until("the draft is saved", || {
+        (fs::read_to_string(&file).ok()? == text).then_some(())
+    });
+}
+
 /// Nobody has text, or its owner does not answer. The user sees a notice, and the app goes on.
 #[test]
 fn a_clipboard_without_text_does_not_stop_the_app() {
@@ -186,15 +205,20 @@ fn a_clipboard_without_text_does_not_stop_the_app() {
     computer(&screen);
     screen.key("ctrl+v");
     screen.write("a");
+    wait_draft(&world, "a");
     sleep(MOMENT);
     screen.save("clipboard-empty");
     let picture = clipboard(&screen, &["-target", "image/png"], b"text");
     sleep(MOMENT);
     screen.key("ctrl+v");
     screen.write("b");
+    wait_draft(&world, "ab");
     drop(picture);
     let hangs = clipboard(&screen, &[], b"text");
-    sleep(MOMENT);
+    until("the clipboard has the text", || {
+        let text = screen.run("xclip", &["-selection", "clipboard", "-out"])?;
+        (text == b"text").then_some(())
+    });
     signal(&hangs, "-STOP");
     screen.key("ctrl+v");
     screen.write("c");

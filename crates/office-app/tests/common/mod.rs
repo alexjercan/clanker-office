@@ -1148,6 +1148,8 @@ struct OfficeState {
     closed: Vec<(FloorId, PathBuf)>,
     /// What `opening` tells for a folder without a floor.
     opening: Option<OpenState>,
+    /// The office is still busy with a floor of the list.
+    holds_openings: bool,
     opened: Vec<PathBuf>,
     answers: Vec<OpenAnswer>,
     notices: Vec<String>,
@@ -1156,7 +1158,7 @@ struct OfficeState {
     start_settings: FloorSettings,
 }
 
-/// `open` finds the floors of the list at once.
+/// `open` finds the floors of the list at once, or after `hold_openings(false)`.
 #[derive(Default)]
 pub struct FakeOffice(Mutex<OfficeState>);
 
@@ -1169,6 +1171,10 @@ impl FakeOffice {
 
     pub fn set_opening(&self, state: OpenState) {
         lock(&self.0).opening = Some(state);
+    }
+
+    pub fn hold_openings(&self, holds: bool) {
+        lock(&self.0).holds_openings = holds;
     }
 
     pub fn set_start_theme(&self, theme: &str) {
@@ -1258,8 +1264,8 @@ impl OfficeApi for FakeOffice {
         let path = &state.opened[id.0 as usize - 1];
         let mut floors = state.floors.iter();
         match floors.find(|floor| floor.view().path == *path) {
-            Some(floor) => OpenState::Ready(floor.id()),
-            None => state.opening.clone().unwrap_or(OpenState::Opening),
+            Some(floor) if !state.holds_openings => OpenState::Ready(floor.id()),
+            _ => state.opening.clone().unwrap_or(OpenState::Opening),
         }
     }
 

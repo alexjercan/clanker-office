@@ -221,6 +221,11 @@ impl Screen {
         self.xdo(&["mousemove", "--window", &self.window, &x, &y, "click", "1"]);
     }
 
+    /// One program sends both clicks, so that a busy computer does not make two slow clicks of them.
+    pub fn double_click(&self, place: (u32, u32)) {
+        self.send(&[self.moves_to(place), "click --repeat 2 --delay 40 1".into()]);
+    }
+
     pub fn key(&self, key: &str) {
         self.xdo(&["keydown", key]);
         sleep(PRESS);

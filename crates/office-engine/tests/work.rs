@@ -567,7 +567,7 @@ fn a_job_can_run_in_the_copy() {
         let job = json!({"job_id": started["job_id"]});
         let output = until("the job ends", || {
             let job = mcp.ok("background_output", job.clone());
-            (job["state"] != "running").then(|| job["output"].as_str().unwrap().to_owned())
+            (job["state"] == "exited").then(|| job["output"].as_str().unwrap().to_owned())
         });
         let folder = folder.canonicalize().unwrap();
         assert_eq!(Path::new(output.trim()), folder);

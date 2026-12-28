@@ -548,16 +548,17 @@ async fn a_secret_does_not_start_a_refused_machine() {
         set(&format!("top-secret-{i}")).unwrap();
     }
     office.machines.revoke(&id()).unwrap();
+    assert!(office.trusted().contains("tests"), "the saves wait");
     drop(slow);
+    // The revoke is the last job. All secrets are saved before it.
+    office.until(|_| !office.trusted().contains("tests")).await;
+    let saved = office.state().read("machine-secrets.json").unwrap();
+    let saved = String::from_utf8(saved.unwrap()).unwrap();
+    assert!(saved.contains("top-secret-19"), "{saved}");
+    // A wrong start needs a moment.
     tokio::time::sleep(PAUSE).await;
     assert_eq!(office.view().unwrap().status, MachineStatus::Refused);
     assert!(office.starts().is_empty());
-    let saved = office.state().read("machine-secrets.json").unwrap();
-    assert!(
-        String::from_utf8(saved.unwrap())
-            .unwrap()
-            .contains("top-secret-19")
-    );
     office.machines.close().await;
 }
 

@@ -686,6 +686,8 @@ fn a_deleted_mail_leaves_its_ticket_a_way_on() {
     assert!(floor.view().mails.mails.is_empty());
     assert_eq!(floor.copies().len(), 1);
     let state = |id| (status(&floor, id), ticket_mail(&floor, id));
+    // The ticket is new again for a moment, until the lead gets it.
+    wait_status(&floor, number(2), TicketStatus::Planning);
     assert_eq!([1, 2, 3, 4].map(state), expected);
     // The answered ticket goes back to the lead, without the answer.
     until("the lead has ticket #2 again", || {

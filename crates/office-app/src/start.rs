@@ -22,6 +22,8 @@ pub struct Opening {
     pub id: OpenId,
     path: PathBuf,
     since: f64,
+    /// The floor shows already, and the engine only saves the visit.
+    pub is_there: bool,
     scroll: Scroll,
 }
 
@@ -94,14 +96,20 @@ impl Opening {
             id,
             path: path.to_owned(),
             since: elapsed,
+            is_there: false,
             scroll: Scroll::default(),
         }
+    }
+
+    /// The user cannot use the room before the end, or before the answer to a problem.
+    pub fn blocks(&self, state: &OpenState) -> bool {
+        !self.is_there || !matches!(state, OpenState::Opening | OpenState::Ready(_))
     }
 
     /// It has a question or an error, or it is slow.
     pub fn is_visible(&self, state: &OpenState, elapsed: f64) -> bool {
         !matches!(state, OpenState::Opening | OpenState::Ready(_))
-            || elapsed - self.since > PATIENCE
+            || !self.is_there && elapsed - self.since > PATIENCE
     }
 
     pub fn update(&mut self, ui: &mut Ui, state: &OpenState) -> Option<Decision> {
