@@ -80,6 +80,7 @@ pub fn poll(window: &mut RaylibHandle) -> Poll {
         mouse: Point::new(mouse.x, mouse.y),
         wheel: window.get_mouse_wheel_move(),
         modifiers,
+        control_gives_space: cfg!(windows),
         ..Poll::default()
     };
     if window.is_file_dropped() {

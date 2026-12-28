@@ -30,6 +30,11 @@ impl Modifiers {
         true
     }
 
+    /// Ctrl for a shortcut. Ctrl+Alt can be AltGr, which types text.
+    fn is_control(self) -> bool {
+        self.control && !self.alt
+    }
+
     /// AltGr can arrive as Ctrl+Alt, and it types text.
     fn is_shortcut(self) -> bool {
         self.control != self.alt || self.logo
@@ -67,6 +72,8 @@ const NUMBER_KEYS: [[Key; 2]; 9] = [
     [Key::KEY_NINE, Key::KEY_KP_9],
 ];
 
+const CONTROL_KEYS: [Key; 2] = [Key::KEY_LEFT_CONTROL, Key::KEY_RIGHT_CONTROL];
+
 /// Keys that type text can share a frame. Any other key, such as Backspace or Ctrl+A, is a command.
 fn types_text(key: Key, modifiers: Modifiers) -> bool {
     let code = key as u32;
@@ -94,6 +101,19 @@ pub struct Poll {
     pub files: Vec<PathBuf>,
     /// The modifiers that are down after the poll.
     pub modifiers: Modifiers,
+    /// Ctrl+Space gives a space in `text`, as Windows does.
+    pub control_gives_space: bool,
+}
+
+/// Take the character of a Ctrl+Space, and those of its repeats, from the text of its poll.
+fn take_control_space(text: &mut Vec<char>, before: &[(Key, Modifiers)]) {
+    let typed = |(key, modifiers): &&(Key, Modifiers)| types_text(*key, *modifiers);
+    let from = before.iter().filter(typed).count();
+    let found = text.iter().skip(from).position(|c| *c == ' ');
+    if let Some(start) = found.map(|at| from + at) {
+        let count = text[start..].iter().take_while(|c| **c == ' ').count();
+        text.drain(start..start + count);
+    }
 }
 
 /// No area contains it.
@@ -140,11 +160,15 @@ pub struct Input {
     /// The button after the last poll.
     button_down: bool,
     held: Modifiers,
+    /// The user holds Ctrl, and used it with no key but Space.
+    control_is_fresh: bool,
     /// What this frame gets.
     frame: Frame,
     presses: u32,
     /// No text field is open, so each key is a command.
     pub keys_are_commands: bool,
+    /// The next key can complete a shortcut, so each key and each character has its own frame.
+    pub keys_come_alone: bool,
 }
 
 #[derive(Debug, Default)]
@@ -170,19 +194,39 @@ impl Input {
 
     /// Add the events of one poll. Each key that types text takes the next character. A character
     /// without a key is from a held key.
-    pub fn add(&mut self, poll: Poll) {
+    pub fn add(&mut self, mut poll: Poll) {
         let mut modifiers = self.held;
         let mut events = Vec::new();
+        // Ctrl can be up already, but it belongs to the Space of these events.
+        let mut shortcuts = Vec::new();
         for key in poll.keys {
-            if !modifiers.add(key) {
-                events.push((key, modifiers));
+            if modifiers.add(key) {
+                self.control_is_fresh |= CONTROL_KEYS.contains(&key);
+                continue;
             }
+            let is_down = self.control_is_fresh || poll.modifiers.control;
+            if poll.control_gives_space
+                && key == Key::KEY_SPACE
+                && modifiers.is_control()
+                && is_down
+            {
+                shortcuts.push(events.len());
+            }
+            self.control_is_fresh &= key == Key::KEY_SPACE;
+            events.push((key, modifiers));
+        }
+        self.control_is_fresh &= poll.modifiers.control && !poll.click;
+        for index in &shortcuts {
+            take_control_space(&mut poll.text, &events[..*index]);
         }
         // Raylib does not tell when a modifier went up. Only a key after that gives a character.
         if !poll.modifiers.is_shortcut() {
             let after = events
                 .iter_mut()
+                .enumerate()
                 .rev()
+                .filter(|(index, _)| !shortcuts.contains(index))
+                .map(|(_, event)| event)
                 .filter(|(key, _)| types_text(*key, Modifiers::default()))
                 .take(poll.text.len())
                 .filter(|(_, modifiers)| modifiers.is_shortcut());
@@ -193,8 +237,11 @@ impl Input {
             .filter(|(key, modifiers)| types_text(*key, *modifiers))
             .count();
         let mut text = poll.text.into_iter();
+        // The user holds Ctrl+Space.
+        let repeats_shortcut = poll.control_gives_space && poll.modifiers.is_control();
         for _ in typing..text.len() {
             text.next()
+                .filter(|c| !(repeats_shortcut && *c == ' '))
                 .into_iter()
                 .for_each(|c| self.push(Event::Text(c)));
         }
@@ -257,12 +304,16 @@ impl Input {
             let first = frame.modifiers.is_none();
             let alone = match event {
                 Event::Text(c) => {
+                    if self.keys_come_alone && !first {
+                        break;
+                    }
                     frame.text.push_back(c);
                     frame.modifiers.get_or_insert_default();
-                    false
+                    self.keys_come_alone
                 }
                 Event::Key { key, modifiers } => {
-                    let typing = !self.keys_are_commands && types_text(key, modifiers);
+                    let is_command = self.keys_are_commands || self.keys_come_alone;
+                    let typing = !is_command && types_text(key, modifiers);
                     if if typing {
                         frame.keys.contains(&key)
                     } else {
@@ -358,6 +409,32 @@ impl Input {
         is_pressed
     }
 
+    /// Like `take_key`, but for all keys and characters of this frame.
+    pub fn take_keys(&mut self) {
+        self.frame.keys.clear();
+        self.frame.text.clear();
+        self.frame.repeats.clear();
+    }
+
+    /// The frame has only the character of a held Space. If `keys_come_alone` is true, a new key has a
+    /// frame of its own.
+    pub fn is_held_space(&self) -> bool {
+        self.frame.keys.is_empty() && self.frame.text.front() == Some(&' ')
+    }
+
+    /// The S key, or the letter on another keyboard layout. Ctrl+S gives no character.
+    pub fn is_s(&self) -> bool {
+        match self.frame.text.front() {
+            Some(c) => c.eq_ignore_ascii_case(&'s'),
+            None => self.pressed(Key::KEY_S),
+        }
+    }
+
+    /// The user pressed a key or a button of the mouse in this frame, or typed text.
+    pub fn has_press(&self) -> bool {
+        self.frame.modifiers.is_some() || self.frame.back
+    }
+
     /// The files of a drop. Only one window gets them.
     pub fn take_files(&mut self) -> Vec<PathBuf> {
         std::mem::take(&mut self.frame.files)
@@ -385,9 +462,8 @@ impl Input {
         self.modifiers().shift
     }
 
-    /// Ctrl for a shortcut. Ctrl+Alt can be AltGr, which types text.
     pub fn control(&self) -> bool {
-        self.modifiers().control && !self.modifiers().alt
+        self.modifiers().is_control()
     }
 
     pub fn has_modifier(&self) -> bool {
@@ -696,6 +772,85 @@ mod tests {
         });
         input.begin_frame();
         assert!(!input.step(Key::KEY_BACKSPACE));
+    }
+
+    /// Windows gives a character for Ctrl+Space, also while the user holds it.
+    #[test]
+    fn control_and_space_type_no_text() {
+        let mut input = Input::default();
+        for keys in [vec![Key::KEY_LEFT_CONTROL, Key::KEY_SPACE], vec![]] {
+            input.add(Poll {
+                keys,
+                text: vec![' '],
+                modifiers: CONTROL,
+                control_gives_space: true,
+                ..Poll::default()
+            });
+        }
+        input.begin_frame();
+        assert!(input.control() && input.pressed(Key::KEY_SPACE));
+        assert_eq!(text(&mut input), "");
+        assert!(!input.is_waiting());
+    }
+
+    /// Raylib does not tell when Ctrl went up. On Windows, the space can be from the shortcut or not.
+    #[test]
+    fn a_released_control_keeps_its_space() {
+        let control = Key::KEY_LEFT_CONTROL;
+        let (a, s, v, space) = (Key::KEY_A, Key::KEY_S, Key::KEY_V, Key::KEY_SPACE);
+        // The keys, the characters, the text that stays, and the number of shortcuts.
+        let cases = [
+            (vec![control, space, s], " s", "s", 1),
+            (vec![control, space, s], " ", "", 1),
+            (vec![control, space], " ", "", 1),
+            (vec![a, control, space, s], "a s", "as", 1),
+            // The Space repeats, or the user presses it again.
+            (vec![control, space, s], "   s", "s", 1),
+            (vec![control, space, space, s], "  s", "s", 2),
+            // Ctrl belongs to the V.
+            (vec![control, v, space, a], " a", " a", 0),
+        ];
+        for (keys, given, expected, count) in cases {
+            let mut input = Input::default();
+            input.add(Poll {
+                keys: keys.clone(),
+                text: given.chars().collect(),
+                control_gives_space: true,
+                ..Poll::default()
+            });
+            let (mut typed, mut shortcuts) = (String::new(), 0);
+            while input.is_waiting() {
+                input.begin_frame();
+                shortcuts += i32::from(input.control() && input.pressed(space));
+                typed += &text(&mut input);
+            }
+            assert_eq!(
+                (typed.as_str(), shortcuts),
+                (expected, count),
+                "{keys:?} {given:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn keys_can_come_alone() {
+        let mut input = Input {
+            keys_come_alone: true,
+            ..Input::default()
+        };
+        input.add(Poll {
+            keys: vec![Key::KEY_A, Key::KEY_S],
+            text: vec!['a', 's'],
+            ..Poll::default()
+        });
+        input.push(Event::Text('b'));
+        input.push(Event::Text('c'));
+        for expected in ["a", "s", "b", "c"] {
+            input.begin_frame();
+            assert_eq!(input.is_s(), expected == "s");
+            assert_eq!(text(&mut input), expected);
+        }
+        assert!(!input.is_waiting());
     }
 
     /// Raylib does not tell when a modifier went up. A shortcut gives no character, but text does.

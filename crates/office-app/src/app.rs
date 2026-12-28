@@ -41,6 +41,8 @@ use crate::ui::utilization::Utilization;
 use crate::ui::{Screen, Ui};
 
 const TITLE: &str = "Office";
+/// Seconds after Ctrl+Space in which S opens the Building Directory.
+const PREFIX_TIME: f64 = 2.0;
 
 /// A live project.
 struct Floor {
@@ -178,6 +180,7 @@ impl Floor {
         self.prop.as_ref().filter(|_| self.computer.is_none())
     }
 
+    /// The bug report stays, because its text is saved nowhere.
     fn close_windows(&mut self, settings: &dyn SettingsApi) {
         if let Some(mut bubble) = self.bubble.take() {
             bubble.chat.close(settings);
@@ -188,15 +191,11 @@ impl Floor {
         self.prop = None;
         self.approval = None;
         self.clock = None;
-        self.feedback = None;
         self.sim.hold_toast(None);
     }
 
-    /// The bug report opens over the other windows. A recording in one of them ends.
-    fn open_feedback(&mut self, ui: &mut Ui, settings: &dyn SettingsApi) {
-        if self.feedback.is_some() {
-            return;
-        }
+    /// Another window opens over the windows of the floor. A recording in one of them ends.
+    fn cover(&mut self, ui: &mut Ui, settings: &dyn SettingsApi) {
         if let Some(bubble) = &mut self.bubble {
             bubble.chat.close(settings);
         }
@@ -205,6 +204,13 @@ impl Floor {
         }
         ui.microphone.cancel(settings);
         ui.selection.clear();
+    }
+
+    fn open_feedback(&mut self, ui: &mut Ui, settings: &dyn SettingsApi) {
+        if self.feedback.is_some() {
+            return;
+        }
+        self.cover(ui, settings);
         self.feedback = Some(Feedback::open(ui));
     }
 
@@ -298,6 +304,8 @@ pub struct App {
     active: Option<FloorId>,
     opening: Option<Opening>,
     directory: Option<Directory>,
+    /// The time of Ctrl+Space, until the next key.
+    prefix: Option<f64>,
     notices: Notices,
     banner: Banner,
     /// Of the active floor, or of the last one.
@@ -326,6 +334,7 @@ impl App {
             active: None,
             opening: None,
             directory: Some(directory),
+            prefix: None,
             notices: Notices::default(),
             banner: Banner::default(),
             last_settings,
@@ -531,6 +540,7 @@ impl App {
         if let Some(floor) = active {
             self.last_settings = floor.api.settings();
         }
+        self.update_prefix(clock.elapsed);
         let settings = self.last_settings.clone();
         let colors = self.colors(settings.theme.as_deref()).clone();
         self.ui.begin(screen, clock, &colors);
@@ -583,6 +593,39 @@ impl App {
             !self.has_start_window() && !floor.is_some_and(has_window);
         let cues = std::mem::take(&mut self.cues);
         if settings.sounds { cues } else { Vec::new() }
+    }
+
+    /// Ctrl+Space and then S opens the Building Directory over all windows of the floor. Ctrl can be up or
+    /// down for the S. Another key ends the shortcut, and only Escape does nothing else.
+    fn update_prefix(&mut self, elapsed: f64) {
+        let is_free = self.active.is_some() && !self.has_start_window();
+        let since = self.prefix.take();
+        let since = since.filter(|since| is_free && elapsed - since <= PREFIX_TIME);
+        let input = &mut self.ui.input;
+        if is_free && input.control() && input.pressed(Key::KEY_SPACE) {
+            input.take_keys();
+            self.prefix = Some(elapsed);
+        } else if since.is_some() {
+            if input.is_held_space() {
+                // The user let go of Ctrl first.
+                input.take_keys();
+                self.prefix = since;
+            } else if input.is_s() {
+                input.take_keys();
+                self.open_elevator();
+            } else if !input.take_key(Key::KEY_ESCAPE) && !input.has_press() {
+                self.prefix = since;
+            }
+        }
+        self.ui.input.keys_come_alone = self.prefix.is_some();
+    }
+
+    fn open_elevator(&mut self) {
+        let floor = self.active.and_then(|id| self.floors.get_mut(&id));
+        if let Some(floor) = floor {
+            floor.cover(&mut self.ui, &*self.settings);
+            self.directory = Some(Directory::switch(&*self.office, &floor.view.path));
+        }
     }
 
     fn has_start_window(&self) -> bool {
@@ -655,9 +698,10 @@ impl App {
         floor.tickets.draw(&mut self.ui, view, map);
         floor.mailbox.draw(&mut self.ui, view, map);
         floor.toasts.draw(&mut self.ui, view, &floor.sim);
-        let hidden = floor.feedback.as_ref().map(|_| self.ui.input.hide());
+        let is_behind = self.has_start_window();
+        let mut hidden = (is_behind || floor.feedback.is_some()).then(|| self.ui.input.hide());
         // A window above gets the input.
-        let accept = !self.has_start_window() && hidden.is_none();
+        let accept = hidden.is_none();
         if let Some(mut bubble) = floor.bubble.take() {
             self.ui.accept = accept;
             let place = Place {
@@ -763,14 +807,17 @@ impl App {
             }
             self.ui.accept = true;
         }
-        if let Some(hidden) = hidden {
+        if let Some(hidden) = hidden.take_if(|_| !is_behind) {
             self.ui.input.show(hidden);
         }
         if let Some(mut feedback) = floor.feedback.take() {
-            self.ui.accept = !self.has_start_window();
+            self.ui.accept = !is_behind;
             let stays = feedback.update(&mut self.ui, &*floor.api, &*self.settings);
             floor.feedback = stays.then_some(feedback);
             self.ui.accept = true;
+        }
+        if let Some(hidden) = hidden {
+            self.ui.input.show(hidden);
         }
         tooltip
     }

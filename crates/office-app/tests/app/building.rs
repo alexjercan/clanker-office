@@ -15,7 +15,7 @@ use office_core::question::{Question, QuestionItem};
 use office_sim::map::PropKind;
 
 use crate::common::{FakeFloor, machine};
-use crate::desktop::{Desktop, FLOOR, PROJECT, alpha, floor};
+use crate::desktop::{Desktop, FLOOR, HELD, PROJECT, alpha, floor};
 
 const BETA: &str = "/projects/beta";
 const ENTER: &str = "Enter Office \u{2192}";
@@ -745,4 +745,267 @@ fn notices_come_one_after_the_other() {
     desktop.press("Dismiss", "");
     assert!(!desktop.shows("OFFICE NOTICE"));
     desktop.click_at(FLOOR);
+}
+
+const SPACE: Key = Key::KEY_SPACE;
+
+impl Desktop {
+    /// A key with its character, as the window gives them.
+    fn type_key(&mut self, key: Key, c: char) {
+        self.app.ui.input.add(Poll {
+            keys: vec![key],
+            text: vec![c],
+            ..Poll::default()
+        });
+        self.frame();
+    }
+
+    fn in_directory(&self) -> bool {
+        self.app.directory().is_some()
+    }
+}
+
+#[test]
+fn control_space_and_s_open_the_directory() {
+    let mut desktop = Desktop::new(&[alpha()]);
+    let shifted = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    // Ctrl is up, or still down.
+    for modifiers in [Modifiers::default(), shifted, HELD] {
+        desktop.key_with(SPACE, HELD);
+        assert!(!desktop.in_directory());
+        desktop.key_with(Key::KEY_S, modifiers);
+        desktop.sees(&["Building Directory - Switch Office"]);
+        desktop.key(Key::KEY_ESCAPE);
+        assert!(!desktop.in_directory());
+    }
+    for (keys, text, modifiers) in [
+        // All keys are down in one slow frame.
+        (vec![Key::KEY_LEFT_CONTROL, SPACE, Key::KEY_S], vec![], HELD),
+        // Ctrl went up in the same frame.
+        (
+            vec![Key::KEY_LEFT_CONTROL, SPACE, Key::KEY_S],
+            vec!['s'],
+            Modifiers::default(),
+        ),
+        // Windows gives a character for Ctrl+Space.
+        (
+            vec![Key::KEY_LEFT_CONTROL, SPACE, Key::KEY_S],
+            vec![' '],
+            HELD,
+        ),
+    ] {
+        desktop.app.ui.input.add(Poll {
+            keys,
+            text,
+            modifiers,
+            control_gives_space: true,
+            ..Poll::default()
+        });
+        desktop.app.ui.input.add(Poll::default());
+        desktop.frame();
+        assert!(desktop.in_directory());
+        desktop.key(Key::KEY_ESCAPE);
+        assert!(!desktop.in_directory());
+    }
+}
+
+#[test]
+fn the_shortcut_types_nothing_and_keeps_the_windows() {
+    let mut desktop = Desktop::new(&[alpha()]);
+    desktop.click_worker(1);
+    desktop.write("Hello");
+    desktop.key_with(SPACE, HELD);
+    desktop.type_key(Key::KEY_S, 's');
+    assert!(desktop.in_directory());
+    // The window behind it gets no input.
+    desktop.write("1x");
+    desktop.key(Key::KEY_ESCAPE);
+    assert!(!desktop.in_directory());
+    assert_eq!(desktop.draft(), "Hello");
+    desktop.write(" you");
+    assert_eq!(desktop.draft(), "Hello you");
+    desktop.key(Key::KEY_ESCAPE);
+
+    // The computer, a window of the room and the bug report.
+    desktop.key(Key::KEY_ONE);
+    desktop.key_with(SPACE, HELD);
+    desktop.key(Key::KEY_S);
+    desktop.key(Key::KEY_ESCAPE);
+    assert!(desktop.app.computer().is_some() && !desktop.in_directory());
+    desktop.key(Key::KEY_ESCAPE);
+    desktop.open(&PropKind::Whiteboard);
+    desktop.key(Key::KEY_F10);
+    desktop.write("A bug");
+    desktop.key_with(SPACE, HELD);
+    desktop.key(Key::KEY_S);
+    assert!(desktop.in_directory());
+    desktop.key(Key::KEY_ESCAPE);
+    assert!(desktop.has_window() && desktop.app.feedback().is_some());
+    desktop.sees(&["A bug"]);
+}
+
+#[test]
+fn another_key_ends_the_shortcut() {
+    let mut desktop = Desktop::new(&[alpha()]);
+    desktop.click_worker(1);
+    // Another key does its usual work, and the S after it is text.
+    desktop.key_with(SPACE, HELD);
+    desktop.app.ui.input.add(Poll {
+        keys: vec![Key::KEY_A, Key::KEY_S],
+        text: vec!['a', 's'],
+        ..Poll::default()
+    });
+    desktop.frame();
+    assert_eq!(desktop.draft(), "as");
+    // A space without Ctrl is text too.
+    desktop.key_with(SPACE, HELD);
+    desktop.type_key(SPACE, ' ');
+    desktop.type_key(Key::KEY_S, 's');
+    assert_eq!(desktop.draft(), "as s");
+    // Escape ends only the shortcut.
+    desktop.key_with(SPACE, HELD);
+    desktop.key(Key::KEY_ESCAPE);
+    desktop.type_key(Key::KEY_S, 's');
+    assert_eq!(desktop.draft(), "as ss");
+    // So does the time.
+    desktop.key_with(SPACE, HELD);
+    desktop.wait(1.5);
+    desktop.key_with(SPACE, HELD);
+    desktop.wait(2.1);
+    desktop.type_key(Key::KEY_S, 's');
+    assert_eq!(desktop.draft(), "as sss");
+    assert!(!desktop.in_directory());
+    // A held space types nothing, also after Ctrl is up.
+    desktop.key_with(SPACE, HELD);
+    for _ in 0..3 {
+        desktop.app.ui.input.add(Poll {
+            text: vec![' '],
+            repeats: vec![SPACE],
+            ..Poll::default()
+        });
+        desktop.frame();
+    }
+    desktop.type_key(Key::KEY_S, 's');
+    assert!(desktop.in_directory());
+    desktop.key(Key::KEY_ESCAPE);
+    assert_eq!(desktop.draft(), "as sss");
+}
+
+/// All keys went down and up before the app looked at the input.
+#[test]
+fn a_slow_frame_on_windows_types_nothing() {
+    let mut desktop = Desktop::new(&[alpha()]);
+    desktop.click_worker(1);
+    desktop.write("Hello");
+    desktop.app.ui.input.add(Poll {
+        keys: vec![Key::KEY_LEFT_CONTROL, SPACE, Key::KEY_S],
+        text: vec![' ', 's'],
+        control_gives_space: true,
+        ..Poll::default()
+    });
+    desktop.frame();
+    assert!(desktop.in_directory());
+    desktop.key(Key::KEY_ESCAPE);
+    assert_eq!(desktop.draft(), "Hello");
+}
+
+#[test]
+fn a_held_space_does_not_hide_the_next_input() {
+    let mut desktop = Desktop::new(&[alpha()]);
+    desktop.click_worker(1);
+    let with_repeat = |desktop: &mut Desktop, poll: Poll| {
+        desktop.key_with(SPACE, HELD);
+        desktop.app.ui.input.add(Poll {
+            repeats: vec![SPACE],
+            ..poll
+        });
+        desktop.frame();
+    };
+    let key = |key, text: &str| Poll {
+        keys: vec![key],
+        text: text.chars().collect(),
+        ..Poll::default()
+    };
+    // The repeat has a character, or it has none.
+    for text in ["s", " s"] {
+        with_repeat(&mut desktop, key(Key::KEY_S, text));
+        assert!(desktop.in_directory(), "{text:?}");
+        desktop.key(Key::KEY_ESCAPE);
+    }
+    assert_eq!(desktop.draft(), "");
+    for text in ["a", " a"] {
+        with_repeat(&mut desktop, key(Key::KEY_A, text));
+        desktop.type_key(Key::KEY_S, 's');
+        assert!(!desktop.in_directory(), "{text:?}");
+    }
+    assert_eq!(desktop.draft(), "asas");
+    for text in ["", " "] {
+        with_repeat(&mut desktop, key(Key::KEY_ESCAPE, text));
+        desktop.type_key(Key::KEY_S, 's');
+        assert!(desktop.app.bubble().is_some() && !desktop.in_directory());
+    }
+    assert_eq!(desktop.draft(), "asasss");
+    // A click closes the bubble, and it ends the shortcut.
+    let click = Poll {
+        click: true,
+        mouse: FLOOR,
+        text: vec![' '],
+        ..Poll::default()
+    };
+    with_repeat(&mut desktop, click);
+    assert!(desktop.app.bubble().is_none());
+    desktop.key(Key::KEY_S);
+    assert!(!desktop.in_directory());
+}
+
+/// The time starts at the first press.
+#[test]
+fn a_held_space_does_not_extend_the_shortcut() {
+    for modifiers in [HELD, Modifiers::default()] {
+        let mut desktop = Desktop::new(&[alpha()]);
+        desktop.key_with(SPACE, HELD);
+        for _ in 0..5 {
+            desktop.app.ui.input.add(Poll {
+                repeats: vec![SPACE],
+                modifiers,
+                ..Poll::default()
+            });
+            desktop.wait(0.5);
+        }
+        desktop.key(Key::KEY_S);
+        assert!(!desktop.in_directory());
+    }
+}
+
+#[test]
+fn the_shortcut_needs_an_open_floor() {
+    let mut desktop = Desktop::closed(&[alpha()]);
+    desktop.frame();
+    desktop.key_with(SPACE, HELD);
+    desktop.app.open(PROJECT.as_ref());
+    desktop.frame();
+    desktop.key(Key::KEY_S);
+    assert!(!desktop.in_directory());
+}
+
+#[test]
+fn a_bug_report_waits_on_its_floor() {
+    let mut desktop = Desktop::new(&[alpha(), floor(2, BETA, &["Mira"])]);
+    desktop.office.set_folder(PROJECT, &[]);
+    desktop.office.set_folder(BETA, &[]);
+    let first = desktop.app.active();
+    desktop.key(Key::KEY_F10);
+    desktop.write("A bug");
+    desktop.key_with(SPACE, HELD);
+    desktop.key(Key::KEY_S);
+    desktop.key(Key::KEY_TWO);
+    assert!(desktop.app.active() != first && desktop.app.feedback().is_none());
+    desktop.key_with(SPACE, HELD);
+    desktop.key(Key::KEY_S);
+    desktop.key(Key::KEY_ONE);
+    assert_eq!(desktop.app.active(), first);
+    desktop.sees(&["BUG REPORT", "A bug"]);
 }

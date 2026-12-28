@@ -198,6 +198,39 @@ fn wait_draft(world: &World, text: &str) {
     });
 }
 
+/// Escape closes the directory each time. Without it, Escape closes the computer, and the message is lost.
+#[test]
+fn control_space_and_s_open_the_directory_and_type_nothing() {
+    let (world, screen, mut app) = office(&[form("Ada", Harness::Claude, None)]);
+    computer(&screen);
+    screen.write("a");
+    screen.key("ctrl+space");
+    screen.key("s");
+    sleep(MOMENT);
+    screen.save("shortcut-directory");
+    screen.key("Escape");
+    screen.write("b");
+    let press = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+    // Ctrl stays down, and then all keys are down together.
+    for keys in [
+        ["keydown ctrl", "key space", "key s", "keyup ctrl"].as_slice(),
+        &[
+            "keydown ctrl",
+            "keydown space",
+            "keydown s",
+            "keyup s",
+            "keyup space",
+            "keyup ctrl",
+        ],
+    ] {
+        screen.send(&press(keys));
+        screen.key("Escape");
+        screen.write("c");
+    }
+    assert_eq!(message(&world, &screen), "abcc");
+    end(&world, &mut app);
+}
+
 /// Nobody has text, or its owner does not answer. The user sees a notice, and the app goes on.
 #[test]
 fn a_clipboard_without_text_does_not_stop_the_app() {

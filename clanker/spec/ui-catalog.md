@@ -1212,6 +1212,7 @@ First start, without recent offices.
 
 In the room, the same screen is a window with the title "Building Directory -
 Switch Office" and X.
+A click on the elevator opens it, and so does Ctrl+Space, then S (section 10).
 
 Window from the door.
 
@@ -1568,6 +1569,7 @@ reply or a ticket, and the details of a call in the Machine Inspector.
 | Any window | Escape | Close an open menu or list, or answer an open question with Keep. Else go back one window. The first window closes |
 | Any window | X, click outside | Close all windows. A click outside closes an open menu first |
 | Floor | F10 | Open the bug report (section 17) over the room or over any window |
+| Floor | Ctrl+Space, then S | Open the Building Directory over the room or over any window. Ctrl can be up or down for the S. The windows behind it stay. The shortcut ends after 2 seconds, with Escape, or with another key, which does its usual work |
 | Any window | Back button of the mouse | Go back one window. The first window stays |
 | Startup directory | Escape | Keep, if an evict question shows. The screen does not close |
 | Composer | Enter / Shift+Enter | Send / new line |
@@ -1939,6 +1941,7 @@ windows of a floor. It does not open over the Building Directory, or while a flo
 - Send needs a text, and it waits for the screenshot. While the engine saves, the report is disabled.
 - An error shows above the buttons. The text and the screenshot stay. If there is no screenshot because
   of an error, the text can go alone.
+- If the user goes to another floor, the report stays open on its floor.
 - Cancel and Escape drop the report. The windows behind it are as before, but a recording in one of
   them ends when the report opens. A click outside does nothing.
 
