@@ -16,6 +16,7 @@ use office_sim::cues::{Cue, OpenWindows, Pointer, RoomCues};
 use office_sim::map::{PropKind, RoomMap, View};
 use office_sim::sim::{Gathering, Sim};
 
+use crate::input::Key;
 use crate::mailbox::{MailLook, Mailbox};
 use crate::room::{Nameplates, Room, Target};
 use crate::start::{Decision, Opening};
@@ -27,7 +28,7 @@ use crate::ui::canvas::Rect;
 use crate::ui::clock::Clock;
 use crate::ui::computer::{self, Computer, Seat};
 use crate::ui::directory::{Choice, Directory};
-
+use crate::ui::feedback::Feedback;
 use crate::ui::inspector::Inspector;
 use crate::ui::jobs::Jobs;
 use crate::ui::notice::Notices;
@@ -57,6 +58,8 @@ struct Floor {
     memory: Memory,
     /// The window of the clock on the wall.
     clock: Option<Settings>,
+    /// In front of all other windows of the floor.
+    feedback: Option<Feedback>,
     /// Why a saved setting is not usable. The clock window tells the user.
     settings_problem: Option<String>,
     /// The user wants to answer later. The hashes tell what these machines asked for.
@@ -91,6 +94,7 @@ impl Floor {
             prop: None,
             memory: Memory::default(),
             clock: None,
+            feedback: None,
             settings_problem,
             postponed: Vec::new(),
         }
@@ -101,6 +105,7 @@ impl Floor {
             || self.approval.is_some()
             || self.prop.is_some()
             || self.clock.is_some()
+            || self.feedback.is_some()
     }
 
     fn agent(&self, id: AgentId) -> Option<&AgentView> {
@@ -177,7 +182,24 @@ impl Floor {
         self.prop = None;
         self.approval = None;
         self.clock = None;
+        self.feedback = None;
         self.sim.hold_toast(None);
+    }
+
+    /// The bug report opens over the other windows. A recording in one of them ends.
+    fn open_feedback(&mut self, ui: &mut Ui, settings: &dyn SettingsApi) {
+        if self.feedback.is_some() {
+            return;
+        }
+        if let Some(bubble) = &mut self.bubble {
+            bubble.chat.close(settings);
+        }
+        if let Some(computer) = &mut self.computer {
+            computer.close(settings);
+        }
+        ui.microphone.cancel(settings);
+        ui.selection.clear();
+        self.feedback = Some(Feedback::open(ui));
     }
 
     /// A new machine asks the user, but only if nothing else is open.
@@ -350,6 +372,10 @@ impl App {
         self.floors.get(&self.active?)?.clock.as_ref()
     }
 
+    pub fn feedback(&self) -> Option<&Feedback> {
+        self.floors.get(&self.active?)?.feedback.as_ref()
+    }
+
     /// Another thread still reads a file for an open window.
     pub fn is_loading(&self) -> bool {
         let floor = self.active.and_then(|active| self.floors.get(&active));
@@ -519,7 +545,7 @@ impl App {
             desk: self.computer().map(|computer| computer.desk().get()),
             bubble: self.bubble().map(Bubble::agent),
             directory: self.has_start_window(),
-            prop: self.approval().is_some() || self.prop().is_some(),
+            prop: self.approval().is_some() || self.prop().is_some() || self.feedback().is_some(),
             clock: self.clock().is_some(),
         };
         let mouse = self.ui.input.mouse();
@@ -580,6 +606,9 @@ impl App {
             mails,
         }
         .draw();
+        if !self.has_start_window() && self.ui.input.pressed(Key::KEY_F10) {
+            floor.open_feedback(&mut self.ui, &*self.settings);
+        }
         self.handle_keys(floor);
         let tooltip = self.handle_mouse(floor, view);
         let bubble = floor.bubble.as_ref().map(Bubble::agent);
@@ -604,9 +633,11 @@ impl App {
         floor.tickets.draw(&mut self.ui, view, map);
         floor.mailbox.draw(&mut self.ui, view, map);
         floor.toasts.draw(&mut self.ui, view, &floor.sim);
+        let hidden = floor.feedback.as_ref().map(|_| self.ui.input.hide());
+        // A window above gets the input.
+        let accept = !self.has_start_window() && hidden.is_none();
         if let Some(mut bubble) = floor.bubble.take() {
-            // A window above the bubble gets the input.
-            self.ui.accept = !self.has_start_window();
+            self.ui.accept = accept;
             let place = Place {
                 floor: &*floor.api,
                 settings: &*self.settings,
@@ -635,7 +666,7 @@ impl App {
             self.ui.accept = true;
         }
         if let Some(mut computer) = floor.computer.take() {
-            self.ui.accept = !self.has_start_window();
+            self.ui.accept = accept;
             let place = computer::Place {
                 floor: &*floor.api,
                 settings: &*self.settings,
@@ -662,7 +693,7 @@ impl App {
             self.ui.accept = true;
             // The window behind it gets only the next input.
         } else if let Some(mut prop) = floor.prop.take() {
-            self.ui.accept = !self.has_start_window();
+            self.ui.accept = accept;
             let place = computer::Place {
                 floor: &*floor.api,
                 settings: &*self.settings,
@@ -688,7 +719,7 @@ impl App {
             self.ui.accept = true;
         }
         if let Some(mut clock) = floor.clock.take() {
-            self.ui.accept = !self.has_start_window();
+            self.ui.accept = accept;
             let context = settings::Context {
                 floor: &*floor.api,
                 settings: &*self.settings,
@@ -702,12 +733,21 @@ impl App {
             floor.ask_for_machines();
         }
         if let Some(mut approval) = floor.approval.take() {
-            self.ui.accept = !self.has_start_window();
+            self.ui.accept = accept;
             if approval.update(&mut self.ui, &*floor.api) {
                 floor.approval = Some(approval);
             } else {
                 floor.postpone(approval.machine());
             }
+            self.ui.accept = true;
+        }
+        if let Some(hidden) = hidden {
+            self.ui.input.show(hidden);
+        }
+        if let Some(mut feedback) = floor.feedback.take() {
+            self.ui.accept = !self.has_start_window();
+            let stays = feedback.update(&mut self.ui, &*floor.api, &*self.settings);
+            floor.feedback = stays.then_some(feedback);
             self.ui.accept = true;
         }
         tooltip

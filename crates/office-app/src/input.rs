@@ -111,6 +111,13 @@ pub struct HiddenPointer {
     wheel: Wheel,
 }
 
+/// See `Input::hide`.
+#[derive(Debug)]
+pub struct Hidden {
+    mouse: Point,
+    frame: Frame,
+}
+
 /// The movement of the wheel in one frame.
 #[derive(Clone, Copy, Debug, Default)]
 struct Wheel {
@@ -426,6 +433,19 @@ impl Input {
         self.frame.click = pointer.click;
         self.frame.release = pointer.release;
         self.frame.wheel = pointer.wheel;
+    }
+
+    /// A window in front gets all input of this frame. The windows behind it see none.
+    pub fn hide(&mut self) -> Hidden {
+        Hidden {
+            mouse: std::mem::replace(&mut self.mouse, NOWHERE),
+            frame: std::mem::take(&mut self.frame),
+        }
+    }
+
+    pub fn show(&mut self, hidden: Hidden) {
+        self.mouse = hidden.mouse;
+        self.frame = hidden.frame;
     }
 
     pub fn button_down(&self) -> bool {

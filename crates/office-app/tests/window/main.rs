@@ -8,6 +8,7 @@ mod world;
 
 mod agents;
 mod drop;
+mod feedback;
 mod floors;
 mod input;
 mod life;

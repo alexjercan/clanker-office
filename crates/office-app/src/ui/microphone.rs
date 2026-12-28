@@ -31,6 +31,8 @@ pub enum Field {
     SendBack(TodoId),
     /// `None` is a new agent.
     Instructions(Option<AgentId>),
+    /// The bug report.
+    Feedback,
 }
 
 #[derive(Debug, Default)]
@@ -49,7 +51,8 @@ impl Microphone {
         self.field.is_some()
     }
 
-    fn cancel(&mut self, settings: &dyn SettingsApi) {
+    /// Drop the recording.
+    pub fn cancel(&mut self, settings: &dyn SettingsApi) {
         if self.field.is_some() {
             settings.cancel_dictation();
         }

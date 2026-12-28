@@ -8,6 +8,7 @@ mod common;
 mod computer;
 mod depth;
 mod desktop;
+mod feedback;
 mod machines;
 mod mails;
 mod microphone;

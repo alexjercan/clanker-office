@@ -10,8 +10,8 @@ use office_core::resources::Resources;
 use office_sim::map::{HEIGHT, View, WIDTH};
 use raylib::prelude::KeyboardKey;
 use raylib::prelude::{
-    Color as RaylibColor, MouseButton, RaylibDraw, RaylibHandle, RaylibThread, TraceLogLevel,
-    set_trace_log,
+    Color as RaylibColor, MouseButton, RaylibDraw, RaylibHandle, RaylibRenderTexture2D,
+    RaylibTexture2D, RaylibTextureModeExt, RaylibThread, TraceLogLevel, set_trace_log,
 };
 
 use crate::app::App;
@@ -36,7 +36,7 @@ const POLL: Duration = Duration::from_millis(5);
 const REFRESH: Duration = Duration::from_secs(1);
 const NO_TEXT: &str = "The clipboard has no text.";
 const NO_CONTENT: &str = "The clipboard has no text and no image.";
-const PASTE_STOPPED: &str = "the thread stopped";
+const THREAD_STOPPED: &str = "the thread stopped";
 const ERROR_TEXT_SIZE: i32 = 20;
 const ERROR_COLOR: RaylibColor = RaylibColor::new(0xff, 0xdd, 0x33, 0xff);
 const BACKGROUND: RaylibColor = RaylibColor::new(0x18, 0x18, 0x18, 0xff);
@@ -184,6 +184,8 @@ struct Outside {
     desktop: Desktop,
     /// Another thread reads an image from the clipboard.
     pasting: Option<Receiver<Result<Pasted, String>>>,
+    /// Another thread makes the file of a picture of the window.
+    shooting: Option<Receiver<Result<Pasted, String>>>,
 }
 
 fn paste_error(error: impl Display) -> String {
@@ -210,12 +212,77 @@ fn read_image() -> Receiver<Result<Pasted, String>> {
     receiver
 }
 
+/// What the window shows.
+#[derive(Default)]
+pub struct Shown {
+    pub canvas: Canvas,
+    pub width: i32,
+    pub height: i32,
+}
+
+fn shot_error(error: impl Display) -> String {
+    format!("Could not make the screenshot: {error}")
+}
+
+/// The pixels of a picture. The rows of a render texture start at the bottom.
+fn pixels(
+    window: &mut RaylibHandle,
+    thread: &RaylibThread,
+    renderer: &Renderer,
+    shown: &Shown,
+) -> Result<Vec<RaylibColor>, String> {
+    let (width, height) = (shown.width as u32, shown.height as u32);
+    let mut texture = window
+        .load_render_texture(thread, width, height)
+        .map_err(shot_error)?;
+    let mut target = window.begin_texture_mode(thread, &mut texture);
+    target.clear_background(BACKGROUND);
+    renderer.draw(&mut target, &shown.canvas);
+    drop(target);
+    let image = texture.texture().load_image().map_err(shot_error)?;
+    Ok(image.get_image_data().to_vec())
+}
+
+/// Draw the last picture of the window again, because its pixels on the screen can be lost or covered. The
+/// renderer must have all parts of it. Another thread makes the file.
+pub fn shoot(
+    window: &mut RaylibHandle,
+    thread: &RaylibThread,
+    renderer: &Renderer,
+    shown: &Shown,
+) -> Receiver<Result<Pasted, String>> {
+    let (sender, receiver) = channel();
+    let (width, height) = (shown.width as u32, shown.height as u32);
+    let pixels = pixels(window, thread, renderer, shown);
+    std::thread::spawn(move || {
+        let shot = pixels.and_then(|pixels| {
+            let rows = pixels.chunks_exact(width as usize).rev().flatten();
+            // The window is not transparent, but the texture keeps the alpha of its last commands.
+            let rgba = rows.flat_map(|pixel| [pixel.r, pixel.g, pixel.b, u8::MAX]);
+            Pasted::new(width, height, rgba.collect()).map_err(shot_error)
+        });
+        // The window can be closed already.
+        let _ = sender.send(shot);
+    });
+    receiver
+}
+
 impl Outside {
+    fn take_shot(&mut self) -> Option<Result<Pasted, String>> {
+        let shot = match self.shooting.as_ref()?.try_recv() {
+            Ok(shot) => shot,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err(shot_error(THREAD_STOPPED)),
+        };
+        self.shooting = None;
+        Some(shot)
+    }
+
     fn take_image(&mut self, app: &mut App) -> Option<Pasted> {
         let image = match self.pasting.as_ref()?.try_recv() {
             Ok(image) => image,
             Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err(paste_error(PASTE_STOPPED)),
+            Err(TryRecvError::Disconnected) => Err(paste_error(THREAD_STOPPED)),
         };
         self.pasting = None;
         image.map_err(|error| app.notice(error)).ok()
@@ -236,6 +303,7 @@ impl Outside {
             }
         }
         app.ui.pasted = self.take_image(app);
+        app.ui.shot = self.take_shot();
         app.ui.heard = self.sounds.heard();
         let cues = app.frame(screen, clock);
         let track = app.ui.listens.as_ref();
@@ -269,11 +337,12 @@ pub fn run(
         sounds: Sounds::new(resources),
         desktop: Desktop::default(),
         pasting: None,
+        shooting: None,
     };
     let start = Instant::now();
     let mut last = start;
     let mut title = String::new();
-    let mut shown = (Canvas::default(), 0, 0);
+    let mut shown = Shown::default();
     let mut shown_at: Option<Instant> = None;
     let mut closes = window.window_should_close();
     while !closes && !stops() {
@@ -301,6 +370,9 @@ pub fn run(
             };
             last = now;
             outside.frame(window, app, &screen, clock);
+            if app.ui.wants_shot {
+                outside.shooting = Some(shoot(window, thread, &renderer, &shown));
+            }
             if !app.ui.input.is_waiting() || since.elapsed() >= FRAME {
                 break;
             }
@@ -314,8 +386,8 @@ pub fn run(
         for error in errors {
             app.notice(error);
         }
-        let is_same = shown.0 == app.ui.canvas
-            && (shown.1, shown.2) == (width, height)
+        let is_same = shown.canvas == app.ui.canvas
+            && (shown.width, shown.height) == (width, height)
             && !new_files
             && shown_at.is_some_and(|at| at.elapsed() < REFRESH);
         if window.is_window_minimized() {
@@ -328,7 +400,11 @@ pub fn run(
             renderer.draw(&mut target, &app.ui.canvas);
             drop(target);
             window.swap_screen_buffer();
-            shown = (app.ui.canvas.clone(), width, height);
+            shown = Shown {
+                canvas: app.ui.canvas.clone(),
+                width,
+                height,
+            };
             shown_at = Some(since);
         }
         let is_idle = !app.is_moving();

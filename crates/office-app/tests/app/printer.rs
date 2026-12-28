@@ -48,7 +48,7 @@ impl Files {
         self.floor.present(agent, &self.path(name), at)
     }
 
-    fn picture(&self, agent: u32, name: &str, (width, height): (u32, u32), at: i64) -> FileId {
+    pub fn picture(&self, agent: u32, name: &str, (width, height): (u32, u32), at: i64) -> FileId {
         let picture = image::RgbImage::from_pixel(width, height, image::Rgb([200, 90, 40]));
         picture.save(self.path(name)).unwrap();
         self.floor.present(agent, &self.path(name), at)
@@ -335,9 +335,9 @@ fn a_file_opens_in_another_program_unless_it_is_gone() {
     assert_eq!(desktop.items("File"), ["notes.txt"]);
 }
 
-const VIEW_IMAGE: &str = "View image";
+pub const VIEW_IMAGE: &str = "View image";
 /// The large image has this button, and the page of the printer does not.
-const TO_PRINTER: &str = "< Printer";
+pub const TO_PRINTER: &str = "< Printer";
 
 #[test]
 fn an_image_covers_the_window_and_goes_back_to_the_printer() {

@@ -12,6 +12,7 @@ mod computer;
 mod depth;
 mod dialogs;
 mod directory;
+mod feedback;
 mod machines;
 mod mails;
 mod phases;
@@ -39,6 +40,7 @@ use office_app::ui::canvas::Point;
 use office_app::ui::clock::{Clock, Phases};
 use office_app::ui::controls::Control;
 use office_app::ui::{Screen, text_size};
+use office_app::window::{Shown, shoot};
 use office_core::agent::Desk;
 use office_core::api::FloorApi;
 use office_core::machine::{Bay, Facing, MachineView};
@@ -60,6 +62,7 @@ use crate::computer::{COMPUTER_SCENES, FORM_SCENES, LARGE};
 use crate::depth::DEPTH_SCENES;
 use crate::dialogs::DIALOG_SCENES;
 use crate::directory::{DIRECTORY_SCENES, FIRST_START};
+use crate::feedback::FEEDBACK_SCENES;
 use crate::machines::MACHINE_SCENES;
 use crate::mails::{MAIL_ROOMS, MAIL_SCENES};
 use crate::plan::{first_plan, second_row};
@@ -421,7 +424,24 @@ impl<'a> Shot<'a> {
             },
         };
         self.app.ui.input.begin_frame();
+        let canvas = self.app.ui.canvas.clone();
         self.app.frame(&screen, clock);
+        if self.app.ui.wants_shot {
+            let Studio {
+                window,
+                thread,
+                renderer,
+                ..
+            } = studio;
+            renderer.prepare(window, thread, &canvas);
+            let shown = Shown {
+                canvas,
+                width,
+                height,
+            };
+            let shot = shoot(window, thread, renderer, &shown).recv();
+            self.app.ui.shot = Some(shot.expect("the thread gives a picture"));
+        }
     }
 
     /// Run the frames before the last one.
@@ -735,6 +755,7 @@ fn all_scenes() -> impl Iterator<Item = &'static Scene> {
         .chain(MAIL_SCENES)
         .chain(BACK_SCENES)
         .chain(REFERENCE_SCENES)
+        .chain(FEEDBACK_SCENES)
         .chain(WORK_SCENES)
         .chain(DEPTH_SCENES)
         .chain(TAG_SCENES)
@@ -788,6 +809,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .chain(MAIL_SCENES)
             .chain(BACK_SCENES)
             .chain(REFERENCE_SCENES)
+            .chain(FEEDBACK_SCENES)
             .chain(WORK_SCENES)
             .chain(DEPTH_SCENES)
             .chain(TAG_SCENES)

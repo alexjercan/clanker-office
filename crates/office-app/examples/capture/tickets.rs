@@ -269,7 +269,7 @@ pub fn planned_tickets(stage: &mut Stage) {
     );
 }
 
-fn window(stage: &mut Stage) {
+pub fn window(stage: &mut Stage) {
     tickets(stage);
     stage.open_tickets();
 }

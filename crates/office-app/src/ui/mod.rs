@@ -16,6 +16,7 @@ pub mod dialog;
 pub mod directory;
 pub mod document;
 pub mod editor;
+pub mod feedback;
 pub mod files;
 pub mod form;
 pub mod history;
@@ -180,6 +181,10 @@ pub struct Ui {
     pub takes_images: bool,
     /// An image that another thread took from the clipboard.
     pub pasted: Option<Pasted>,
+    /// The window must make a picture of what it showed before this frame.
+    pub wants_shot: bool,
+    /// This picture, or its error. Another thread makes the file, so it comes some frames later.
+    pub shot: Option<Result<Pasted, String>>,
 }
 
 impl Ui {
@@ -192,6 +197,7 @@ impl Ui {
         self.card = Tooltip::default();
         self.follows = None;
         self.takes_images = false;
+        self.wants_shot = false;
         self.accept = true;
         self.clips.clear();
         self.width = screen.width;

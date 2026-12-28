@@ -46,6 +46,8 @@ Related documents:
 13. [Mail](#13-mail)
 14. [Way back](#14-way-back)
 15. [Work](#15-work)
+16. [Mic](#16-mic)
+17. [Bug report](#17-bug-report)
 
 ## 1. Main room
 
@@ -1535,6 +1537,7 @@ reply or a ticket, and the details of a call in the Machine Inspector.
 | Room | `1` to `8` | Open the computer of the desk |
 | Any window | Escape | Close an open menu or list, or answer an open question with Keep. Else go back one window. The first window closes |
 | Any window | X, click outside | Close all windows. A click outside closes an open menu first |
+| Floor | F10 | Open the bug report (section 17) over the room or over any window |
 | Any window | Back button of the mouse | Go back one window. The first window stays |
 | Startup directory | Escape | Keep, if an evict question shows. The screen does not close |
 | Composer | Enter / Shift+Enter | Send / new line |
@@ -1878,7 +1881,7 @@ A mail about a to-do with work has the button "Show work".
 
 These boxes have a Mic button: the message to an employee, a free answer, the coffee table, the
 ticket form, a new mail, the reply to a mail, the description of a to-do, a comment on a line, "Send back...", and
-the instructions of an employee. Fields with one line, tags and filters have none.
+the instructions of an employee, and the bug report. Fields with one line, tags and filters have none.
 
 - A click records, and the button is a red Rec. The spoken text goes to the end of the box. The next
   click stops. The button is then "..." until the last text is there. Ctrl+R does the same.
@@ -1891,3 +1894,20 @@ the instructions of an employee. Fields with one line, tags and filters have non
 - If the box goes away, also by a change of the tab, the recording stops and its last text is lost.
   The text that is in the box follows the rules of the box. While a comment records, a click on
   another line does nothing.
+
+## 17. Bug report
+
+New in v2. Source: `ui/feedback.rs`. Case label: "BUG REPORT". F10 opens it over the room and over all
+windows of a floor. It does not open over the Building Directory, or while a floor opens. The pictures are
+`target/captures/v2/v2-report-*.png`.
+
+- At the left is the screenshot: the window as it was before F10. At the right is Description with Mic
+  (section 16). Below them are Cancel and Send.
+- Send makes a ticket of this floor. Its title is the first line of the text. Its text is the
+  complete text and the picture, which is the attachment `screenshot.png`. Then the report closes, and the
+  ticket comes out of the Tickets machine.
+- Send needs a text, and it waits for the screenshot. While the engine saves, the report is disabled.
+- An error shows above the buttons. The text and the screenshot stay. If there is no screenshot because
+  of an error, the text can go alone.
+- Cancel and Escape drop the report. The windows behind it are as before, but a recording in one of
+  them ends when the report opens. A click outside does nothing.
