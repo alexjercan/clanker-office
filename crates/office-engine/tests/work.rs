@@ -13,12 +13,12 @@ use office_core::agent::AgentState;
 use office_core::api::{Command, OfficeApi, OpenState, WorkChange};
 use office_core::event::{Activity, AgentEvent};
 
-use office_core::floor::FLOOR_FILE;
 use office_core::harness::Harness;
 use office_core::ids::{AgentId, CommentId, MailId, TicketId, TodoId};
 use office_core::mail::{MailAuthor, Topic};
 use office_core::state::StateFolder;
 use office_core::ticket::TicketStatus;
+use office_core::todo::TODOS_FILE;
 use office_core::todo::{TodoChange, TodoFields, TodoStatus};
 use office_core::transcript::{MAIL_RECEIVED, WORK_RECEIVED};
 use office_core::work::{
@@ -410,10 +410,10 @@ fn change_saved(world: &mut World, change: impl FnOnce(&mut Value)) {
     world.shutdown();
     let folder = StateFolder::open(folder).unwrap().unwrap();
     let mut file: Value =
-        serde_json::from_slice(&fs::read(folder.file(FLOOR_FILE)).unwrap()).unwrap();
-    change(&mut file["todos"]["tasks"][0]["work"]);
+        serde_json::from_slice(&fs::read(folder.file(TODOS_FILE)).unwrap()).unwrap();
+    change(&mut file["tasks"][0]["work"]);
     folder
-        .replace(FLOOR_FILE, file.to_string().as_bytes())
+        .replace(TODOS_FILE, file.to_string().as_bytes())
         .unwrap();
     world.start();
 }
@@ -533,10 +533,10 @@ fn only_the_user_can_delete_work_that_is_not_approved() {
     world.shutdown();
     let folder = StateFolder::open(state).unwrap().unwrap();
     let mut file: Value =
-        serde_json::from_slice(&fs::read(folder.file(FLOOR_FILE)).unwrap()).unwrap();
-    file["todos"]["tasks"] = json!([]);
+        serde_json::from_slice(&fs::read(folder.file(TODOS_FILE)).unwrap()).unwrap();
+    file["tasks"] = json!([]);
     folder
-        .replace(FLOOR_FILE, file.to_string().as_bytes())
+        .replace(TODOS_FILE, file.to_string().as_bytes())
         .unwrap();
     world.start();
     let floor = world.open();

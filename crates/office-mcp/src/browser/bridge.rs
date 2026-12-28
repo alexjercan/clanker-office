@@ -19,7 +19,7 @@ use tokio::task::JoinHandle;
 use super::batch::Batch;
 use super::comment;
 use super::install::BrowserFolders;
-use super::push::{self, Action, Push};
+use super::push::{self, Action, Push, TodoFiles};
 use super::{
     ADDRESS_FILE, Address, FRAME_MAX, HELLO, HELLO_MAX, LOCK_FILE, TOKEN_LENGTH, key, read_frame,
     state_folder, write_frame,
@@ -80,6 +80,7 @@ pub trait ReviewHost: Send + Sync {
         nonce: String,
         fields: TodoFields,
         parent: Option<TodoId>,
+        files: TodoFiles,
     ) -> Result<TodoId, String>;
     fn push_file(
         &self,

@@ -22,7 +22,7 @@ use crate::printer::{NewFile, PrinterView};
 use crate::question::{Answer, Question};
 use crate::settings::{FloorSettings, VoiceSettings};
 use crate::ticket::{TicketForm, TicketHandler, TicketsView};
-use crate::todo::{TodoChange, TodoTree};
+use crate::todo::{TodoChange, TodoForm, TodoTarget, TodoTree};
 use crate::transcript::TranscriptView;
 use crate::work::{
     ChangePart, Changes, FileChange as ChangedFile, FileLines, FileMode, LinePlace, WorkSource,
@@ -273,6 +273,9 @@ pub trait FloorApi: Send + Sync {
         ticket: Option<TicketId>,
         form: TicketForm,
     ) -> Receiver<Result<TicketId, String>>;
+
+    /// Save the fields and attachments of a to-do together on another thread.
+    fn save_todo(&self, target: TodoTarget, form: TodoForm) -> Receiver<Result<TodoId, String>>;
 
     /// Start mail to an agent. The result comes after the engine copies the files and saves the mail.
     fn send_user_mail(

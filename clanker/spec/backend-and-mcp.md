@@ -430,11 +430,11 @@ RO = `readOnlyHint:true`. D = `destructiveHint:true`.
 | `background_output` | `job_id`! id | RO |
 | `background_stop` | `job_id`! id | D |
 | `background_delete` | `job_id`! id | D |
-| `todo_create` | `title`! title, `description` string, `assigned_to` id or null, `status` status, `parent_id` id, `priority` priority, `tags` array of tags | |
+| `todo_create` | `title`! title, `description` string, `assigned_to` id or null, `status` status, `parent_id` id, `priority` priority, `tags` array of tags, `file_ids` ids, `paths` paths | |
 | `todo_list` | `assigned_to` id or null, `status` status, `parent_id` id or null, `root_id` id, `priority` priority, `tag` tag | RO |
 | `todo_get` | `id`! id | RO |
 | `todo_claim` | `id`! id | |
-| `todo_update` | `id`! id, `title` title, `description` string, `assigned_to` id or null, `status` status, `priority` priority, `tags` array of tags | |
+| `todo_update` | `id`! id, `title` title, `description` string, `assigned_to` id or null, `status` status, `priority` priority, `tags` array of tags, `file_ids` ids, `paths` paths | |
 | `todo_delete` | `id`! id, `recursive` boolean | D |
 | `work_start` | `todo_id`! id | |
 | `work_get` | `todo_id`! id | RO |
@@ -464,7 +464,7 @@ app and are not part of the Office.
 | `send_message` | `{message_id, state:"queued"}` |
 | `edit_agent` | `{agent_id, state:"edited"}` |
 | `attach_files`, `preview_file` | `{state:"presented", files:[{id, name, path}]}` |
-| `printer_list` | `{files:[{id, name, path, size, source, added_at, agent_id?, agent_name?, ticket_ids?, mail_ids?}]}`, the newest first. `source` is `user`, `agent` or the file source label |
+| `printer_list` | `{files:[{id, name, path, size, source, added_at, agent_id?, agent_name?, ticket_ids?, mail_ids?, todo_ids?}]}`, the newest first. `source` is `user`, `agent` or the file source label |
 | `printer_get` | one entry of the list, plus `original_path?`, `kept` and `expires_at?` |
 | `mail_send`, `mail_reply` | `{id, subject, updated_at, ticket_id?, todo_id?, agent_id, agent_name, needs_answer}` |
 | `mail_list` | `{mails:[the same entry]}`, the newest first |
@@ -480,7 +480,7 @@ app and are not part of the Office.
 | `work_*` | `{todo_id, state, branch, target_branch, path?, summary?, comments:[{id, file, side, line, line_text, text, from, agent_id?, agent_name?, commit?, replies?}], files?, not_committed?, conflicts?}`. `state` is `in_progress`, `ready_for_review` or `approved`. Only `work_get` has `files:[{path, change, old_path?, added_lines?, removed_lines?}]` |
 | `ask_user` | `{question_id, state:"waiting_for_user"}` |
 
-- A to-do entry has `id`, `title`, `status`, `priority`, and `tags`.
+- A to-do entry has `id`, `title`, `status`, `priority`, `tags`, and `files`. Each file has `file_id`, a unique attachment `name`, and the absolute `path` to the Printer copy.
   It can also have `parent_id`, `assigned_to`, or `work`. To-do details and
   their subtask entries have `progress`, which counts leaves as `{completed, total}`.
 - Priority from highest to lowest is `urgent`, `high`, `normal`, and `low`.
@@ -508,8 +508,8 @@ Other wrong arguments give JSON-RPC -32602 without a field name.
 | `assigned_to` | Invalid assigned_to: use the ID of an agent, or null. |
 | `parent_id`, `id` | Invalid parent_id: use the ID of a to-do. / Invalid id: use the ID of a to-do. |
 | missing | Missing id. / Missing title. / Supply at least one field to update. |
-| unknown (create) | Unknown argument. Use title, description, parent_id, assigned_to, status, priority, and tags. |
-| unknown (update) | Unknown argument. Use id, title, description, assigned_to, status, priority, and tags. |
+| unknown (create) | Unknown argument. Use title, description, parent_id, assigned_to, status, priority, tags, file_ids, and paths. |
+| unknown (update) | Unknown argument. Use id, title, description, assigned_to, status, priority, tags, file_ids, and paths. |
 | `questions` | Invalid questions: use an array of 1 to 3 questions. / Unknown argument. Use only questions. |
 | one question | "Question N: " + use an object. / question is missing. / invalid question: PROBLEM. / options must be an array of 1 to 4 strings. / allowFreeform must be true or false. / allowMultiple must be true or false. / unknown field. Use question, options, allowMultiple, and allowFreeform. / give options or allow a typed answer with allowFreeform. / allowMultiple needs options. |
 | one option | "Question N, option M: " + PROBLEM. / use one line without tabs. |
@@ -525,6 +525,13 @@ empty", "the text has control characters". N and M start at 1.
 - A claim works only on a pending leaf that is unassigned or already assigned to
   the caller. All its ancestors must be pending or in progress.
 - `root_id` of `todo_list` must be a to-do without a parent.
+- A to-do can link up to eight Printer files. Use `file_ids` for current Printer entries and
+  `paths` to copy files in. Relative paths start at the project folder. On update, either field
+  replaces the attachment list. Include the IDs to keep. Pass `file_ids: []` to clear the list.
+  Omitting both fields leaves the attachments in place. The Printer keeps each file while
+  a to-do links to it. Names are unique within each to-do. Use the returned attachment
+  name in Markdown links such as `![Example](attachment:example.png)`.
+- `todos.json` v1 holds the Whiteboard tree. `floor.json` v3 holds agent and floor data.
 - Each change is applied to a copy, saved, and then made visible.
 - Errors: "To-do not found in this project."; "To-do cannot be claimed. It must be
   pending, unassigned or assigned to you, and ready to start."; "This to-do has
@@ -788,7 +795,7 @@ and `CLANKER_OFFICE_STATE_DIR`.
 
 | Machine | Events | Entity |
 | --- | --- | --- |
-| `whiteboard` | `todo.created`, `todo.updated`, `todo.completed`, `todo.deleted` | `todo` with to-do details. Deletion includes the previous details for each removed task. |
+| `whiteboard` | `todo.created`, `todo.updated`, `todo.completed`, `todo.deleted` | `todo` with to-do details and `files` as Printer IDs. Deletion includes the previous details for each removed task. |
 | `tickets` | `ticket.created`, `ticket.planned`, `ticket.declined`, `ticket.completed` | `ticket` with ticket details, history, and attachment paths. |
 | `mail` | `mail.sent`, `mail.replied` | `mail` with the thread, message attachments, and read and archive flags. |
 | `printer` | `file.added` | `file` with printer details, including `id`, `name`, `path`, and `size` in bytes. |
@@ -804,9 +811,9 @@ trusted local tools. Clients can discover open projects with `floors.list`.
 | Type | Fields after `type` and `path` | Result |
 | --- | --- | --- |
 | `ticket.create` | `nonce`, `source` label of up to 64 characters, `title`, `body`, optional `url`, `fields`, `files` | `created` with `ticket` |
-| `todo.list` | Optional `status`, `priority`, and `tag` | `ok` with `tasks` |
-| `todo.create` | `nonce`, `title`, optional `description`, `priority`, `tags`, and `parent_id` | `created` with `todo` |
-| `todo.update` | `id`, optional `title`, `description`, `status`, `priority`, `tags`, and `assigned_to` (ID or null) | `ok` with `todo` |
+| `todo.list` | Optional `status`, `priority`, and `tag` | `ok` with `tasks` and their Printer attachments |
+| `todo.create` | `nonce`, `title`, optional `description`, `priority`, `tags`, `parent_id`, `file_ids`, and `paths` | `created` with `todo` |
+| `todo.update` | `id`, optional `title`, `description`, `status`, `priority`, `tags`, `assigned_to` (ID or null), `file_ids`, and `paths` | `ok` with `todo` |
 | `todo.delete` | `id`, optional boolean `recursive` (default false) | `ok` with `todo` |
 | `mail.list` | None | `ok` with `mails` |
 | `mail.send` | `to` (agent ID or exact name), `subject`, `body`, optional `from` | `created` with `mail` |
@@ -828,6 +835,9 @@ Invalid data or a write error returns `failed` with `error`. A nonce is
 a lowercase UUID (8-4-4-4-12). Clients can send an optional nonce to correlate
 the other action results. Only `ticket.create`, `todo.create`, and
 `printer.add` deduplicate retries.
+
+Bridge to-do attachments use the same `file_ids` and `paths` rules as the MCP tools.
+Relative paths start at the floor's project folder.
 
 A ticket source has a label, optional nonce and URL, and ordered metadata
 fields. A push can provide `fields` as an array of `[label, value]` pairs.

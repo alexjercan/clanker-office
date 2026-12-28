@@ -8,12 +8,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::ids::{AgentId, TodoId};
+use crate::ids::{AgentId, FileId, TodoId};
+use crate::json;
+use crate::printer::PrinterView;
 use crate::text::{has_control_characters, has_line_control_characters};
+use crate::ticket::{
+    Attachment, AttachmentView, NameError, NewAttachment, attachments, check_names,
+};
 use crate::work::{self, WorkRecord};
 
 /// The only length limit of user text. It is a rule of the user interface.
 pub const TITLE_MAX: usize = 256;
+pub const TODOS_FILE: &str = "todos.json";
+pub const VERSION: u32 = 1;
+pub const ATTACHMENT_LIMIT: usize = 8;
 pub const TODO_LIMIT: usize = 512;
 pub const TAG_PATTERN: &str = "^[a-z0-9_-]+$";
 const BACKLOG: &str = "backlog";
@@ -31,6 +39,9 @@ pub mod key {
     pub const TAGS: &str = "tags";
     pub const ROOT: &str = "root_id";
     pub const RECURSIVE: &str = "recursive";
+    pub const FILES: &str = "files";
+    pub const FILE_IDS: &str = "file_ids";
+    pub const PATHS: &str = "paths";
     pub const TASKS: &str = "tasks";
     pub const PROGRESS: &str = "progress";
     pub const COMPLETED: &str = "completed";
@@ -143,6 +154,19 @@ impl FromStr for TodoPriority {
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum TodoError {
+    #[error("A to-do can have at most {ATTACHMENT_LIMIT} attachments.")]
+    FileLimit,
+    #[error("A printer file can appear only once in a to-do.")]
+    DuplicateFile,
+    #[error("An attachment is missing from the printer.")]
+    FileNotFound,
+    #[error("Attachments require a to-do creation or update.")]
+    AttachmentChange,
+    #[error("Attachment not found: {0}.")]
+    AttachmentNotFound(String),
+    #[error(transparent)]
+    Name(#[from] NameError),
+
     #[error("Missing title.")]
     TitleMissing,
     #[error("Invalid title: use at most {TITLE_MAX} UTF-8 bytes.")]
@@ -224,16 +248,36 @@ pub struct TodoRecord {
     /// The work in its own copy of the project. `None`: it has no copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<WorkRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<Attachment>,
 }
 
 /// The saved form of a tree.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TodoFile {
+    pub version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_id: Option<TodoId>,
     pub collapsed: bool,
     pub tasks: Vec<TodoRecord>,
+}
+
+impl Default for TodoFile {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            last_id: None,
+            collapsed: false,
+            tasks: Vec::new(),
+        }
+    }
+}
+
+impl TodoFile {
+    pub fn to_json(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("the to-do state has only string keys")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -275,6 +319,7 @@ pub struct TodoTree {
 /// `None` keeps a field on update.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TodoFields {
+    pub files: Option<Vec<Attachment>>,
     pub title: Option<String>,
     pub description: Option<String>,
     pub status: Option<TodoStatus>,
@@ -353,10 +398,50 @@ pub fn check_description(description: &str) -> Result<(), TodoError> {
 }
 
 impl TodoTree {
+    pub fn parse(
+        data: &[u8],
+        has_agent: impl Fn(AgentId) -> bool,
+        has_file: impl Fn(FileId) -> bool,
+    ) -> Result<Self, String> {
+        json::check_version(data, VERSION)?;
+        let file: TodoFile = json::parse(data)?;
+        for (index, task) in file.tasks.iter().enumerate() {
+            if task.assigned_to.is_some_and(|agent| !has_agent(agent)) {
+                return Err(format!(
+                    "tasks[{index}] (to-do #{}): assigned_to is not an agent",
+                    task.id
+                ));
+            }
+            if let Some(file) = task
+                .files
+                .iter()
+                .position(|attachment| !has_file(attachment.file))
+            {
+                return Err(format!(
+                    "tasks[{index}].files[{file}] (to-do #{}): unknown printer file",
+                    task.id
+                ));
+            }
+        }
+        Self::load(file)
+    }
+
+    pub fn files(&self) -> impl Iterator<Item = FileId> + '_ {
+        self.tasks
+            .iter()
+            .flat_map(|task| task.record.files.iter().map(|attachment| attachment.file))
+    }
+
     /// Read a saved tree. The error names the to-do and the problem.
     pub fn load(file: TodoFile) -> Result<Self, String> {
+        if file.version != VERSION {
+            return Err(format!(
+                "version: {} is not supported. Use {VERSION}.",
+                file.version
+            ));
+        }
         if file.tasks.len() > TODO_LIMIT {
-            return Err(format!("todos.tasks has more than {TODO_LIMIT} to-dos"));
+            return Err(format!("tasks has more than {TODO_LIMIT} to-dos"));
         }
         let mut tree = Self {
             last_id: file.last_id,
@@ -364,8 +449,7 @@ impl TodoTree {
             ..Self::default()
         };
         for (index, record) in file.tasks.into_iter().enumerate() {
-            let error =
-                |problem: &str| format!("todos.tasks[{index}] (to-do #{}): {problem}", record.id);
+            let error = |problem: &str| format!("tasks[{index}] (to-do #{}): {problem}", record.id);
             if tree
                 .tasks
                 .last()
@@ -392,6 +476,7 @@ impl TodoTree {
                     return Err(error("tags: duplicate tag"));
                 }
             }
+            check_files(&record.files).map_err(|problem| error(&format!("files: {problem}")))?;
             let work = record.work.as_ref().map_or(Ok(()), WorkRecord::check);
             work.map_err(error)?;
             tree.tasks.push(Todo::new(record));
@@ -402,6 +487,7 @@ impl TodoTree {
 
     pub fn save(&self) -> TodoFile {
         TodoFile {
+            version: VERSION,
             last_id: self.last_id,
             collapsed: self.collapsed,
             tasks: self.tasks.iter().map(|task| task.record.clone()).collect(),
@@ -638,6 +724,7 @@ impl TodoTree {
                     created_by,
                     collapsed: false,
                     work: None,
+                    files: Vec::new(),
                 };
                 fields.write(&mut record);
                 self.last_id = Some(id);
@@ -687,20 +774,27 @@ impl TodoTree {
 
     /// The form of one to-do in tool results. `detail` adds the description and the related to-dos.
     pub fn json(&self, task: &Todo, detail: bool) -> Value {
-        let mut value = task.entry();
+        self.entry_json(task, detail, None)
+    }
+
+    pub fn entry_json(&self, task: &Todo, detail: bool, printer: Option<&PrinterView>) -> Value {
+        let mut value = task.entry(printer);
         value[key::PROGRESS] = task.progress.json();
         if detail {
             value[key::DESCRIPTION] = json!(task.record.description);
-            value[key::ANCESTORS] = self.ancestors(task).map(Todo::entry).collect();
+            value[key::ANCESTORS] = self
+                .ancestors(task)
+                .map(|task| task.entry(printer))
+                .collect();
             value[key::SUBTASKS] = self
                 .children(task)
-                .map(|child| self.json(child, false))
+                .map(|child| self.entry_json(child, false, printer))
                 .collect();
         }
         value
     }
 
-    pub fn list_json(&self, filter: TodoFilter) -> Value {
+    pub fn list_json(&self, filter: TodoFilter, printer: &PrinterView) -> Value {
         let matches = |task: &&Todo| {
             filter
                 .assigned_to
@@ -720,8 +814,80 @@ impl TodoTree {
                     .as_ref()
                     .is_none_or(|tag| task.record.tags.contains(tag))
         };
-        let tasks: Value = self.walk().filter(matches).map(Todo::entry).collect();
+        let tasks: Value = self
+            .walk()
+            .filter(matches)
+            .map(|task| task.entry(Some(printer)))
+            .collect();
         json!({key::TASKS: tasks, key::PROGRESS: self.progress.json()})
+    }
+}
+
+fn check_files(files: &[Attachment]) -> Result<(), TodoError> {
+    if files.len() > ATTACHMENT_LIMIT {
+        return Err(TodoError::FileLimit);
+    }
+    check_names(files.iter().map(|file| file.name.as_str()))?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TodoTarget {
+    New { parent: Option<TodoId> },
+    Todo(TodoId),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TodoForm {
+    pub fields: TodoFields,
+    pub attach: Vec<NewAttachment>,
+    pub detach: Vec<String>,
+}
+
+impl TodoForm {
+    pub fn check(&self, present: &[Attachment]) -> Result<(), TodoError> {
+        if let Some(name) = self
+            .detach
+            .iter()
+            .find(|name| !present.iter().any(|file| file.name == **name))
+        {
+            return Err(TodoError::AttachmentNotFound(name.clone()));
+        }
+        let stays = present
+            .iter()
+            .filter(|file| !self.detach.contains(&file.name));
+        if stays.clone().count() + self.attach.len() > ATTACHMENT_LIMIT {
+            return Err(TodoError::FileLimit);
+        }
+        let new = self.attach.iter().map(|file| file.name.as_str());
+        check_names(stays.map(|file| file.name.as_str()).chain(new))?;
+        self.fields.check()
+    }
+
+    /// Build a change after the Printer supplies the IDs of the new attachments.
+    pub fn change(
+        mut self,
+        target: TodoTarget,
+        present: &[Attachment],
+        ids: Vec<FileId>,
+        created_by: Option<AgentId>,
+    ) -> TodoChange {
+        let stays = present
+            .iter()
+            .filter(|file| !self.detach.contains(&file.name))
+            .cloned();
+        self.fields.files = Some(stays.chain(attachments(self.attach, ids)).collect());
+        match target {
+            TodoTarget::New { parent } => TodoChange::Create {
+                fields: self.fields,
+                parent,
+                created_by,
+            },
+            TodoTarget::Todo(id) => TodoChange::Update {
+                id,
+                fields: self.fields,
+            },
+        }
     }
 }
 
@@ -731,6 +897,9 @@ impl TodoFields {
         self.description
             .as_deref()
             .map_or(Ok(()), check_description)?;
+        if let Some(files) = &self.files {
+            check_files(files)?;
+        }
         for tag in self.tags.iter().flatten() {
             check_tag(tag)?;
         }
@@ -738,6 +907,9 @@ impl TodoFields {
     }
 
     fn write(self, record: &mut TodoRecord) {
+        if let Some(files) = self.files {
+            record.files = files;
+        }
         if let Some(title) = self.title {
             record.title = title;
         }
@@ -774,7 +946,7 @@ impl Todo {
         }
     }
 
-    fn entry(&self) -> Value {
+    fn entry(&self, printer: Option<&PrinterView>) -> Value {
         let record = &self.record;
         let mut value = json!({
             key::ID: record.id,
@@ -782,7 +954,16 @@ impl Todo {
             key::STATUS: record.status,
             key::PRIORITY: record.priority,
             key::TAGS: record.tags,
+            key::FILES: record.files.iter().map(|file| file.file).collect::<Vec<_>>(),
         });
+        if let Some(printer) = printer {
+            value[key::FILES] = record
+                .files
+                .iter()
+                .filter_map(|file| file.view(printer))
+                .map(|file| AttachmentView::json(&file))
+                .collect();
+        }
         if let Some(parent) = record.parent_id {
             value[key::PARENT] = json!(parent);
         }
@@ -985,7 +1166,7 @@ mod tests {
         let error = TodoTree::load(file).unwrap_err();
         assert_eq!(
             error,
-            "todos.tasks[3] (to-do #4): parent_id does not name an earlier to-do"
+            "tasks[3] (to-do #4): parent_id does not name an earlier to-do"
         );
         let mut file = tree.save();
         file.last_id = Some(id(4));
@@ -1043,16 +1224,21 @@ mod tests {
             tree.json(tree.get(id(2)).unwrap(), true),
             json!({
                 "id": 2, "title": "Tests", "status": "pending", "parent_id": 1,
-                "priority": "normal", "tags": [],
+                "priority": "normal", "tags": [], "files": [],
                 "progress": {"completed": 0, "total": 1}, "description": "",
                 "ancestors": [{"id": 1, "title": "Release", "status": "pending",
-                               "priority": "normal", "tags": []}],
+                               "priority": "normal", "tags": [], "files": []}],
                 "subtasks": [{"id": 4, "title": "Unit tests", "status": "pending", "parent_id": 2,
-                              "priority": "normal", "tags": [],
+                              "priority": "normal", "tags": [], "files": [],
                               "assigned_to": 2, "progress": {"completed": 0, "total": 1}}],
             })
         );
-        let list = |filter| tree.list_json(filter)["tasks"].as_array().unwrap().len();
+        let list = |filter| {
+            tree.list_json(filter, &PrinterView::default())["tasks"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
         assert_eq!(list(TodoFilter::default()), 5);
         assert_eq!(
             list(TodoFilter {
@@ -1125,7 +1311,7 @@ mod tests {
         file.tasks[1].work = Some(wrong);
         let error = TodoTree::load(file).unwrap_err();
         assert!(
-            error.starts_with("todos.tasks[1] (to-do #2): work.branch"),
+            error.starts_with("tasks[1] (to-do #2): work.branch"),
             "{error}"
         );
 

@@ -12,6 +12,7 @@ the same list. Tasks have numeric IDs and can have subtasks.
 
 - `todo_list`: Lists tasks. Filter by status, assignee, parent, root, priority,
   or tag. The `priority` and `tag` filters match exact values on each task.
+  Entries include the ID, name, and path of each attachment.
 - `todo_get`: Reads one task with its description, ancestors, and subtasks.
 - `todo_create`: Adds a task. Pass a `title`, and optionally `description`,
   `parent_id`, `assigned_to`, `status`, `priority`, and `tags`. The defaults
@@ -22,6 +23,11 @@ the same list. Tasks have numeric IDs and can have subtasks.
 - `todo_update`: Changes the title, description, status, assignee, priority,
   or tags. Null removes the assignee. Supply `tags` to replace the list, or
   `[]` to clear it. Omitted fields keep their values.
+- `todo_create` and `todo_update` accept `file_ids` for Printer files and
+  `paths` for files to copy. You can attach up to eight. On update, include
+  the IDs to keep when you supply either field. Use `file_ids: []` to clear
+  attachments. Use their returned names in Markdown, for example
+  `![Example](attachment:example.png)`.
 - `todo_delete`: Deletes a task. A task with subtasks needs `recursive: true`.
 
 The statuses are `pending`, `in_progress`, `completed`, `blocked`, and

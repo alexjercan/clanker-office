@@ -10,13 +10,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::ids::{AgentId, FileId, MailId, TicketId};
+use crate::ids::{AgentId, FileId, MailId, TicketId, TodoId};
 use crate::json;
 use crate::mail::MailList;
 use crate::text::prefix;
 use crate::ticket::TicketList;
 
+use crate::todo::TodoTree;
+
 pub const PRINTER_FILE: &str = "printer.json";
+
 pub const VERSION: u32 = 2;
 /// In the state folder of the floor. It has the copies.
 pub const FILES_FOLDER: &str = "files";
@@ -48,6 +51,7 @@ pub mod key {
     pub const EXPIRES: &str = "expires_at";
     pub const TICKETS: &str = "ticket_ids";
     pub const MAILS: &str = "mail_ids";
+    pub const TODOS: &str = "todo_ids";
     pub const FILES: &str = "files";
 }
 
@@ -224,7 +228,7 @@ pub fn is_safe_name(name: &str) -> bool {
 pub enum FileError {
     #[error("File not found in the printer of this project.")]
     NotFound,
-    #[error("A ticket or a mail uses this file, so it stays.")]
+    #[error("A ticket, a mail, or a to-do uses this file, so it stays.")]
     InUse,
     #[error("All file numbers of this project are used.")]
     Limit,
@@ -368,10 +372,16 @@ impl FileList {
     }
 
     /// Write which entries nothing uses. False if nothing changed.
-    pub fn settle(self: &mut Arc<Self>, tickets: &TicketList, mails: &MailList, now: i64) -> bool {
+    pub fn settle(
+        self: &mut Arc<Self>,
+        tickets: &TicketList,
+        mails: &MailList,
+        todos: &TodoTree,
+        now: i64,
+    ) -> bool {
         let of_tickets = tickets.files().map(|(_, file)| file);
         let of_mails = mails.files().map(|(_, file)| file);
-        let used: HashSet<FileId> = of_tickets.chain(of_mails).collect();
+        let used: HashSet<FileId> = of_tickets.chain(of_mails).chain(todos.files()).collect();
         let next = |file: &StoredFile| Self::dangling(file, used.contains(&file.id), now);
         if self.iter().all(|file| next(file) == file.dangling_since) {
             return false;
@@ -401,6 +411,7 @@ pub struct FileView {
     pub tickets: Vec<TicketId>,
     /// The mails that use it, the oldest first.
     pub mails: Vec<MailId>,
+    pub todos: Vec<TodoId>,
 }
 
 impl FileView {
@@ -427,6 +438,9 @@ impl FileView {
         }
         if !self.mails.is_empty() {
             value[key::MAILS] = json!(self.mails);
+        }
+        if !self.todos.is_empty() {
+            value[key::TODOS] = json!(self.todos);
         }
         value
     }
@@ -466,15 +480,30 @@ pub struct PrinterView {
 }
 
 impl FileView {
-    /// A ticket or a mail has the file.
+    /// A ticket, a mail, or a to-do has the file.
     pub fn is_used(&self) -> bool {
-        !self.tickets.is_empty() || !self.mails.is_empty()
+        !self.tickets.is_empty() || !self.mails.is_empty() || !self.todos.is_empty()
     }
 }
 
 impl PrinterView {
     /// `folder` is the folder of the copies.
     pub fn new(list: &FileList, tickets: &TicketList, mails: &MailList, folder: &Path) -> Self {
+        Self::with_todos(list, tickets, mails, &TodoTree::default(), folder)
+    }
+
+    pub fn with_todos(
+        list: &FileList,
+        tickets: &TicketList,
+        mails: &MailList,
+        todos: &TodoTree,
+        folder: &Path,
+    ) -> Self {
+        let mut of_todos = uses(
+            todos
+                .iter()
+                .flat_map(|todo| todo.record.files.iter().map(|file| (todo.id(), file.file))),
+        );
         let mut of_tickets = uses(tickets.files());
         let mut of_mails = uses(mails.files());
 
@@ -482,6 +511,7 @@ impl PrinterView {
             path: folder.join(file.copy_name()),
             tickets: of_tickets.remove(&file.id).unwrap_or_default(),
             mails: of_mails.remove(&file.id).unwrap_or_default(),
+            todos: of_todos.remove(&file.id).unwrap_or_default(),
             file: Arc::clone(file),
         };
         Self {
@@ -600,18 +630,23 @@ pub(crate) mod tests {
     #[test]
     fn a_file_without_a_use_goes_after_a_day() {
         let mut list = Arc::new(list());
-        assert!(list.settle(&tickets(), &MailList::default(), 100));
+        assert!(list.settle(&tickets(), &MailList::default(), &TodoTree::default(), 100));
         let time = |list: &FileList, value| list.get(id(value)).unwrap().expires_at();
         assert_eq!((time(&list, 1), time(&list, 2)), (None, Some(5 + DAY)));
         assert!(
-            !list.settle(&tickets(), &MailList::default(), 200),
+            !list.settle(&tickets(), &MailList::default(), &TodoTree::default(), 200),
             "nothing changed"
         );
         assert_eq!(list.expired(4 + DAY), []);
         assert_eq!(list.expired(5 + DAY), [id(2)]);
 
         // The end of the last use starts the day.
-        assert!(list.settle(&TicketList::default(), &MailList::default(), 300));
+        assert!(list.settle(
+            &TicketList::default(),
+            &MailList::default(),
+            &TodoTree::default(),
+            300
+        ));
         assert_eq!(time(&list, 1), Some(300 + DAY));
         let files = Arc::make_mut(&mut list);
         files.keep(id(1), true, 400).unwrap();
@@ -619,7 +654,12 @@ pub(crate) mod tests {
         files.keep(id(1), false, 500).unwrap();
         assert_eq!(time(files, 1), Some(500 + DAY));
         // The clock moved back.
-        assert!(list.settle(&TicketList::default(), &MailList::default(), 50));
+        assert!(list.settle(
+            &TicketList::default(),
+            &MailList::default(),
+            &TodoTree::default(),
+            50
+        ));
         assert_eq!(time(&list, 1), Some(50 + DAY));
     }
 
@@ -671,7 +711,7 @@ pub(crate) mod tests {
         let mut list = list();
         list.keep(id(2), true, 6).unwrap();
         let mut list = Arc::new(list);
-        list.settle(&tickets(), &MailList::default(), 6);
+        list.settle(&tickets(), &MailList::default(), &TodoTree::default(), 6);
         let folder = Path::new("/state/files");
         let view = PrinterView::new(&list, &tickets(), &MailList::default(), folder);
         let path = |name: &str| folder.join(name).display().to_string();

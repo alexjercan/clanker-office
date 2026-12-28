@@ -271,7 +271,7 @@ fn to_do_tools_change_the_list_and_the_change_is_on_the_disk() {
     let floor = world.open();
     let ada = floor.hire("Ada", Harness::Claude, None);
     let mcp = world.mcp(Harness::Claude);
-    let file = floor.state_folder().join("floor.json");
+    let file = floor.state_folder().join(office_core::todo::TODOS_FILE);
     let created = mcp.ok(
         "todo_create",
         json!({"title": "Build", "description": "all"}),

@@ -190,7 +190,7 @@ fn a_question_frees_the_lead_and_the_answer_brings_the_ticket_back() {
     let delete = Command::File(FileChange::Delete { file: file.file });
     assert_eq!(
         floor.error(delete),
-        "A ticket or a mail uses this file, so it stays."
+        "A ticket, a mail, or a to-do uses this file, so it stays."
     );
     let retry = TicketChange::Retry { ticket: number(1) };
     floor.error(Command::Ticket(retry));

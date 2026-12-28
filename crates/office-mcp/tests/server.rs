@@ -179,6 +179,16 @@ impl FloorHost for FakeFloor {
         let id = todos.apply(change).map_err(|error| error.to_string())?;
         Ok((Arc::new(todos.clone()), id))
     }
+    fn attach_to_todo(
+        &self,
+        _agent: AgentId,
+        _change: TodoChange,
+        _file_ids: Vec<FileId>,
+        _paths: Vec<std::path::PathBuf>,
+    ) -> Result<(Arc<TodoTree>, Option<TodoId>), String> {
+        Err("The test floor does not copy files.".into())
+    }
+
     fn work(&self, _: AgentId, todo: TodoId, action: WorkAction) -> Result<WorkStatus, String> {
         self.record(format!("work {todo} {action:?}"));
         let work = WorkRecord::new("todo-1".into(), "main".into(), "a".repeat(40));
@@ -942,6 +952,13 @@ async fn todo_metadata_is_validated_filtered_and_updated() {
             schema["properties"]["priority"]["enum"],
             json!(["urgent", "high", "normal", "low"])
         );
+    }
+    for name in [builtin::TODO_CREATE, builtin::TODO_UPDATE] {
+        let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+        let properties = &tool["inputSchema"]["properties"];
+        assert_eq!(properties["file_ids"]["maxItems"], json!(8));
+        assert!(properties["file_ids"]["minItems"].is_null());
+        assert_eq!(properties["paths"]["type"], "array");
     }
     let root = office
         .data(

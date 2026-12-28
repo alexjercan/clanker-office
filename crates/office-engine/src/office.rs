@@ -17,7 +17,7 @@ use office_core::resources::Resources;
 use office_core::settings::{FloorSettings, Loaded, VoiceSettings};
 use office_core::state::{Folders, StateFolder, resolve};
 use office_core::ticket::{TicketForm, TicketOrigin, TicketSource};
-use office_core::todo::{TodoChange, TodoFields};
+use office_core::todo::TodoFields;
 use office_harnesses::environment::Environment;
 use office_harnesses::voice::Dictation;
 use office_machines::TrustStore;
@@ -25,7 +25,7 @@ use office_mcp::browser::bridge::{
     Bridge, BridgeOptions, Recording, ReviewFloor, ReviewHost, Speech,
 };
 use office_mcp::browser::install::BrowserFolders;
-use office_mcp::browser::push::{Action, Recipient};
+use office_mcp::browser::push::{Action, Recipient, TodoFiles};
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -576,8 +576,9 @@ impl ReviewHost for Reviews {
         nonce: String,
         fields: TodoFields,
         parent: Option<TodoId>,
+        files: TodoFiles,
     ) -> Result<TodoId, String> {
-        self.floor(floor)?.push_todo(nonce, fields, parent)
+        self.floor(floor)?.push_todo(nonce, fields, parent, files)
     }
 
     fn push_file(
@@ -594,16 +595,13 @@ impl ReviewHost for Reviews {
     fn action(&self, floor: FloorId, action: Action) -> Result<Value, String> {
         let floor = self.floor(floor)?;
         match action {
-            Action::TodoList(filter) => Ok(floor.lock().todos.list_json(filter)),
-            Action::TodoChange(change) => {
-                let id = floor.change_saved(|state| {
-                    if let TodoChange::Delete { id, .. } = change {
-                        state.check_removal(id)?;
-                    }
-                    state
-                        .change_todos(change, "external")
-                        .map_err(|error| error.to_string())
-                })?;
+            Action::TodoList(filter) => {
+                let mut state = floor.lock();
+                let printer = state.view_printer();
+                Ok(state.todos.list_json(filter, &printer))
+            }
+            Action::TodoChange(change, files) => {
+                let id = floor.external_todo(change, files)?;
                 Ok(json!({"todo": id}))
             }
             Action::MailList => Ok(floor.lock().mails.list_json(None)),

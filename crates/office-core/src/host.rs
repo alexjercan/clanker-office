@@ -232,6 +232,15 @@ pub trait FloorHost: Send + Sync {
         change: TodoChange,
     ) -> Result<(Arc<TodoTree>, Option<TodoId>), String>;
 
+    /// Change a to-do and copy project-relative paths into the printer in the same operation.
+    fn attach_to_todo(
+        &self,
+        agent: AgentId,
+        change: TodoChange,
+        file_ids: Vec<FileId>,
+        paths: Vec<PathBuf>,
+    ) -> Result<(Arc<TodoTree>, Option<TodoId>), String>;
+
     /// Change or read the work of a to-do, and wait until the change is on the disk.
     fn work(&self, agent: AgentId, todo: TodoId, action: WorkAction) -> Result<WorkStatus, String>;
 

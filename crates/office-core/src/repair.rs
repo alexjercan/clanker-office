@@ -1,4 +1,5 @@
-//! The repair of a damaged `floor.json`, `mail.json`, `tickets.json` or `printer.json`. It keeps all that is valid, and it reports each change.
+//! Repair of damaged floor, Whiteboard, mail, ticket, and printer files.
+//! It keeps all that is valid and reports each change.
 
 use std::collections::HashSet;
 
@@ -12,10 +13,10 @@ use crate::mail::{self, MailList};
 
 use crate::printer::{self, FileList};
 use crate::ticket::{self, TicketList};
-use crate::todo::{TodoFile, TodoPriority, TodoTree, check_tag, key as todo};
+use crate::todo::{self, TodoPriority, TodoTree, check_tag};
 
 const AGENTS: &str = "agents";
-const TODOS: &str = "todos";
+const TASKS: &str = todo::key::TASKS;
 const TICKETS: &str = "tickets";
 const MAILS: &str = "mails";
 const FILES: &str = "files";
@@ -26,12 +27,11 @@ const LAST_AGENT: &str = "last_agent";
 const LAST_MESSAGE: &str = "last_message";
 const LAST_ID: &str = "last_id";
 /// The fields of a to-do that can go away without the to-do.
-const TODO_LINKS: [&str; 3] = ["parent_id", "assigned_to", "work"];
+const TODO_LINKS: [&str; 4] = ["parent_id", "assigned_to", "work", "files"];
 
 #[derive(Debug)]
 pub struct Repaired {
     pub file: FloorFile,
-    pub todos: TodoTree,
     /// One line for each change, for the user.
     pub changes: Vec<String>,
 }
@@ -143,35 +143,24 @@ fn raise_counters(state: &mut Map<String, Value>) {
         .flat_map(|agent| ids(agent.get("messages")))
         .collect();
     raise(state, LAST_MESSAGE, messages.into_iter());
-    if let Some(todos) = state.get_mut(TODOS).and_then(Value::as_object_mut) {
-        let tasks = ids(todos.get("tasks"));
-        raise(todos, LAST_ID, tasks.into_iter());
-    }
 }
 
 /// Change the value at the path so that the error goes away. The result tells what happened.
 fn mend(state: &mut Value, error: &str) -> String {
     let (mut steps, problem) = split(error);
-    if let [
-        Step::Field(tree),
-        Step::Field(tasks),
-        Step::Index(index),
-        ..,
-    ] = steps.as_slice()
-        && tree == TODOS
-        && tasks == todo::TASKS
+    if let [Step::Field(tasks), Step::Index(index), ..] = steps.as_slice()
+        && tasks == TASKS
         && let Some(task) = state
-            .get_mut(TODOS)
-            .and_then(|tree| tree.get_mut(todo::TASKS))
+            .get_mut(TASKS)
             .and_then(|tasks| tasks.get_mut(*index))
             .and_then(Value::as_object_mut)
     {
-        let priority = task.get(todo::PRIORITY).and_then(Value::as_str);
+        let priority = task.get(todo::key::PRIORITY).and_then(Value::as_str);
         if priority.is_none_or(|value| value.parse::<TodoPriority>().is_err()) {
-            task.insert(todo::PRIORITY.into(), json!(TodoPriority::default()));
-            return format!("Restored priority for todos.tasks[{index}].");
+            task.insert(todo::key::PRIORITY.into(), json!(TodoPriority::default()));
+            return format!("Restored priority for tasks[{index}].");
         }
-        if let Some(tags) = task.get_mut(todo::TAGS).and_then(Value::as_array_mut) {
+        if let Some(tags) = task.get_mut(todo::key::TAGS).and_then(Value::as_array_mut) {
             let mut seen = HashSet::new();
             let before = tags.len();
             tags.retain(|value| {
@@ -180,11 +169,11 @@ fn mend(state: &mut Value, error: &str) -> String {
                     .is_some_and(|tag| check_tag(tag).is_ok() && seen.insert(tag.to_owned()))
             });
             if tags.len() != before {
-                return format!("Removed invalid or repeated tags from todos.tasks[{index}].");
+                return format!("Removed invalid or repeated tags from tasks[{index}].");
             }
         } else {
-            task.insert(todo::TAGS.into(), json!([]));
-            return format!("Restored tags for todos.tasks[{index}].");
+            task.insert(todo::key::TAGS.into(), json!([]));
+            return format!("Restored tags for tasks[{index}].");
         }
     }
     if steps == [Step::Field(AGENTS.to_owned())]
@@ -197,7 +186,7 @@ fn mend(state: &mut Value, error: &str) -> String {
         return "Nobody has a lead now.".to_owned();
     }
     if let [Step::Field(list), .., Step::Index(_)] = steps.as_slice()
-        && list == TODOS
+        && list == TASKS
         && let Some(link) = TODO_LINKS.iter().find(|link| problem.starts_with(**link))
     {
         steps.push(Step::Field((*link).to_owned()));
@@ -283,7 +272,6 @@ pub fn repair(data: &[u8], last_agent: Option<AgentId>) -> Repaired {
         };
         default(VERSION_FIELD, json!(VERSION));
         default(AGENTS, json!([]));
-        default(TODOS, json!(TodoFile::default()));
         raise(
             fields,
             LAST_AGENT,
@@ -292,12 +280,32 @@ pub fn repair(data: &[u8], last_agent: Option<AgentId>) -> Repaired {
         raise_counters(fields);
     };
     let empty = "so the floor is empty";
-    let (file, todos) = mend_all(data, &mut changes, empty, complete, FloorFile::parse);
-    Repaired {
-        file,
-        todos,
-        changes,
-    }
+    let file = mend_all(data, &mut changes, empty, complete, FloorFile::parse);
+    Repaired { file, changes }
+}
+
+/// Repair `todos.json` in memory.
+pub fn repair_todos(
+    data: &[u8],
+    has_agent: impl Fn(AgentId) -> bool,
+    has_file: impl Fn(FileId) -> bool,
+) -> (TodoTree, Vec<String>) {
+    let mut changes = Vec::new();
+    let complete = |fields: &mut Map<String, Value>| {
+        fields.entry(VERSION_FIELD).or_insert(json!(todo::VERSION));
+        fields.entry("collapsed").or_insert(json!(false));
+        fields.entry(TASKS).or_insert(json!([]));
+        let tasks = ids(fields.get(TASKS));
+        raise(fields, LAST_ID, tasks.into_iter());
+    };
+    let tree = mend_all(
+        data,
+        &mut changes,
+        "so the Whiteboard is empty",
+        complete,
+        |data| TodoTree::parse(data, &has_agent, &has_file),
+    );
+    (tree, changes)
 }
 
 /// Repair `printer.json` in memory. The second value has one line for each change.
@@ -364,6 +372,15 @@ mod tests {
     fn file() -> FloorFile {
         let mut second = agent(2);
         second.parent = AgentId::new(1);
+        FloorFile {
+            selected: AgentId::new(2),
+            last_agent: AgentId::new(2),
+            agents: vec![agent(1), second],
+            ..FloorFile::default()
+        }
+    }
+
+    fn tasks() -> crate::todo::TodoFile {
         let task = |id| TodoRecord {
             id: TodoId::new(id).unwrap(),
             title: format!("Task {id}"),
@@ -376,18 +393,19 @@ mod tests {
             created_by: None,
             collapsed: false,
             work: None,
+            files: Vec::new(),
         };
-        FloorFile {
-            selected: AgentId::new(2),
-            last_agent: AgentId::new(2),
-            agents: vec![agent(1), second],
-            todos: TodoFile {
-                last_id: TodoId::new(2),
-                collapsed: false,
-                tasks: vec![task(1), task(2)],
-            },
-            ..FloorFile::default()
+        crate::todo::TodoFile {
+            last_id: TodoId::new(2),
+            tasks: vec![task(1), task(2)],
+            ..Default::default()
         }
+    }
+
+    fn repaired_tasks(change: impl FnOnce(&mut Value)) -> (TodoTree, Vec<String>) {
+        let mut state = serde_json::to_value(tasks()).unwrap();
+        change(&mut state);
+        repair_todos(state.to_string().as_bytes(), |id| id.get() <= 2, |_| false)
     }
 
     fn repaired(change: impl FnOnce(&mut Value)) -> Repaired {
@@ -404,24 +422,24 @@ mod tests {
 
     #[test]
     fn damaged_todo_metadata_keeps_the_tasks() {
-        let result = repaired(|state| {
-            let tasks = state["todos"]["tasks"].as_array_mut().unwrap();
+        let (tree, changes) = repaired_tasks(|state| {
+            let tasks = state["tasks"].as_array_mut().unwrap();
             let first = tasks[0].as_object_mut().unwrap();
             first.remove("priority");
             first.insert("tags".into(), json!(["backlog", "Bad", "backlog", 2]));
             tasks[1]["priority"] = json!("invalid");
             tasks[1]["tags"] = Value::Null;
         });
-        assert_eq!(result.file.todos.tasks.len(), 2);
-        assert_eq!(result.file.todos.tasks[0].priority, TodoPriority::Normal);
-        assert_eq!(result.file.todos.tasks[0].tags, ["backlog"]);
-        assert_eq!(result.file.todos.tasks[1], file().todos.tasks[1]);
-        assert_eq!(result.changes.len(), 4);
+        assert_eq!(tree.save().tasks.len(), 2);
+        assert_eq!(tree.save().tasks[0].priority, TodoPriority::Normal);
+        assert_eq!(tree.save().tasks[0].tags, ["backlog"]);
+        assert_eq!(tree.save().tasks[1], tasks().tasks[1]);
+        assert_eq!(changes.len(), 4);
     }
 
     #[test]
     fn small_damage_keeps_the_agents() {
-        let cases: [(&str, Value, &str); 7] = [
+        let cases: [(&str, Value, &str); 6] = [
             (
                 "/agents/1/desk",
                 json!(9),
@@ -432,11 +450,6 @@ mod tests {
             ("/agents/1/parent", json!(7), "Removed \"parent\"."),
             ("/agents/0/parent", json!(2), "Nobody has a lead now."),
             ("/selected", json!(5), "Removed \"selected\"."),
-            (
-                "/todos/tasks/1/assigned_to",
-                json!(8),
-                "Removed \"assigned_to\".",
-            ),
         ];
         for (path, value, change) in cases {
             let result = repaired(|state| {
@@ -444,10 +457,28 @@ mod tests {
                 *state.pointer_mut(path).unwrap() = value;
             });
             assert_eq!(result.file.agents.len(), 2, "{path}");
-            assert_eq!(result.todos.len(), 2, "{path}");
             assert_eq!(result.changes.len(), 1, "{path}: {:?}", result.changes);
             assert!(result.changes[0].ends_with(change), "{:?}", result.changes);
         }
+    }
+
+    #[test]
+    fn repaired_todos_keep_known_attachments_and_clear_an_unknown_assignee() {
+        let mut data = serde_json::to_value(tasks()).unwrap();
+        data["tasks"][1]["files"] =
+            json!([{"name": "one.txt", "file": 1}, {"name": "two.txt", "file": 2}]);
+        data["tasks"][1]["assigned_to"] = json!(7);
+        let (tree, changes) = repair_todos(
+            data.to_string().as_bytes(),
+            |id| id.get() <= 2,
+            |id| id == FileId::FIRST,
+        );
+        let record = &tree.get(TodoId::new(2).unwrap()).unwrap().record;
+        assert_eq!(record.assigned_to, None);
+        assert_eq!(record.files.len(), 1);
+        assert_eq!(record.files[0].file, FileId::FIRST);
+        assert_eq!(record.files[0].name, "one.txt");
+        assert_eq!(changes.len(), 2);
     }
 
     #[test]
@@ -461,10 +492,10 @@ mod tests {
             json!(4),
         ];
         for case in cases {
-            let result = repaired(|state| state["todos"]["tasks"][0]["work"] = case.clone());
-            assert_eq!(result.todos.len(), 2, "{case}");
-            assert!(result.file.todos.tasks[0].work.is_none(), "{case}");
-            let last = result.changes.last().unwrap();
+            let (tree, changes) = repaired_tasks(|state| state["tasks"][0]["work"] = case.clone());
+            assert_eq!(tree.len(), 2, "{case}");
+            assert!(tree.save().tasks[0].work.is_none(), "{case}");
+            let last = changes.last().unwrap();
             assert!(last.ends_with("Removed \"work\"."), "{case}: {last}");
         }
     }
@@ -475,11 +506,11 @@ mod tests {
         assert_eq!(result.file.agents.len(), 1);
         assert_eq!(result.file.agents[0].parent, None);
         assert_eq!(result.file.last_agent, AgentId::new(2));
-        assert_eq!(result.changes.len(), 4, "{:?}", result.changes);
+        assert_eq!(result.changes.len(), 3, "{:?}", result.changes);
         assert!(result.changes[1].ends_with("Removed \"Agent 1\"."));
-        let result = repaired(|state| state["todos"]["tasks"][0]["title"] = json!(""));
-        assert_eq!(result.todos.len(), 1);
-        assert_eq!(result.changes.len(), 2, "{:?}", result.changes);
+        let (tree, changes) = repaired_tasks(|state| state["tasks"][0]["title"] = json!(""));
+        assert_eq!(tree.len(), 1);
+        assert_eq!(changes.len(), 2, "{changes:?}");
     }
 
     #[test]

@@ -13,12 +13,12 @@ use office_core::ids::{AgentId, FileId};
 use office_core::json;
 use office_core::mail::{self, MAIL_FILE, MailList};
 use office_core::printer::{self, FILES_FOLDER, FileList, PRINTER_FILE};
-use office_core::repair::{repair, repair_mail, repair_printer, repair_tickets};
+use office_core::repair::{repair, repair_mail, repair_printer, repair_tickets, repair_todos};
 use office_core::settings::{FloorSettings, SOUNDS_FILE, THEME_FILE};
 use office_core::state::{Folders, StateFolder, StateLock};
 use office_core::ticket::{self, TICKETS_FILE, TicketList};
 use office_core::time;
-use office_core::todo::TodoTree;
+use office_core::todo::{self, TODOS_FILE, TodoTree};
 use office_core::transcript::{LoadedTranscript, RecordBody, ToolState, Transcript};
 
 use crate::agent::{Agent, AgentTexts};
@@ -170,8 +170,8 @@ pub(crate) fn open(
     let mut changes = Vec::new();
     let mut errors = Vec::new();
     let path = folder.file(FLOOR_FILE);
-    let (file, todos) = match &data {
-        None if last.is_none() => (FloorFile::default(), TodoTree::default()),
+    let file = match &data {
+        None if last.is_none() => FloorFile::default(),
         None => {
             errors.push(format!(
                 "{}: the file is missing, but there are conversations",
@@ -181,11 +181,10 @@ pub(crate) fn open(
                 "The new floor is empty. The files of the old conversations stay in the folder."
                     .to_owned(),
             );
-            let file = FloorFile {
+            FloorFile {
                 last_agent: last,
                 ..FloorFile::default()
-            };
-            (file, TodoTree::default())
+            }
         }
         Some(data) => match FloorFile::parse(data) {
             Ok(parsed) => parsed,
@@ -193,7 +192,7 @@ pub(crate) fn open(
                 errors.push(format!("{}: {error}", path.display()));
                 let repaired = repair(data, last);
                 changes.extend(repaired.changes);
-                (repaired.file, repaired.todos)
+                repaired.file
             }
         },
     };
@@ -208,6 +207,28 @@ pub(crate) fn open(
     let mut store = Tickets::read(&folder, &printer, &mails.list)?;
     errors.extend(store.error.clone());
     changes.extend(std::mem::take(&mut store.changes));
+
+    let todo_data = read_file(&folder, TODOS_FILE, todo::VERSION)?;
+    let todo_path = folder.file(TODOS_FILE);
+    let mut todos_damaged = false;
+    let has_agent = |id| file.agents.iter().any(|agent| agent.id == id);
+    let has_file = |id| printer.has(id);
+    let todos = match &todo_data {
+        Some(data) => TodoTree::parse(data, has_agent, has_file).unwrap_or_else(|error| {
+            errors.push(format!("{}: {error}", todo_path.display()));
+            let (repaired, problems) = repair_todos(data, has_agent, has_file);
+            changes.extend(problems);
+            todos_damaged = true;
+            repaired
+        }),
+        None => {
+            if !is_new {
+                errors.push(format!("{}: the file is missing", todo_path.display()));
+                changes.push("The new Whiteboard is empty.".into());
+            }
+            TodoTree::default()
+        }
+    };
 
     let mut notices = Vec::new();
     let mut agents = Vec::new();
@@ -254,9 +275,7 @@ pub(crate) fn open(
         if !saved.is_empty() {
             keep_copy(&folder, FLOOR_FILE, &saved)?;
         }
-        let mut repaired = file.clone();
-        repaired.todos = todos.save();
-        saved = repaired.to_json();
+        saved = file.to_json();
         folder.replace(FLOOR_FILE, &saved).map_err(text)?;
     }
     notices.extend(printer.mend(&folder)?);
@@ -264,7 +283,7 @@ pub(crate) fn open(
     if mails.error.is_some() {
         mails.list.skip_reports(&store.list, &todos);
     }
-    files.settle(&store.list, &mails.list, time::now());
+    files.settle(&store.list, &mails.list, &todos, time::now());
     // The index comes first, because the mails and the tickets use its IDs.
     if printer.data != files.to_json() {
         folder
@@ -273,6 +292,15 @@ pub(crate) fn open(
     }
     mails.save(&folder)?;
     store.save(&folder)?;
+    let todo_data_missing_or_damaged = todo_data.is_none() || todos_damaged;
+    if todos_damaged {
+        keep_copy(&folder, TODOS_FILE, &todo_data.unwrap_or_default())?;
+    }
+    if todo_data_missing_or_damaged {
+        folder
+            .replace(TODOS_FILE, &todos.save().to_json())
+            .map_err(text)?;
+    }
     let mut tickets = store.list;
     let saved_tickets = tickets.clone();
     // The app ended while an agent had a ticket.
@@ -300,6 +328,7 @@ pub(crate) fn open(
     let settings = FloorSettings::load(&folder);
     // A damaged file stays until the user changes the setting.
     texts.extend(settings_texts(&settings.value));
+    let saved_todos = todos.save();
     Ok(Found::Ready(Box::new(Opened {
         loaded: Loaded {
             file,
@@ -318,6 +347,7 @@ pub(crate) fn open(
             printer.copies,
             OnDisk {
                 floor: saved,
+                todos: saved_todos,
                 files,
                 mails: Arc::new(mails.list),
                 tickets: Arc::new(saved_tickets),

@@ -61,8 +61,8 @@ capabilities natively from day one:
   that the user chose for the tab (see 3.4). Its `bridge.json` and
   `bridge.lock` are in the v2 state directory, so the Clanker extension and the
   C apps can be installed and run at the same time (decision of the user).
-- **On-disk layout:** Split mutable metadata (`floor.json`: agents, desks,
-  to-dos, settings), `tickets.json`, `mail.json` and `printer.json` from per-agent
+- **On-disk layout:** Split mutable metadata (`floor.json`: agents and desks),
+  `todos.json`, `tickets.json`, `mail.json` and `printer.json` from per-agent
   append-only JSONL transcript files (`transcripts/agent-<id>.jsonl`), so background turns never rewrite entire
   chat histories and sleeping floors can unload transcript buffers from RAM.
 - **No backward compatibility, never (decision of the user):** Office reads only its
@@ -405,6 +405,12 @@ decline it. There is no tool that makes a ticket.
 `floor.json`: atomic writes, strict reading, and a repair that keeps a copy. The to-dos
 of a deleted ticket stay. Its files are then dangling.
 
+**Whiteboard state.** `todos.json` v1 stores `version`, `last_id` when used,
+`collapsed`, and `tasks`. Each task can store up to eight attachments in `files`. Each entry has a unique `name` within the task and a Printer ID in `file`. The app
+writes and repairs the Whiteboard separately from `floor.json` v3. It saves the Printer
+index before the to-do links, and clears departing-agent assignments before it removes
+the agent from the floor file.
+
 ### 3.5 Printer
 
 The printer is the store for all files that get into the office: files that agents
@@ -527,7 +533,7 @@ into the project as one commit. The page is in
   user, and the message is only the title of the to-do.
 - The work belongs to the to-do. A new assignee also gets the work.
 
-**State.** The optional field `work` of a to-do in `floor.json`. Without it, there is no work
+**State.** The optional field `work` of a to-do in `todos.json`. Without it, there is no work
 yet. It has the state (`in_progress`, `ready_for_review`, `approved`), the branch, the target
 branch, the base commit, the commit that was handed in, the summary, the comments, and after
 the approval the first and the last commit, who approved it, and the words of the user that

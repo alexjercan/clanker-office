@@ -181,7 +181,6 @@ fn the_state_of_the_c_version_is_never_read() {
             "autoClaimTodos": false, "toolSerial": 0, "transcript": "\u{1e}You: Hello", "session": false,
         }],
         "version": 1, "selected": 1, "lastId": 1, "lastMessage": 0,
-        "todos": {"last_id": 0, "collapsed": false, "tasks": []},
     });
     let write = |folder: &StateFolder, name: &str, data: &Value| {
         folder.replace(name, data.to_string().as_bytes()).unwrap();
@@ -217,12 +216,18 @@ fn another_version_is_an_error_without_a_repair() {
     let state = StateFolder::open(&folder).unwrap().unwrap();
     let tickets = TicketList::default().to_json();
     state.replace(TICKETS_FILE, &tickets).unwrap();
-    for name in [FLOOR, PRINTER_FILE, MAIL_FILE, TICKETS_FILE] {
+    for name in [
+        FLOOR,
+        PRINTER_FILE,
+        MAIL_FILE,
+        TICKETS_FILE,
+        office_core::todo::TODOS_FILE,
+    ] {
         let file = folder.join(name);
         let good = fs::read(&file).unwrap();
         let mut state: Value = serde_json::from_slice(&good).unwrap();
         let known = state["version"].take();
-        let previous_floor = (name == FLOOR).then_some(1);
+        let previous_floor = (name == FLOOR).then_some(2);
         for other in [0, 9].into_iter().chain(previous_floor) {
             state["version"] = json!(other);
             let text = state.to_string();
@@ -360,18 +365,24 @@ fn an_error_of_the_disk_is_shown_and_the_change_comes_later() {
             .then_some(())
     });
     // A folder with the name of the file makes each write fail.
-    fs::rename(&file, &kept).unwrap();
-    fs::create_dir(&file).unwrap();
+    let todos = folder.join(office_core::todo::TODOS_FILE);
+    let kept_todos = folder.join("kept-todos");
+    fs::rename(&todos, &kept_todos).unwrap();
+    fs::create_dir(&todos).unwrap();
     let error = world
         .mcp(Harness::Claude)
         .error("todo_create", json!({"title": "x"}));
     assert_eq!(error, "Could not save project to-dos.");
     let notices = floor.api.drain_notices();
     assert!(
-        notices.iter().any(|text| text.contains("floor.json")),
+        notices.iter().any(|text| text.contains("todos.json")),
         "{notices:?}"
     );
     assert_eq!(floor.view().todos.save().tasks.len(), 0);
+    fs::remove_dir(&todos).unwrap();
+    fs::rename(&kept_todos, &todos).unwrap();
+    fs::rename(&file, &kept).unwrap();
+    fs::create_dir(&file).unwrap();
     floor.run(Command::Fire { agent: ada });
     until("the user sees the error", || {
         let notices = floor.api.drain_notices();
@@ -391,7 +402,7 @@ fn an_error_of_the_disk_is_shown_and_the_change_comes_later() {
         floor.view().agents.is_empty().then_some(())
     });
     until("the file is without the agent", || {
-        let (saved, _) = FloorFile::parse(&fs::read(&file).ok()?).ok()?;
+        let saved = FloorFile::parse(&fs::read(&file).ok()?).ok()?;
         saved.agents.is_empty().then_some(())
     });
     until("the conversation is gone", || {
@@ -501,7 +512,7 @@ fn a_kill_during_writes_leaves_complete_files() {
         drop(writer);
 
         let data = fs::read(state.join(FLOOR)).unwrap();
-        let (file, _) = FloorFile::parse(&data).expect("the file is complete");
+        let file = FloorFile::parse(&data).expect("the file is complete");
         assert_eq!(file.agents.len(), 1, "round {round}");
         before = records();
         assert!(before >= written, "round {round}: {before} of {written}");
@@ -525,11 +536,13 @@ fn an_accepted_to_do_of_an_agent_survives_a_kill() {
     let floor = world.open();
     floor.hire("Ada", Harness::Claude, None);
     let mcp = world.mcp(Harness::Claude);
-    let file = floor.state_folder().join(FLOOR);
+    let file = floor.state_folder().join(office_core::todo::TODOS_FILE);
     for number in 1..=20 {
         mcp.ok("todo_create", json!({"title": format!("Task {number}")}));
         // A kill at this moment leaves exactly this file.
-        let (saved, _) = FloorFile::parse(&fs::read(&file).unwrap()).unwrap();
-        assert_eq!(saved.todos.tasks.len(), number);
+        let saved =
+            office_core::todo::TodoTree::parse(&fs::read(&file).unwrap(), |_| true, |_| false)
+                .unwrap();
+        assert_eq!(saved.len(), number);
     }
 }

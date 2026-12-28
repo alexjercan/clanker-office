@@ -186,6 +186,7 @@ impl Form {
         let (saved, fields) = (&self.saved, &self.fields);
         let is_new = matches!(self.subject, Subject::New { .. });
         TodoFields {
+            files: None,
             title: (is_new || saved.title != fields.title).then(|| fields.title.clone()),
             description: (saved.description != fields.description)
                 .then(|| fields.description.clone()),

@@ -165,6 +165,7 @@ const WHITEBOARD_TOOLS: &[ToolSpec] = &[
             The title is one line of at most 256 UTF-8 bytes. Put details in the description. \
             Use todo_list first to avoid duplicates. Create independent subtasks for parallel work and send their IDs to the assigned agents. \
             A subtask cannot go under a completed or cancelled to-do. \
+            Use file_ids or paths to attach up to eight printer files. \
             Priority defaults to normal and tags default to an empty list. \
             The backlog tag on a task or any parent stops automatic pickup. You can still use todo_claim.",
         fields: &[
@@ -175,6 +176,8 @@ const WHITEBOARD_TOOLS: &[ToolSpec] = &[
             optional(todo::PARENT, Kind::Id),
             optional(todo::PRIORITY, Kind::Priority),
             optional(todo::TAGS, Kind::Tags),
+            optional(todo::FILE_IDS, Kind::TodoFileIds),
+            optional(todo::PATHS, Kind::Paths),
         ],
         hint: Hint::None,
     },
@@ -211,6 +214,7 @@ const WHITEBOARD_TOOLS: &[ToolSpec] = &[
         description: "Update supplied fields on a shared project to-do. \
             The title is one line of at most 256 UTF-8 bytes. Put details in the description. \
             Record blockers and mark work completed only after verification. Set assigned_to to null to unassign it. \
+            Supply file_ids or paths to replace attachments. An empty file_ids array clears them. \
             Supply priority to change it. Supply tags to replace them or an empty array to clear them. \
             The backlog tag on a task or any parent stops automatic pickup. You can still use todo_claim.",
         fields: &[
@@ -221,6 +225,8 @@ const WHITEBOARD_TOOLS: &[ToolSpec] = &[
             optional(todo::STATUS, Kind::Status),
             optional(todo::PRIORITY, Kind::Priority),
             optional(todo::TAGS, Kind::Tags),
+            optional(todo::FILE_IDS, Kind::TodoFileIds),
+            optional(todo::PATHS, Kind::Paths),
         ],
         hint: Hint::None,
     },
@@ -838,15 +844,21 @@ fn todo_fields(arguments: &mut Arguments) -> Result<TodoFields, String> {
         assigned_to: assignment(arguments)?,
         priority: priority(arguments)?,
         tags: arguments.strings(todo::TAGS, None, None)?,
+        ..TodoFields::default()
     })
 }
 
 /// One to-do after a change. Another agent can remove it at the same time.
-fn todo_entry(todos: &TodoTree, id: Option<TodoId>, detail: bool) -> Result<Value, String> {
+fn todo_entry(
+    host: &dyn FloorHost,
+    todos: &TodoTree,
+    id: Option<TodoId>,
+    detail: bool,
+) -> Result<Value, String> {
     let task = id
         .and_then(|id| todos.get(id))
         .ok_or_else(|| TodoError::NotFound.to_string())?;
-    let mut value = todos.json(task, detail);
+    let mut value = todos.entry_json(task, detail, Some(&host.printer()));
     if !detail {
         value[todo::DESCRIPTION] = json!(task.record.description);
     }
@@ -865,6 +877,9 @@ fn run_whiteboard(
         TODO_CREATE => {
             let parent = arguments.id(todo::PARENT, TODO_RULE, TodoId::new)?;
             let fields = todo_fields(&mut arguments)?;
+            let files = arguments.ids(todo::FILE_IDS, FILES_RULE, FileId::new)?;
+            let paths = file_paths(&mut arguments, todo::PATHS)?;
+            let replace = files.is_some() || paths.is_some();
             arguments.finish_todo(&[
                 todo::TITLE,
                 todo::DESCRIPTION,
@@ -873,14 +888,25 @@ fn run_whiteboard(
                 todo::STATUS,
                 todo::PRIORITY,
                 todo::TAGS,
+                todo::FILE_IDS,
+                todo::PATHS,
             ])?;
             let change = TodoChange::Create {
                 fields,
                 parent,
                 created_by: Some(agent),
             };
-            let (todos, id) = host.change_todos(agent, change)?;
-            todo_entry(&todos, id, false)
+            let (todos, id) = if replace {
+                host.attach_to_todo(
+                    agent,
+                    change,
+                    files.unwrap_or_default(),
+                    paths.unwrap_or_default(),
+                )?
+            } else {
+                host.change_todos(agent, change)?
+            };
+            todo_entry(host, &todos, id, false)
         }
         TODO_LIST => {
             let filter = TodoFilter {
@@ -914,22 +940,25 @@ fn run_whiteboard(
             {
                 return Err(TodoError::NotFound.to_string());
             }
-            Ok(todos.list_json(filter))
+            Ok(todos.list_json(filter, &host.printer()))
         }
         TODO_GET => {
             let id = todo_id(&mut arguments)?;
             arguments.finish(&[todo::ID])?;
-            todo_entry(&host.todos(), Some(id), true)
+            todo_entry(host, &host.todos(), Some(id), true)
         }
         TODO_CLAIM => {
             let id = todo_id(&mut arguments)?;
             arguments.finish(&[todo::ID])?;
             let (todos, id) = host.change_todos(agent, TodoChange::Claim { id, agent })?;
-            todo_entry(&todos, id, true)
+            todo_entry(host, &todos, id, true)
         }
         TODO_UPDATE => {
             let id = todo_id(&mut arguments)?;
             let fields = todo_fields(&mut arguments)?;
+            let files = arguments.ids(todo::FILE_IDS, FILES_RULE, FileId::new)?;
+            let paths = file_paths(&mut arguments, todo::PATHS)?;
+            let replace = files.is_some() || paths.is_some();
             arguments.finish_todo(&[
                 todo::ID,
                 todo::TITLE,
@@ -938,12 +967,24 @@ fn run_whiteboard(
                 todo::STATUS,
                 todo::PRIORITY,
                 todo::TAGS,
+                todo::FILE_IDS,
+                todo::PATHS,
             ])?;
-            if fields == TodoFields::default() {
+            if fields == TodoFields::default() && !replace {
                 return Err("Supply at least one field to update.".to_owned());
             }
-            let (todos, id) = host.change_todos(agent, TodoChange::Update { id, fields })?;
-            todo_entry(&todos, id, false)
+            let change = TodoChange::Update { id, fields };
+            let (todos, id) = if replace {
+                host.attach_to_todo(
+                    agent,
+                    change,
+                    files.unwrap_or_default(),
+                    paths.unwrap_or_default(),
+                )?
+            } else {
+                host.change_todos(agent, change)?
+            };
+            todo_entry(host, &todos, id, false)
         }
         TODO_DELETE => {
             let id = todo_id(&mut arguments)?;

@@ -31,7 +31,9 @@ use office_core::ticket::{
     AttachmentData, NewAttachment, TicketError, TicketForm, TicketHandler, TicketList,
     TicketSource, TicketsView,
 };
-use office_core::todo::{TodoChange, TodoFields, TodoFile, TodoRecord, TodoStatus, TodoTree};
+use office_core::todo::{
+    TodoChange, TodoFields, TodoFile, TodoForm, TodoRecord, TodoStatus, TodoTarget, TodoTree,
+};
 use office_core::transcript::{Record, RecordBody, TranscriptView};
 use office_core::work::{
     Approval, ChangePart, Changes, FileChange as ChangedFile, FileLines, FileMode, WorkRecord,
@@ -177,11 +179,13 @@ pub fn todos(list: &[Task]) -> TodoTree {
             created_by: None,
             collapsed: false,
             work: None,
+            files: Vec::new(),
         });
     TodoTree::load(TodoFile {
         last_id: list.iter().map(|task| id(task.0)).max(),
         collapsed: false,
         tasks: tasks.collect(),
+        ..TodoFile::default()
     })
     .unwrap()
 }
@@ -485,12 +489,12 @@ impl FakeFloor {
 
         let newest = state.files.iter().map(|file| file.at).max();
         let time = time.max(newest.unwrap_or_default());
-        state.files.settle(&list, &mails, time);
+        state.files.settle(&list, &mails, &todos, time);
         let folder = state
             .folder
             .get_or_insert_with(|| tempfile::tempdir().unwrap());
         let folder = folder.path().to_owned();
-        let printer = PrinterView::new(&state.files, &list, &mails, &folder);
+        let printer = PrinterView::with_todos(&state.files, &list, &mails, &todos, &folder);
         drop(guard);
         self.change(|view| {
             // The lead is the agent at the lowest desk.
@@ -952,6 +956,32 @@ impl FloorApi for FakeFloor {
             let result = error.map_or_else(|| self.save(ticket, form, TicketSource::user()), Err);
             sender.send(result).unwrap();
         }
+        receiver
+    }
+
+    fn save_todo(&self, target: TodoTarget, form: TodoForm) -> Receiver<Result<TodoId, String>> {
+        let (sender, receiver) = channel();
+        let result = (|| {
+            let time = {
+                let mut state = lock(&self.state);
+                if let Some(error) = state.error.take() {
+                    return Err(error);
+                }
+                state.ticket_time.unwrap_or(NOON)
+            };
+            let view = self.view();
+            let present = match target {
+                TodoTarget::New { .. } => &[][..],
+                TodoTarget::Todo(id) => &view.todos.get(id).ok_or("To-do not found.")?.record.files,
+            };
+            form.check(present).map_err(|error| error.to_string())?;
+            let ids = self.attach(&form.attach, &FileOwner::User, time)?;
+            let change = form.change(target, present, ids, None);
+            let id = self.change_todos(change)?.ok_or("No to-do changed.")?;
+            self.change_office(|_, _| {});
+            Ok(id)
+        })();
+        sender.send(result).unwrap();
         receiver
     }
 

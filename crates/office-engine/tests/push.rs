@@ -144,11 +144,22 @@ fn an_external_todo_runs_a_hook_after_the_floor_is_saved() {
             .then_some(())
     });
 
+    frame(
+        &mut stream,
+        &json!({
+            "type": "printer.add", "nonce": "00000000-0000-0000-0000-000000000001",
+            "path": floor.view().path, "name": "note.txt", "data": "aGVsbG8=", "source": "Example",
+        }),
+    );
+    let file = receive(&mut stream);
+    assert_eq!(file["status"], "created", "{file}");
+    todo["file_ids"] = json!([file["file"]]);
+
     let program = r#"read -r data || test -n "$data" || exit 1
         test "$CLANKER_OFFICE_EVENT" = todo.created || exit 2
         test "$CLANKER_OFFICE_ORIGIN" = external || exit 3
         test "$PWD" = "$CLANKER_OFFICE_PROJECT" || exit 4
-        grep -q 'Second task' "$CLANKER_OFFICE_STATE_DIR/floor.json" || exit 5
+        grep -q 'Second task' "$CLANKER_OFFICE_STATE_DIR/todos.json" || exit 5
         printf '%s' "$data" > "$CLANKER_OFFICE_STATE_DIR/received.part"
         mv "$CLANKER_OFFICE_STATE_DIR/received.part" "$CLANKER_OFFICE_STATE_DIR/received.json"
     "#;
@@ -167,6 +178,7 @@ fn an_external_todo_runs_a_hook_after_the_floor_is_saved() {
     assert_eq!(received["origin"], "external");
     assert_eq!(received["todo"]["title"], "Second task");
     assert_eq!(received["todo"]["id"], 2);
+    assert_eq!(received["todo"]["files"], todo["file_ids"]);
     assert_eq!(received["project"], todo["path"]);
 }
 
@@ -186,9 +198,22 @@ fn the_bridge_lists_changes_and_deletes_todos_and_sends_mail() {
         frame(&mut stream, &message);
         receive(&mut stream)
     };
+    let attachment = request(json!({
+        "type": "printer.add", "nonce": "00000000-0000-0000-0000-000000000001",
+        "name": "note.txt", "data": "aGVsbG8=", "source": "Example",
+    }));
+    assert_eq!(attachment["status"], "created", "{attachment}");
+    let other = request(json!({
+        "type": "printer.add", "nonce": "00000000-0000-0000-0000-000000000002",
+        "name": "note.txt", "data": "aGk=", "source": "Example",
+    }));
+    assert_eq!(other["status"], "created", "{other}");
+    fs::write(world.project().join("details.txt"), "details").unwrap();
+    fs::write(world.project().join("replacement.txt"), "replacement").unwrap();
     let todo = request(json!({
         "type": "todo.create", "nonce": "00000000-0000-0000-0000-000000000001",
         "title": "Draft", "tags": ["backlog"],
+        "file_ids": [attachment["file"], other["file"]], "paths": ["details.txt"],
     }));
     assert_eq!(todo["status"], "created", "{todo}");
     let update = request(
@@ -197,6 +222,33 @@ fn the_bridge_lists_changes_and_deletes_todos_and_sends_mail() {
     assert_eq!(update["status"], "ok", "{update}");
     let list = request(json!({"type": "todo.list", "priority": "high"}));
     assert_eq!(list["tasks"][0]["title"], "Review", "{list}");
+    assert_eq!(list["tasks"][0]["files"][0]["file_id"], attachment["file"]);
+    assert_eq!(list["tasks"][0]["files"][0]["name"], "note.txt");
+    assert_eq!(list["tasks"][0]["files"][1]["name"], "note-2.txt");
+    assert_eq!(list["tasks"][0]["files"][2]["name"], "details.txt");
+    let keep = request(json!({
+        "type": "todo.update", "id": todo["todo"],
+        "file_ids": [other["file"]], "paths": ["replacement.txt"]
+    }));
+    assert_eq!(keep["status"], "ok", "{keep}");
+    let kept = request(json!({"type": "todo.list"}));
+    assert_eq!(kept["tasks"][0]["files"][0]["file_id"], other["file"]);
+    assert_eq!(kept["tasks"][0]["files"][0]["name"], "note-2.txt");
+    assert_eq!(kept["tasks"][0]["files"][1]["name"], "replacement.txt");
+    let bad = request(json!({
+        "type": "todo.update", "id": todo["todo"], "title": "Ignored", "paths": ["missing.txt"]
+    }));
+    assert_eq!(bad["status"], "failed", "{bad}");
+    assert_eq!(
+        request(json!({"type": "todo.list"}))["tasks"],
+        kept["tasks"]
+    );
+    let clear = request(json!({"type": "todo.update", "id": todo["todo"], "file_ids": []}));
+    assert_eq!(clear["status"], "ok", "{clear}");
+    assert_eq!(
+        request(json!({"type": "todo.list"}))["tasks"][0]["files"],
+        json!([])
+    );
     let deleted = request(json!({"type": "todo.delete", "id": todo["todo"]}));
     assert_eq!(deleted["status"], "ok", "{deleted}");
     assert_eq!(request(json!({"type": "todo.list"}))["tasks"], json!([]));

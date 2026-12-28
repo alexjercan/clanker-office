@@ -4,7 +4,7 @@ use office_core::harness::Harness;
 use office_core::job::{ARGUMENT_LIMIT, MAX_TIMEOUT_SECONDS};
 use office_core::question::{OPTION_LIMIT, QUESTION_LIMIT};
 use office_core::ticket::TicketStatus;
-use office_core::todo::{TAG_PATTERN, TITLE_MAX, TodoPriority, TodoStatus};
+use office_core::todo::{ATTACHMENT_LIMIT, TAG_PATTERN, TITLE_MAX, TodoPriority, TodoStatus};
 use office_core::work::LineSide;
 use serde_json::{Map, Value, json};
 
@@ -53,6 +53,7 @@ pub enum Kind {
     IdOrNull,
     /// A list without repeats.
     Ids,
+    TodoFileIds,
     /// It has at least one character.
     Text,
     String,
@@ -184,6 +185,10 @@ impl Kind {
             Self::IdOrNull => json!({"anyOf": [Self::Id.schema(), {"type": "null"}]}),
             Self::Ids => json!({
                 "type": "array", "minItems": 1, "uniqueItems": true, "items": Self::Id.schema(),
+            }),
+            Self::TodoFileIds => json!({
+                "type": "array", "maxItems": ATTACHMENT_LIMIT, "uniqueItems": true,
+                "items": Self::Id.schema(),
             }),
             Self::Text => json!({"type": "string", "minLength": 1}),
             Self::String => json!({"type": "string"}),

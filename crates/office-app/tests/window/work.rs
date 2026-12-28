@@ -3,8 +3,8 @@ use std::fs;
 use std::path::Path;
 use std::thread::sleep;
 
-use office_core::floor::FLOOR_FILE;
 use office_core::harness::Harness;
+use office_core::todo::TODOS_FILE;
 use serde_json::{Value, json};
 
 use crate::screen::*;
@@ -27,9 +27,9 @@ const BUTTONS: ((usize, usize), (usize, usize)) = ((380, 436), (440, 28));
 const APP: &str = "app.txt";
 
 fn todo(world: &World) -> Value {
-    let path = world.state(&world.project()).join(FLOOR_FILE);
+    let path = world.state(&world.project()).join(TODOS_FILE);
     let file: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    file["todos"]["tasks"][0].clone()
+    file["tasks"][0].clone()
 }
 
 fn wait_work(world: &World, what: &str, is_it: impl Fn(&Value) -> bool) -> Value {

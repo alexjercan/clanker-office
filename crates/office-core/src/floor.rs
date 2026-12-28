@@ -13,13 +13,12 @@ use crate::json;
 use crate::question::Question;
 use crate::session::SessionId;
 use crate::text::{clean_name, has_control_characters};
-use crate::todo::{TodoFile, TodoTree};
 use crate::transcript::RecordId;
 
 pub const FLOOR_FILE: &str = "floor.json";
 pub const FLOOR_LOCK: &str = "floor.lock";
 pub const TRANSCRIPT_FOLDER: &str = "transcripts";
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 pub const PRESET_LIMIT: usize = 16;
 
 pub fn transcript_file(agent: AgentId) -> String {
@@ -172,7 +171,6 @@ pub struct FloorFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_message: Option<MessageId>,
     pub agents: Vec<AgentRecord>,
-    pub todos: TodoFile,
     /// Templates that the user saved on this floor.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prompt_presets: Vec<Prompt>,
@@ -186,7 +184,6 @@ impl Default for FloorFile {
             last_agent: None,
             last_message: None,
             agents: Vec::new(),
-            todos: TodoFile::default(),
             prompt_presets: Vec::new(),
         }
     }
@@ -212,18 +209,19 @@ pub fn is_tree(
 
 impl FloorFile {
     /// Read and check a file. An error names the record and the field.
-    pub fn parse(data: &[u8]) -> Result<(Self, TodoTree), String> {
+    pub fn parse(data: &[u8]) -> Result<Self, String> {
+        json::check_version(data, VERSION)?;
         let file: Self = json::parse(data)?;
-        let todos = file.check()?;
-        Ok((file, todos))
+        file.check()?;
+        Ok(file)
     }
 
     pub fn to_json(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("the state has only string keys")
     }
 
-    /// Check the relations between the records. The result is the to-do tree of the file.
-    pub fn check(&self) -> Result<TodoTree, String> {
+    /// Check the relations between the records.
+    pub fn check(&self) -> Result<(), String> {
         if self.version != VERSION {
             return Err(format!(
                 "version: {} is not supported. Use {VERSION}.",
@@ -291,16 +289,7 @@ impl FloorFile {
                 ));
             }
         }
-        let todos = TodoTree::load(self.todos.clone())?;
-        for (index, task) in self.todos.tasks.iter().enumerate() {
-            if task.assigned_to.is_some_and(|agent| find(agent).is_none()) {
-                return Err(format!(
-                    "todos.tasks[{index}] (to-do #{}): assigned_to is not an agent",
-                    task.id
-                ));
-            }
-        }
-        Ok(todos)
+        Ok(())
     }
 }
 
@@ -349,7 +338,6 @@ impl AgentRecord {
 pub(crate) mod tests {
     use super::*;
     use crate::harness::{Harness, Thinking};
-    use crate::todo::{TodoRecord, TodoStatus};
     use serde_json::{Value, json};
 
     pub fn agent(id: u32) -> AgentRecord {
@@ -404,14 +392,14 @@ pub(crate) mod tests {
     #[test]
     fn a_floor_round_trips() {
         let file = file();
-        assert_eq!(FloorFile::parse(&file.to_json()).unwrap().0, file);
+        assert_eq!(FloorFile::parse(&file.to_json()).unwrap(), file);
         let empty = FloorFile::default();
-        assert_eq!(FloorFile::parse(&empty.to_json()).unwrap().0, empty);
+        assert_eq!(FloorFile::parse(&empty.to_json()).unwrap(), empty);
     }
 
     #[test]
     fn errors_name_the_record_and_the_field() {
-        let cases: [(&str, Value, &str); 12] = [
+        let cases: [(&str, Value, &str); 11] = [
             ("/version", json!(1), "version: 1 is not supported"),
             (
                 "/agents/1/desk",
@@ -447,7 +435,6 @@ pub(crate) mod tests {
                 "agents[1].id (agent #2 Agent 2): the ID is greater than last_agent",
             ),
             ("/last_message", json!(null), "agents[1].messages"),
-            ("/todos/collapsed", json!("x"), "todos.collapsed: "),
         ];
         for (path, value, expected) in cases {
             let mut state: Value = serde_json::from_slice(&file().to_json()).unwrap();
@@ -456,29 +443,6 @@ pub(crate) mod tests {
             let error = FloorFile::parse(state.to_string().as_bytes()).unwrap_err();
             assert!(error.starts_with(expected), "{path}: {error}");
         }
-    }
-
-    #[test]
-    fn todos_need_a_known_agent() {
-        let mut file = file();
-        file.todos.last_id = crate::ids::TodoId::new(1);
-        file.todos.tasks.push(TodoRecord {
-            id: crate::ids::TodoId::FIRST,
-            title: "x".into(),
-            status: TodoStatus::Pending,
-            priority: Default::default(),
-            tags: Vec::new(),
-            parent_id: None,
-            assigned_to: AgentId::new(3),
-            description: String::new(),
-            created_by: AgentId::new(3),
-            collapsed: false,
-            work: None,
-        });
-        assert_eq!(
-            file.check().unwrap_err(),
-            "todos.tasks[0] (to-do #1): assigned_to is not an agent"
-        );
     }
 
     #[test]

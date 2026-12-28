@@ -1,8 +1,8 @@
 //! Authenticated submissions from external tools.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use office_core::ids::{AgentId, MailId, TodoId};
+use office_core::ids::{AgentId, FileId, MailId, TodoId};
 use office_core::mail::{MailAuthor, MailForm};
 use office_core::printer::{FileData, NewFile, is_safe_name};
 use office_core::text::is_source_label;
@@ -41,7 +41,7 @@ pub enum Recipient {
 
 pub enum Action {
     TodoList(TodoFilter),
-    TodoChange(TodoChange),
+    TodoChange(TodoChange, TodoFiles),
     MailList,
     MailSend {
         to: Recipient,
@@ -56,12 +56,26 @@ pub enum Action {
     },
 }
 
+#[derive(Default, Deserialize)]
+pub struct TodoFiles {
+    pub file_ids: Option<Vec<FileId>>,
+    pub paths: Option<Vec<PathBuf>>,
+}
+
+impl TodoFiles {
+    pub fn supplied(&self) -> bool {
+        self.file_ids.is_some() || self.paths.is_some()
+    }
+}
+
 #[derive(Deserialize)]
 struct ChangeFields {
     title: Option<String>,
     description: Option<String>,
     priority: Option<TodoPriority>,
     tags: Option<Vec<String>>,
+    #[serde(flatten)]
+    files: TodoFiles,
     status: Option<TodoStatus>,
 }
 
@@ -88,21 +102,28 @@ fn read_action(kind: &str, message: &Value) -> Option<Action> {
                 status: change.status,
                 tags: change.tags,
                 assigned_to,
+                ..TodoFields::default()
             };
-            Action::TodoChange(TodoChange::Update {
-                id: parse_id()?,
-                fields,
-            })
+            Action::TodoChange(
+                TodoChange::Update {
+                    id: parse_id()?,
+                    fields,
+                },
+                change.files,
+            )
         }
         TODO_DELETE => {
             let recursive = match message.get("recursive") {
                 Some(value) => value.as_bool()?,
                 None => false,
             };
-            Action::TodoChange(TodoChange::Delete {
-                id: parse_id()?,
-                recursive,
-            })
+            Action::TodoChange(
+                TodoChange::Delete {
+                    id: parse_id()?,
+                    recursive,
+                },
+                TodoFiles::default(),
+            )
         }
         MAIL_LIST => Action::MailList,
         MAIL_SEND | MAIL_REPLY => {
@@ -186,7 +207,7 @@ pub(super) struct Push {
 
 enum Item {
     Ticket(TicketForm, TicketSource, Files),
-    Todo(TodoFields, Option<TodoId>),
+    Todo(TodoFields, Option<TodoId>, TodoFiles),
     File(NewFile, String, bool),
 }
 
@@ -196,6 +217,8 @@ struct Task {
     description: Option<String>,
     priority: Option<TodoPriority>,
     tags: Option<Vec<String>>,
+    #[serde(flatten)]
+    files: TodoFiles,
     parent_id: Option<TodoId>,
 }
 
@@ -248,7 +271,7 @@ impl Push {
                     tags: task.tags,
                     ..TodoFields::default()
                 };
-                Item::Todo(fields, task.parent_id)
+                Item::Todo(fields, task.parent_id, task.files)
             }
             FILE => {
                 let name = message["name"].as_str().filter(|name| is_safe_name(name))?;
@@ -311,9 +334,9 @@ impl Push {
                         .map(|id| id.get()),
                 )
             }
-            Item::Todo(fields, parent) => (
+            Item::Todo(fields, parent, files) => (
                 "todo",
-                host.push_todo(floor.id, self.nonce, fields, parent)
+                host.push_todo(floor.id, self.nonce, fields, parent, files)
                     .map(|id| id.get()),
             ),
             Item::File(file, source, keep) => (

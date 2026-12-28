@@ -17,11 +17,15 @@ use office_core::harness::{AgentConfig, Harness};
 use office_core::ids::{AgentId, FileId, FloorId, MessageId, QuestionId, TicketId, TodoId};
 use office_core::machine::MachinesView;
 use office_core::mail::{Mail, MailList, MailsView};
-use office_core::printer::{FileError, FileList, PrinterView};
+use office_core::printer::{FileError, FileList, FileOwner, PrinterView};
 use office_core::settings::FloorSettings;
-use office_core::ticket::{TicketList, TicketsView};
+use office_core::ticket::{
+    Attachment, AttachmentData, NewAttachment, TicketList, TicketsView, attachment_name,
+};
 use office_core::time;
-use office_core::todo::{TodoChange, TodoError, TodoFile, TodoStatus, TodoTree};
+use office_core::todo::{
+    TodoChange, TodoError, TodoFile, TodoForm, TodoStatus, TodoTarget, TodoTree,
+};
 use office_core::transcript::{RecordBody, RecordId, ToolState, UnsavedRecords};
 use office_core::work::WorkRecord;
 use office_harnesses::protocol::OpenSession;
@@ -214,6 +218,7 @@ pub(crate) struct State {
 
 /// The files for the user interface and the tools, and all that they depend on.
 struct CachedFiles {
+    todos: Arc<TodoTree>,
     files: Arc<FileList>,
     tickets: Arc<TicketList>,
     mails: Arc<MailList>,
@@ -401,6 +406,75 @@ impl State {
         }
     }
 
+    pub fn named_todo_files(
+        &self,
+        ids: &[FileId],
+        present: &[Attachment],
+    ) -> Result<Vec<Attachment>, TodoError> {
+        if ids.len() > office_core::todo::ATTACHMENT_LIMIT {
+            return Err(TodoError::FileLimit);
+        }
+        let mut files: Vec<Attachment> = Vec::new();
+        for &id in ids {
+            if files.iter().any(|file| file.file == id) {
+                return Err(TodoError::DuplicateFile);
+            }
+            let file = self.files.get(id).ok_or(TodoError::FileNotFound)?;
+            let name = match present.iter().find(|attachment| attachment.file == id) {
+                Some(attachment) => attachment.name.clone(),
+                None => attachment_name(&file.name, |name| {
+                    files.iter().all(|file| file.name != name)
+                        && present
+                            .iter()
+                            .all(|file| file.name != name || !ids.contains(&file.file))
+                }),
+            };
+            files.push(Attachment { name, file: id });
+        }
+        Ok(files)
+    }
+
+    pub fn todo_attachments(
+        &self,
+        target: TodoTarget,
+        replace: bool,
+    ) -> Result<&[Attachment], TodoError> {
+        match target {
+            TodoTarget::New { .. } => Ok(&[]),
+            TodoTarget::Todo(id) => {
+                let todo = self.todos.get(id).ok_or(TodoError::NotFound)?;
+                Ok(if replace { &[] } else { &todo.record.files })
+            }
+        }
+    }
+
+    pub fn attach_to_todo(
+        &mut self,
+        target: TodoTarget,
+        form: TodoForm,
+        copies: &[Copied],
+        owner: &FileOwner,
+    ) -> Result<Option<TodoId>, TodoError> {
+        // Tool calls supply a complete replacement; the user form supplies additions and removals.
+        let present = self
+            .todo_attachments(target, *owner != FileOwner::User)?
+            .to_vec();
+        let origin = owner.id();
+        let agent = match owner {
+            FileOwner::Agent { id, .. } => Some(*id),
+            _ => None,
+        };
+        form.check(&present)?;
+        let hook_count = self.hooks.len();
+        let ids = self.attached(&form.attach, copies, origin);
+        let change = form.change(target, &present, ids, agent);
+        let result = self.change_todos(change, origin);
+        if result.is_err() {
+            self.hooks.truncate(hook_count);
+        }
+        result
+    }
+
     pub fn change_todos(
         &mut self,
         change: TodoChange,
@@ -408,14 +482,14 @@ impl State {
     ) -> Result<Option<TodoId>, TodoError> {
         let created = matches!(change, TodoChange::Create { .. });
         let mut removed_items = Vec::new();
+        let mut files_changed = false;
         let mut changed = None;
         match &change {
             TodoChange::Delete { id, .. } => {
-                removed_items.extend(
-                    self.todos
-                        .subtree(*id)
-                        .map(|todo| self.todos.json(todo, true)),
-                );
+                for todo in self.todos.subtree(*id) {
+                    files_changed |= !todo.record.files.is_empty();
+                    removed_items.push(self.todos.json(todo, true));
+                }
             }
             TodoChange::Update { id, .. } | TodoChange::Claim { id, .. } => {
                 if let Some(todo) = self.todos.get(*id) {
@@ -423,6 +497,14 @@ impl State {
                 }
             }
             _ => {}
+        }
+        if let TodoChange::Create { fields, .. } | TodoChange::Update { fields, .. } = &change
+            && let Some(files) = &fields.files
+        {
+            if files.iter().any(|file| self.files.get(file.file).is_none()) {
+                return Err(TodoError::FileNotFound);
+            }
+            files_changed = true;
         }
         let assignee = match &change {
             TodoChange::Create { fields, .. } | TodoChange::Update { fields, .. } => {
@@ -441,6 +523,9 @@ impl State {
         let result = Arc::make_mut(&mut self.todos).apply(change)?;
         self.touch();
         self.log_tickets(origin);
+        if files_changed {
+            self.settle_files();
+        }
         for item in removed_items {
             self.hook(HookEvent::TodoDeleted, origin, item);
         }
@@ -559,7 +644,6 @@ impl State {
                 last_agent: self.last_agent,
                 last_message: self.last_message,
                 agents,
-                todos: TodoFile::default(),
                 prompt_presets: self.presets.clone(),
             },
             todos: Arc::clone(&self.todos),
@@ -818,14 +902,22 @@ impl State {
     pub fn view_printer(&mut self) -> Arc<PrinterView> {
         if let Some(cached) = &self.files_view
             && Arc::ptr_eq(&cached.files, &self.files)
+            && Arc::ptr_eq(&cached.todos, &self.todos)
             && Arc::ptr_eq(&cached.tickets, &self.tickets)
             && Arc::ptr_eq(&cached.mails, &self.mails)
         {
             return Arc::clone(&cached.view);
         }
-        let view = PrinterView::new(&self.files, &self.tickets, &self.mails, &self.files_folder);
+        let view = PrinterView::with_todos(
+            &self.files,
+            &self.tickets,
+            &self.mails,
+            &self.todos,
+            &self.files_folder,
+        );
         let view = Arc::new(view);
         self.files_view = Some(CachedFiles {
+            todos: Arc::clone(&self.todos),
             files: Arc::clone(&self.files),
             tickets: Arc::clone(&self.tickets),
             mails: Arc::clone(&self.mails),
@@ -863,6 +955,27 @@ impl State {
         let id = self.files.next_id(self.last_file)?;
         self.last_file = Some(id);
         Ok(id)
+    }
+
+    /// Index the copied files and return a Printer ID for each attachment.
+    pub fn attached(
+        &mut self,
+        new: &[NewAttachment],
+        copies: &[Copied],
+        origin: &'static str,
+    ) -> Vec<FileId> {
+        let mut added = if copies.is_empty() {
+            Vec::new()
+        } else {
+            self.add_files(copies, false, origin)
+        }
+        .into_iter();
+        new.iter()
+            .filter_map(|file| match file.data {
+                AttachmentData::Printer(id) => Some(id),
+                AttachmentData::New(_) => added.next(),
+            })
+            .collect()
     }
 
     /// Put copies into the index. The result has their IDs in the same order. The entry of a repeated file stays,
@@ -904,7 +1017,12 @@ impl State {
         match change {
             FileChange::Delete { file } => {
                 let in_tickets = self.tickets.uses(file) || self.saved_tickets.uses(file);
-                if in_tickets || self.mails.uses(file) || self.saved_mails.uses(file) {
+                let in_todos = self
+                    .todos
+                    .files()
+                    .chain(self.saved_todos.files())
+                    .any(|id| id == file);
+                if in_tickets || in_todos || self.mails.uses(file) || self.saved_mails.uses(file) {
                     return Err(FileError::InUse);
                 }
                 Arc::make_mut(&mut self.files).delete(file)?;
@@ -919,7 +1037,10 @@ impl State {
 
     /// Find the files that lost their last use.
     pub fn settle_files(&mut self) {
-        if self.files.settle(&self.tickets, &self.mails, time::now()) {
+        if self
+            .files
+            .settle(&self.tickets, &self.mails, &self.todos, time::now())
+        {
             self.touch();
         }
     }

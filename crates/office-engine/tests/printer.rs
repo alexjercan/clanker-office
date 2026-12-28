@@ -190,7 +190,7 @@ fn a_file_of_a_ticket_stays_as_long_as_the_ticket() {
     let delete = Command::File(FileChange::Delete { file: id });
     assert_eq!(
         floor.error(delete.clone()),
-        "A ticket or a mail uses this file, so it stays."
+        "A ticket, a mail, or a to-do uses this file, so it stays."
     );
 
     // A second ticket uses the same file and makes no second copy.
@@ -370,4 +370,131 @@ fn a_damaged_index_keeps_all_copies() {
         assert_eq!(fs::read(view.path).unwrap(), b"one");
         assert_eq!(files(&floor).len(), 2);
     }
+}
+
+#[test]
+fn a_todo_keeps_its_named_files_and_refused_changes_leave_no_copies() {
+    use office_core::ids::TodoId;
+    use office_core::ticket::Attachment;
+    use office_core::todo::{TodoFields, TodoForm, TodoTarget};
+
+    let mut world = World::new();
+    let floor = world.open();
+    let ada = floor.hire("Ada", Harness::Claude, None);
+    let save = |target, form| {
+        floor
+            .api
+            .save_todo(target, form)
+            .recv_timeout(common::LIMIT)
+            .unwrap()
+    };
+    let attachment = |name: &str, data: &[u8]| NewAttachment {
+        name: name.into(),
+        data: AttachmentData::New(FileData::Bytes(data.to_vec())),
+    };
+    let id = save(
+        TodoTarget::New { parent: None },
+        TodoForm {
+            fields: TodoFields {
+                title: Some("Task".into()),
+                ..TodoFields::default()
+            },
+            attach: vec![attachment("one.png", b"one")],
+            ..TodoForm::default()
+        },
+    )
+    .unwrap();
+    let first = file_id(1);
+    let copies = floor.copies();
+    assert_eq!(copies.len(), 1);
+    let missing = TodoTarget::Todo(TodoId::new(id.get() + 1).unwrap());
+    assert!(
+        save(
+            missing,
+            TodoForm {
+                attach: vec![attachment("unused.png", b"unused")],
+                ..TodoForm::default()
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        save(
+            TodoTarget::Todo(id),
+            TodoForm {
+                attach: vec![attachment("one.png", b"unused")],
+                ..TodoForm::default()
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(floor.copies(), copies);
+    assert_eq!(files(&floor).len(), 1);
+    assert_eq!(file(&floor, first).todos, [id]);
+    assert!(file(&floor, first).is_used());
+
+    let mcp = world.mcp(Harness::Claude);
+    fs::write(world.project().join("one.png"), "two").unwrap();
+    let updated = mcp.ok(
+        "todo_update",
+        json!({
+            "id": id, "file_ids": [first], "paths": ["one.png"],
+            "description": "![First](attachment:one.png) ![Second](attachment:one-2.png)"
+        }),
+    );
+    assert_eq!(updated["files"][0]["file_id"], json!(first));
+    assert_eq!(updated["files"][1]["name"], "one-2.png");
+    let second: FileId = serde_json::from_value(updated["files"][1]["file_id"].clone()).unwrap();
+    drop(floor);
+    world.restart();
+    let floor = world.open();
+    assert_eq!(
+        floor.view().todos.get(id).unwrap().record.files,
+        [
+            Attachment {
+                name: "one.png".into(),
+                file: first
+            },
+            Attachment {
+                name: "one-2.png".into(),
+                file: second
+            },
+        ]
+    );
+    assert_eq!(file(&floor, second).file.expires_at(), None);
+    assert!(
+        floor
+            .error(Command::File(FileChange::Delete { file: first }))
+            .contains("uses this file")
+    );
+    floor.turn(ada, "Read the task after the restart.");
+    let mcp = world.mcp(Harness::Claude);
+    assert_eq!(
+        mcp.ok("todo_get", json!({"id": id}))["files"][0]["name"],
+        "one.png"
+    );
+    assert_eq!(
+        mcp.ok("todo_list", json!({}))["tasks"][0]["files"][1]["name"],
+        "one-2.png"
+    );
+
+    floor
+        .api
+        .save_todo(
+            TodoTarget::Todo(id),
+            TodoForm {
+                detach: vec!["one.png".into()],
+                ..TodoForm::default()
+            },
+        )
+        .recv_timeout(common::LIMIT)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        floor.view().todos.get(id).unwrap().record.files[0].file,
+        second
+    );
+    assert!(file(&floor, first).file.expires_at().is_some());
+    mcp.ok("todo_update", json!({"id": id, "file_ids": []}));
+    assert!(file(&floor, second).file.expires_at().is_some());
 }

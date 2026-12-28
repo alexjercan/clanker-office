@@ -37,7 +37,9 @@ use office_core::ticket::{
     attachment_name,
 };
 use office_core::time;
-use office_core::todo::{TodoChange, TodoFields, TodoTree};
+use office_core::todo::{
+    ATTACHMENT_LIMIT, TodoChange, TodoError, TodoFields, TodoForm, TodoTarget, TodoTree,
+};
 use office_core::transcript::TranscriptView;
 use office_core::work::{ChangePart, Changes, FileChange, FileLines, FileMode, WorkSource};
 use office_harnesses::environment::Environment;
@@ -48,6 +50,7 @@ use office_harnesses::protocol::McpAccess;
 use office_harnesses::session::{Session, SessionOptions, StartError};
 use office_machines::{MachineOptions, Machines, TrustStore};
 use office_mcp::Server;
+use office_mcp::browser::push::TodoFiles;
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, watch};
 use tokio::task::{JoinHandle, JoinSet};
@@ -656,7 +659,7 @@ impl Shared {
                     // The same comment can arrive two times at the same moment.
                     let ticket = known(state).unwrap_or(id);
                     if ticket == id {
-                        let files = attached(state, &form.attach, &copies, origin.id());
+                        let files = state.attached(&form.attach, &copies, origin.id());
                         state.create_ticket(id, form, files, source.clone(), origin)?;
                     }
                     Ok::<_, TicketError>((ticket, state.new_mark()))
@@ -680,7 +683,7 @@ impl Shared {
             .attach(&form.attach, &FileOwner::User, &mut copies)
             .and_then(|()| {
                 self.change_open(|state| {
-                    let files = attached(state, &form.attach, &copies, "user");
+                    let files = state.attached(&form.attach, &copies, "user");
                     state.edit_ticket(id, form, files)?;
                     Ok::<_, TicketError>(state.new_mark())
                 })
@@ -705,7 +708,7 @@ impl Shared {
             .attach(&form.attach, owner, &mut copies)
             .and_then(|()| {
                 self.change_open(|state| {
-                    let files = attached(state, &form.attach, &copies, owner.id());
+                    let files = state.attached(&form.attach, &copies, owner.id());
                     Ok::<_, String>((write(state, form, files)?, state.new_mark()))
                 })
             })
@@ -817,26 +820,46 @@ impl Shared {
         nonce: String,
         fields: TodoFields,
         parent: Option<TodoId>,
+        files: TodoFiles,
     ) -> Result<TodoId, String> {
         let mut pushed = lock(&self.pushed_todos);
         if let Some(id) = pushed.get(&nonce) {
             return Ok(*id);
         }
-        let (id, mark) = self.change_open(|state| {
-            let change = TodoChange::Create {
-                fields,
-                parent,
-                created_by: None,
-            };
-            let id = state
-                .change_todos(change, "external")
-                .map_err(|error| error.to_string())?
-                .ok_or("Could not create the to-do.")?;
-            Ok::<_, String>((id, state.new_mark()))
-        })?;
-        self.wait_saved(mark, text::NOT_SAVED)?;
+        let change = TodoChange::Create {
+            fields,
+            parent,
+            created_by: None,
+        };
+        let id = self
+            .external_todo(change, files)?
+            .ok_or("Could not create the to-do.")?;
         pushed.insert(nonce, id);
         Ok(id)
+    }
+
+    pub fn external_todo(
+        &self,
+        change: TodoChange,
+        files: TodoFiles,
+    ) -> Result<Option<TodoId>, String> {
+        if files.supplied() {
+            let (_, id) = self.write_todo_files(
+                change,
+                files.file_ids.unwrap_or_default(),
+                files.paths.unwrap_or_default(),
+                FileOwner::Source("External".into()),
+            )?;
+            return Ok(id);
+        }
+        self.change_saved(|state| {
+            if let TodoChange::Delete { id, .. } = change {
+                state.check_removal(id)?;
+            }
+            state
+                .change_todos(change, "external")
+                .map_err(|error| error.to_string())
+        })
     }
 
     pub fn push_file(
@@ -888,6 +911,87 @@ impl Shared {
                 self.wait_saved(mark, text::FILES_NOT_SAVED)?;
                 Ok(ids)
             });
+        self.drop_unused(&copies);
+        result
+    }
+
+    fn write_todo_files(
+        &self,
+        change: TodoChange,
+        file_ids: Vec<FileId>,
+        paths: Vec<PathBuf>,
+        owner: FileOwner,
+    ) -> Result<(Arc<TodoTree>, Option<TodoId>), String> {
+        if file_ids.len() + paths.len() > ATTACHMENT_LIMIT {
+            return Err(TodoError::FileLimit.to_string());
+        }
+        let (target, fields) = match change {
+            TodoChange::Create { fields, parent, .. } => (TodoTarget::New { parent }, fields),
+            TodoChange::Update { id, fields } => (TodoTarget::Todo(id), fields),
+            _ => return Err(TodoError::AttachmentChange.to_string()),
+        };
+        let named = {
+            let state = self.lock();
+            let present = state
+                .todo_attachments(target, false)
+                .map_err(|error| error.to_string())?;
+            state
+                .named_todo_files(&file_ids, present)
+                .map_err(|error| error.to_string())?
+        };
+        let mut attach: Vec<_> = named
+            .into_iter()
+            .map(|file| NewAttachment {
+                name: file.name,
+                data: AttachmentData::Printer(file.file),
+            })
+            .collect();
+        for path in paths {
+            if path.as_os_str().is_empty() {
+                return Err(text::FILE_PATH.into());
+            }
+            let path = resolve(&self.project.join(path)).map_err(|_| text::FILE_PATH)?;
+            let taken: Vec<_> = attach.iter().map(|file| file.name.as_str()).collect();
+            attach.push(NewAttachment::from_file(path, &taken));
+        }
+        self.write_todo(
+            target,
+            TodoForm {
+                fields,
+                attach,
+                detach: Vec::new(),
+            },
+            owner,
+        )
+    }
+
+    fn write_todo(
+        &self,
+        target: TodoTarget,
+        form: TodoForm,
+        owner: FileOwner,
+    ) -> Result<(Arc<TodoTree>, Option<TodoId>), String> {
+        self.change_open(|state| {
+            let present = state.todo_attachments(target, owner != FileOwner::User)?;
+            form.check(present)
+        })?;
+        let mut copies = Vec::new();
+        let result = (|| {
+            self.attach(&form.attach, &owner, &mut copies)?;
+            let (todos, id, mark) = self.change_open(|state| {
+                if let FileOwner::Agent { id, .. } = owner
+                    && state.agent(id).is_none()
+                {
+                    return Err(text::UNKNOWN_AGENT.to_owned());
+                }
+                let id = state
+                    .attach_to_todo(target, form, &copies, &owner)
+                    .map_err(|error| error.to_string())?;
+                Ok((Arc::clone(&state.todos), id, state.new_mark()))
+            })?;
+            self.wait_saved(mark, text::NOT_SAVED)?;
+            Ok((todos, id))
+        })();
         self.drop_unused(&copies);
         result
     }
@@ -956,21 +1060,6 @@ impl Shared {
         });
         receiver
     }
-}
-
-/// Put the copies of new attachments into the index. The result has the file of each attachment.
-fn attached(
-    state: &mut State,
-    new: &[NewAttachment],
-    copies: &[Copied],
-    origin: &'static str,
-) -> Vec<FileId> {
-    let mut added = state.add_files(copies, false, origin).into_iter();
-    let file = |file: &NewAttachment| match file.data {
-        AttachmentData::Printer(id) => Some(id),
-        AttachmentData::New(_) => added.next(),
-    };
-    new.iter().filter_map(file).collect()
 }
 
 impl FloorApi for Shared {
@@ -1068,6 +1157,13 @@ impl FloorApi for Shared {
         self.answer_later(move |floor| match ticket {
             None => floor.create_ticket(form, TicketSource::user(), TicketOrigin::User),
             Some(ticket) => floor.edit_ticket(ticket, form),
+        })
+    }
+
+    fn save_todo(&self, target: TodoTarget, form: TodoForm) -> Receiver<Result<TodoId, String>> {
+        self.answer_later(move |floor| {
+            let (_, id) = floor.write_todo(target, form, FileOwner::User)?;
+            id.ok_or_else(|| TodoError::NotFound.to_string())
         })
     }
 
@@ -1275,6 +1371,24 @@ impl FloorHost for Shared {
         })?;
         self.wait_saved(mark, text::NOT_SAVED)?;
         Ok((todos, id))
+    }
+
+    fn attach_to_todo(
+        &self,
+        agent: AgentId,
+        change: TodoChange,
+        file_ids: Vec<FileId>,
+        paths: Vec<PathBuf>,
+    ) -> Result<(Arc<TodoTree>, Option<TodoId>), String> {
+        let owner = {
+            let state = self.lock();
+            let entry = state.agent(agent).ok_or(text::UNKNOWN_AGENT)?;
+            FileOwner::Agent {
+                id: agent,
+                name: entry.name.clone(),
+            }
+        };
+        self.write_todo_files(change, file_ids, paths, owner)
     }
 
     fn work(&self, agent: AgentId, todo: TodoId, action: WorkAction) -> Result<WorkStatus, String> {

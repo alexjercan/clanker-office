@@ -81,6 +81,7 @@ impl ReviewHost for FakeHost {
         _: String,
         _: office_core::todo::TodoFields,
         _: Option<office_core::ids::TodoId>,
+        _: office_mcp::browser::push::TodoFiles,
     ) -> Result<office_core::ids::TodoId, String> {
         Ok(office_core::ids::TodoId::FIRST)
     }

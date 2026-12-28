@@ -10,6 +10,8 @@ use office_core::printer::{FileList, PRINTER_FILE};
 use office_core::state::StateFolder;
 use office_core::ticket::{TICKETS_FILE, TicketList};
 
+use office_core::todo::{TODOS_FILE, TodoFile};
+
 use crate::state::Snapshot;
 
 pub(crate) struct Saver {
@@ -29,6 +31,7 @@ pub(crate) struct Saver {
 /// The content of the files on the disk.
 pub(crate) struct OnDisk {
     pub floor: Vec<u8>,
+    pub todos: TodoFile,
     pub files: Arc<FileList>,
     pub mails: Arc<MailList>,
     pub tickets: Arc<TicketList>,
@@ -75,9 +78,23 @@ impl Saver {
         self.old_transcripts
             .extend(snapshot.old_transcripts.iter().copied());
 
-        let mut floor = snapshot.floor.clone();
-        floor.todos = snapshot.saved_todos();
-        let floor = floor.to_json();
+        // Remove assignments to departing agents before the floor forgets those agents.
+        if !snapshot.leaving.is_empty() {
+            let mut todos = self.disk.todos.clone();
+            for task in &mut todos.tasks {
+                if task
+                    .assigned_to
+                    .is_some_and(|agent| snapshot.leaving.contains(&agent))
+                {
+                    task.assigned_to = None;
+                }
+            }
+            if let Err(error) = self.save_todos(todos) {
+                result.floor = Some(error);
+                return result;
+            }
+        }
+        let floor = snapshot.floor.to_json();
         if floor != self.disk.floor {
             if let Err(error) = self.folder.replace(FLOOR_FILE, &floor) {
                 result.floor = Some(error.to_string());
@@ -86,7 +103,7 @@ impl Saver {
             }
             self.disk.floor = floor;
         }
-        // The printer comes first, because the mails and the tickets use its IDs. The tickets also use the mails.
+        // The printer comes before the files that use its IDs. The tickets also use the mails.
         if snapshot.files != self.disk.files {
             let data = snapshot.files.to_json();
             if let Err(error) = self.folder.replace(PRINTER_FILE, &data) {
@@ -118,6 +135,11 @@ impl Saver {
             self.disk.tickets = Arc::clone(&snapshot.tickets);
         }
         if let Err(error) = self.save_mails(&snapshot.mails) {
+            result.floor = Some(error);
+            return result;
+        }
+
+        if let Err(error) = self.save_todos(snapshot.saved_todos()) {
             result.floor = Some(error);
             return result;
         }
@@ -177,6 +199,16 @@ impl Saver {
         result
     }
 
+    fn save_todos(&mut self, todos: TodoFile) -> Result<(), String> {
+        if todos != self.disk.todos {
+            self.folder
+                .replace(TODOS_FILE, &todos.to_json())
+                .map_err(|error| error.to_string())?;
+            self.disk.todos = todos;
+        }
+        Ok(())
+    }
+
     fn save_mails(&mut self, mails: &Arc<MailList>) -> Result<(), String> {
         if *mails != self.disk.mails {
             let saved = self.folder.replace(MAIL_FILE, &mails.to_json());
@@ -230,6 +262,7 @@ mod tests {
         let folder = |name: &str| StateFolder::create(root.path().join(name)).unwrap();
         let disk = OnDisk {
             floor: Vec::new(),
+            todos: TodoFile::default(),
             files: Arc::default(),
             mails: Arc::default(),
             tickets: Arc::default(),
