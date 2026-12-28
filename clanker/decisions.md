@@ -22,7 +22,10 @@ a task says something else, stop and ask the user. Do not choose one yourself.
 - Escape goes back one step. `X` and a click outside close everything.
 - Reference chips in mail, chat, and tickets show a hover preview card. No other floating previews for now.
 - The feeling is an office and a game, not a tool for Git. Say "Work", "Ready for review", "Approve",
-  "Send back...". Never "worktree", "merge", "commit" or "rebase". The branch name can be there, small.
+  "Send back...". Never "worktree", "merge", "commit" or "rebase" in the rest of the app. The branch
+  name can be there, small. Exception: the dedicated **Git station** window (user-approved in v2.1)
+  uses `Commits`, `Sync`, `Push`, hashes, branches, and GitHub `Pull requests` / `CI` / `Releases`.
+  In the Server Rack, the existing `Background jobs: N active, M finished` header stays as-is.
 - For a genuinely new window or unfamiliar look, first show the user a mock (HTML and pictures) and
   build it after approval. For small dialogs built from existing controls, the team lead may skip
   the mock and go straight to implementation with 3-theme captures.
@@ -45,7 +48,8 @@ a task says something else, stop and ask the user. Do not choose one yourself.
 ## Work
 
 - The work belongs to the to-do, and the user sees it at the desk of its agent. There is no own
-  machine and no tab in the Whiteboard for it.
+  machine and no tab in the Whiteboard for work review. (The room's dedicated **Git station** is only
+  for repository history, GitHub overview, and user-initiated `Sync` / `Push`.)
 - The user and the team lead approve. For simple, self-contained tasks (bug fixes, small UI polish,
   tests, refactors, additive changes that do not break the running app or saved formats), the team
   lead may approve and merge directly after review without waiting for the user (posting an optional
