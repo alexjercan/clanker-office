@@ -19,6 +19,7 @@ pub mod editor;
 pub mod files;
 pub mod form;
 pub mod history;
+pub mod image_viewer;
 pub mod inspector;
 pub mod jobs;
 pub mod lounge;

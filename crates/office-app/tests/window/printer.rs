@@ -142,6 +142,10 @@ fn a_file_of_a_ticket_stays_as_long_as_the_ticket() {
     let file = wait_file(&world, 1, "the file is saved", |_| true);
     assert_eq!((&file.owner, file.dangling_since), (&FileOwner::User, None));
     let printer = screen.area(PANE.0, PANE.1);
+    changes(&screen, PANE, || screen.click(PREVIEW));
+    screen.save("printer-image");
+    changes(&screen, PANE, || screen.key("Escape"));
+    assert!(screen.area(PANE.0, PANE.1) == printer, "the same page");
     changes(&screen, PANE, || screen.click(FIRST_USE));
     screen.save("printer-to-ticket");
     changes(&screen, PANE, || screen.click((FIRST_CHIP.0, 180)));

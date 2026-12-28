@@ -270,7 +270,7 @@ fn read_text(file: File, size: u64) -> Preview {
     }
 }
 
-fn read_image(file: File, size: u64) -> Preview {
+fn read_image(file: File, size: u64, side: u32) -> Preview {
     if size > IMAGE_LIMIT {
         return Preview::note(Some(size), LARGE_FILE);
     }
@@ -278,10 +278,11 @@ fn read_image(file: File, size: u64) -> Preview {
     if file.take(IMAGE_LIMIT + 1).read_to_end(&mut bytes).is_err() {
         return Preview::note(Some(size), NOT_READ);
     }
-    decode(&bytes, size)
+    decode(&bytes, size, side)
 }
 
-fn decode(bytes: &[u8], size: u64) -> Preview {
+/// `side` is the most pixels of a side. A larger image gets fewer pixels.
+fn decode(bytes: &[u8], size: u64, side: u32) -> Preview {
     let reader = || ImageReader::new(Cursor::new(bytes)).with_guessed_format();
     let dimensions = reader().ok().and_then(|image| image.into_dimensions().ok());
     let Some((width, height)) = dimensions else {
@@ -293,8 +294,8 @@ fn decode(bytes: &[u8], size: u64) -> Preview {
     if width <= SIDE_LIMIT && height <= SIDE_LIMIT && pixels <= PIXEL_LIMIT {
         let image = reader().ok().and_then(|image| image.decode().ok());
         preview.content = image.map_or(Content::Note(BAD_IMAGE), |image| {
-            let image = if width.max(height) > SHOWN_SIDE {
-                image.thumbnail(SHOWN_SIDE, SHOWN_SIDE)
+            let image = if width.max(height) > side {
+                image.thumbnail(side, side)
             } else {
                 image
             };
@@ -323,7 +324,7 @@ fn read_sound(file: File, path: &Path, size: u64) -> Preview {
 }
 
 /// Read a file. `None` if it is the same as before.
-fn load(path: &Path, known: Option<Identity>) -> Option<(Option<Identity>, Preview)> {
+fn load(path: &Path, known: Option<Identity>, side: u32) -> Loaded {
     let opened = File::open(path).and_then(|file| Ok((file.metadata()?, file)));
     let (metadata, file) = match opened {
         Ok((metadata, file)) if metadata.is_file() => (metadata, file),
@@ -338,7 +339,7 @@ fn load(path: &Path, known: Option<Identity>) -> Option<(Option<Identity>, Previ
         Shows::Nothing => Preview::note(Some(size), NO_PREVIEW),
         Shows::Video => Preview::note(Some(size), NO_PREVIEW),
         Shows::Text => read_text(file, size),
-        Shows::Image => read_image(file, size),
+        Shows::Image => read_image(file, size, side),
         Shows::Sound => read_sound(file, path, size),
     };
     Some((Some(identity), preview))
@@ -347,16 +348,40 @@ fn load(path: &Path, known: Option<Identity>) -> Option<(Option<Identity>, Previ
 type Loaded = Option<(Option<Identity>, Preview)>;
 
 /// Reads the selected file again and again.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Previewer {
     path: PathBuf,
+    /// The most pixels of a side of an image.
+    side: u32,
     identity: Option<Identity>,
     preview: Option<Preview>,
     loads: Option<Receiver<Loaded>>,
     checked: f64,
 }
 
+impl Default for Previewer {
+    fn default() -> Self {
+        Self::new(SHOWN_SIDE)
+    }
+}
+
 impl Previewer {
+    fn new(side: u32) -> Self {
+        Self {
+            path: PathBuf::new(),
+            side,
+            identity: None,
+            preview: None,
+            loads: None,
+            checked: 0.0,
+        }
+    }
+
+    /// It keeps all pixels of an image.
+    pub fn full() -> Self {
+        Self::new(SIDE_LIMIT)
+    }
+
     /// The first load of the file did not end yet.
     pub fn is_loading(&self) -> bool {
         self.loads.is_some() && self.preview.is_none()
@@ -373,7 +398,7 @@ impl Previewer {
             // The other thread can still run. Nobody reads its answer.
             *self = Self {
                 path: path.to_owned(),
-                ..Self::default()
+                ..Self::new(self.side)
             };
         }
         match self.loads.as_ref().map(Receiver::try_recv) {
@@ -393,10 +418,10 @@ impl Previewer {
             Some(Err(TryRecvError::Empty)) => {}
             None if self.preview.is_none() || elapsed - self.checked >= CHECK_SECONDS => {
                 let (sender, receiver) = channel();
-                let (path, known) = (self.path.clone(), self.identity);
+                let (path, known, side) = (self.path.clone(), self.identity, self.side);
                 thread::spawn(move || {
                     // The window can be closed already.
-                    let _ = sender.send(load(&path, known));
+                    let _ = sender.send(load(&path, known, side));
                 });
                 self.loads = Some(receiver);
             }
@@ -446,7 +471,7 @@ impl Pasted {
         let error = |error: ImageError| error.to_string();
         image.write_to(&mut png, ImageFormat::Png).map_err(error)?;
         let png = png.into_inner();
-        let preview = decode(&png, png.len() as u64);
+        let preview = decode(&png, png.len() as u64, SHOWN_SIDE);
         Ok(Self { png, preview })
     }
 }
@@ -480,7 +505,7 @@ mod tests {
     }
 
     fn read(path: &Path) -> Preview {
-        load(path, None).unwrap().1
+        load(path, None, SHOWN_SIDE).unwrap().1
     }
 
     #[test]
@@ -496,6 +521,11 @@ mod tests {
         };
         assert_eq!((pixels.width, pixels.height), (SHOWN_SIDE, SHOWN_SIDE / 2));
         assert_eq!(pixels.rgba.len() as u32, SHOWN_SIDE * SHOWN_SIDE / 2 * 4);
+        let (_, preview) = load(&path, None, SIDE_LIMIT).unwrap();
+        let Content::Image(pixels) = preview.content else {
+            panic!("{preview:?}");
+        };
+        assert_eq!((pixels.width, pixels.height), (width, height));
     }
 
     #[test]

@@ -121,16 +121,16 @@ fn load_pixels(
     Ok(texture)
 }
 
+/// From this scale, an image shows its pixels with hard edges.
+const PIXEL_ZOOM: f32 = 2.0;
+
 fn load_image(
     window: &mut RaylibHandle,
     thread: &RaylibThread,
     pixels: &Pixels,
 ) -> Option<Texture2D> {
     match load_pixels(window, thread, pixels) {
-        Ok(texture) => {
-            texture.set_texture_filter(thread, TextureFilter::TEXTURE_FILTER_BILINEAR);
-            Some(texture)
-        }
+        Ok(texture) => Some(texture),
         Err(error) => {
             eprintln!("office: Could not show an image: {error}");
             None
@@ -269,10 +269,21 @@ impl Renderer {
                 } => self.request(path),
                 Draw::Image {
                     picture: Picture::Pixels(pixels),
+                    source,
+                    target,
                     ..
                 } => {
                     let known = self.images.remove(&pixels.id);
                     let texture = known.unwrap_or_else(|| load_image(window, thread, pixels));
+                    if let Some(texture) = &texture {
+                        // The user zooms in to see the pixels.
+                        let filter = if target.width >= PIXEL_ZOOM * source.width {
+                            TextureFilter::TEXTURE_FILTER_POINT
+                        } else {
+                            TextureFilter::TEXTURE_FILTER_BILINEAR
+                        };
+                        texture.set_texture_filter(thread, filter);
+                    }
                     images.insert(pixels.id, texture);
                 }
                 Draw::Stamp(stamp) => {

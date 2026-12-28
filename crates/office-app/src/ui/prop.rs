@@ -385,23 +385,27 @@ impl Prop {
             };
         }
         let label = self.page.label();
-        let (columns, rows) = match self.page {
-            Page::Whiteboard => BOARD_SCREEN,
-            _ => SCREEN,
+        let shows_image =
+            matches!(self.page, Page::Printer) && memory.printer.shows_image(&place.view.printer);
+        let (width, height) = match self.page {
+            _ if shows_image => (ui.width, ui.height),
+            Page::Whiteboard => (BOARD_SCREEN.0 * ui.cell, BOARD_SCREEN.1 * ui.line),
+            _ => (SCREEN.0 * ui.cell, SCREEN.1 * ui.line),
         };
-        let case = ui.case(label, columns * ui.cell, rows * ui.line);
+        let case = ui.case(label, width, height);
         let content = case.screen.shrink(gap);
         let mut right = content.right();
         let close = ui.from_right(&mut right, content.y, CLOSE);
         let mut closes = ui.button(CLOSE, "", close, true, ButtonKind::Plain);
         let height = ui.button_height() as f32;
         let mut header = Rect::new(content.x, content.y, right - content.x, height);
-        if let Some(stop) = self.trail.last() {
+        let closes_image = shows_image && draw_back(ui, TO_PRINTER, &mut header);
+        if let Some(stop) = self.trail.last().filter(|_| !shows_image) {
             goes_back |= draw_back(ui, &stop.name(place.view), &mut header);
         }
         // The printer has no other buttons above its page.
         let top = match self.page {
-            Page::Printer if self.trail.is_empty() => content.y,
+            Page::Printer if self.trail.is_empty() && !shows_image => content.y,
             _ => header.bottom() + gap,
         };
 
@@ -410,12 +414,18 @@ impl Prop {
             height: ui.line as f32,
             ..content
         };
+        // A large image needs the space of an empty line.
+        let bottom = if shows_image && self.message.text().is_empty() {
+            content.bottom()
+        } else {
+            line.y - gap
+        };
         let mut go = None;
         let frame = Frame {
             place,
             sim,
             header,
-            body: Rect::new(content.x, top, content.width, line.y - gap - top),
+            body: Rect::new(content.x, top, content.width, bottom - top),
             message: &mut self.message,
             go: &mut go,
         };
@@ -431,7 +441,19 @@ impl Prop {
         }
         go = go.or(ui.follows.take().map(Go::from));
         self.message.draw(ui, line);
-        ui.scanlines(case.screen);
+        if closes_image {
+            memory.printer.close_image();
+        }
+        // The user looks at the pixels of an image, so no lines are over it.
+        let lines = if shows_image {
+            Rect {
+                height: top - case.screen.y,
+                ..case.screen
+            }
+        } else {
+            case.screen
+        };
+        ui.scanlines(lines);
         let outside = ui.input.clicked() && !case.outer.contains(ui.input.mouse());
         ui.accept = true;
         closes |= !stays || accept && outside;

@@ -4,9 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use office_app::input::{Key, Poll};
+use office_app::input::{Event, Key, Poll};
 use office_app::preview::Pasted;
-use office_app::ui::canvas::{Draw, Picture, Point};
+use office_app::ui::canvas::{Draw, Picture, Point, Rect};
 use office_app::ui::prop::Page;
 use office_core::api::{Command, FileChange, FloorApi};
 use office_core::ids::FileId;
@@ -98,6 +98,20 @@ impl Desktop {
     pub fn show_file(&mut self, name: &str) {
         self.press("File", name);
         self.settle();
+    }
+
+    /// The place of the picture in the window.
+    fn picture_area(&self) -> Rect {
+        let mut commands = self.app.ui.canvas.commands.iter();
+        let area = commands.find_map(|command| match command {
+            Draw::Image {
+                picture: Picture::Pixels(_),
+                target,
+                ..
+            } => Some(*target),
+            _ => None,
+        });
+        area.expect("a picture")
     }
 
     /// The size of the picture in the window.
@@ -319,6 +333,137 @@ fn a_file_opens_in_another_program_unless_it_is_gone() {
     }
     assert_eq!(desktop.opened, None, "a file that is gone has no Open");
     assert_eq!(desktop.items("File"), ["notes.txt"]);
+}
+
+const VIEW_IMAGE: &str = "View image";
+/// The large image has this button, and the page of the printer does not.
+const TO_PRINTER: &str = "< Printer";
+
+#[test]
+fn an_image_covers_the_window_and_goes_back_to_the_printer() {
+    let files = Files::new();
+    let mut desktop = files.desktop();
+    let now = desktop.now;
+    files.present(1, "page.html", "<p>Hello</p>", now - 1);
+    files.picture(1, "shot.png", (300, 200), now);
+    desktop.open_printer();
+    assert!(!desktop.offers("Open") && !desktop.offers(TO_PRINTER));
+    let ends: [fn(&mut Desktop); 3] = [
+        |desktop| desktop.press(TO_PRINTER, ""),
+        |desktop| desktop.key(Key::KEY_ESCAPE),
+        |desktop| {
+            desktop.app.ui.input.push(Event::Back);
+            desktop.frame();
+        },
+    ];
+    for (opens, end) in [VIEW_IMAGE, "Image", VIEW_IMAGE].into_iter().zip(ends) {
+        desktop.press(opens, "");
+        assert!(desktop.offers(TO_PRINTER) && !desktop.offers("File"));
+        desktop.sees(&["shot.png", "100%"]);
+        end(&mut desktop);
+        assert!(desktop.has_window() && !desktop.offers(TO_PRINTER));
+        assert!(desktop.offers(VIEW_IMAGE) && desktop.offers("File"));
+    }
+    assert_eq!(desktop.opened, None);
+    // X closes both. The printer then opens with its list.
+    desktop.press(VIEW_IMAGE, "");
+    desktop.press("X", "");
+    assert!(!desktop.has_window());
+    desktop.open_printer();
+    assert!(desktop.offers("File"));
+
+    desktop.show_file("page.html");
+    assert!(!desktop.offers(VIEW_IMAGE));
+    desktop.press("Open", "");
+    assert!(desktop.opened.is_some());
+}
+
+#[test]
+fn an_image_zooms_and_moves() {
+    let files = Files::new();
+    let mut desktop = files.desktop();
+    files.picture(1, "shot.png", (3000, 1500), desktop.now);
+    desktop.open_printer();
+    desktop.press(VIEW_IMAGE, "");
+    desktop.settle();
+    let fit = desktop.picture_area();
+    assert!(fit.width > 800.0 && fit.width < 960.0, "{fit:?}");
+    // The pixels of the preview are enough for this size.
+    assert_eq!(desktop.picture(), Some((1280.0, 640.0)));
+
+    desktop.press("+", "");
+    let larger = desktop.picture_area();
+    assert!((larger.width / fit.width - 1.25).abs() < 0.01, "{larger:?}");
+    desktop.press("-", "");
+    assert_eq!(desktop.picture_area(), fit);
+    desktop.write("+");
+    assert_eq!(desktop.picture_area(), larger);
+    desktop.write("0");
+    assert_eq!(desktop.picture_area(), fit);
+
+    // All pixels of the file are there.
+    desktop.press("1:1", "");
+    desktop.sees(&["100%"]);
+    assert_eq!(desktop.picture(), Some((3000.0, 1500.0)));
+    let before = desktop.picture_area();
+    assert_eq!(before.width, 3000.0);
+    let center = Point::new(480.0, 250.0);
+    desktop.hold(center);
+    desktop.drag_to(Point::new(450.0, 270.0));
+    let after = desktop.picture_area();
+    assert_eq!((after.x - before.x, after.y - before.y), (-30.0, 20.0));
+    desktop.drag_to(Point::new(5000.0, 5000.0));
+    let edge = desktop.picture_area();
+    assert!(edge.x > 0.0 && edge.x < 60.0 && edge.y < 100.0, "{edge:?}");
+    desktop.point(center);
+    assert_eq!(desktop.picture_area(), edge, "the drag is over");
+
+    // The place at the pointer stays.
+    desktop.wheel(center, 1.0);
+    let zoomed = desktop.picture_area();
+    let part = |area: Rect| (center.x - area.x) / area.width;
+    assert_eq!(zoomed.width, 3750.0);
+    assert!((part(zoomed) - part(edge)).abs() < 0.001);
+    desktop.wheel(center, 40.0);
+    desktop.sees(&["800%"]);
+    assert!(!desktop.offers("+"));
+    desktop.press("Fit", "");
+    assert_eq!(desktop.picture_area(), fit);
+    // A smaller window has a smaller image.
+    desktop.size = (640, 360);
+    desktop.frame();
+    assert!(desktop.picture_area().width < 640.0);
+}
+
+#[test]
+fn a_large_image_closes_if_its_file_goes() {
+    let files = Files::new();
+    let mut desktop = files.desktop();
+    let now = desktop.now;
+    files.present(1, "notes.txt", "Some notes", now - 1);
+    let id = files.picture(1, "shot.png", (300, 200), now);
+    desktop.open_printer();
+    desktop.press(VIEW_IMAGE, "");
+    files
+        .floor
+        .execute(Command::File(FileChange::Delete { file: id }))
+        .unwrap();
+    desktop.frame();
+    assert!(desktop.has_window() && !desktop.offers(TO_PRINTER));
+    assert_eq!(desktop.items("File"), ["notes.txt"]);
+    assert_eq!(
+        desktop.message(),
+        "This file is not in the printer any more."
+    );
+
+    // The copy on the disk can go, too.
+    let id = files.picture(1, "other.png", (300, 200), now);
+    desktop.settle();
+    desktop.show_file("other.png");
+    desktop.press(VIEW_IMAGE, "");
+    fs::remove_file(files.floor.copy(id)).unwrap();
+    desktop.until("the image closes", |desktop| !desktop.offers(TO_PRINTER));
+    desktop.sees(&["File missing or inaccessible."]);
 }
 
 #[test]

@@ -205,6 +205,42 @@ impl Ui {
         enabled: bool,
         kind: ButtonKind,
     ) -> bool {
+        let color = self.key(area, enabled, kind);
+        let width = columns(label) * self.cell;
+        let text = Rect {
+            x: area.x + ((area.width - width as f32) as i32 / 2) as f32,
+            width: width as f32,
+            ..area
+        };
+        self.label(label, text, color);
+        enabled && self.is_clicked(label, item, area)
+    }
+
+    /// A button with the corners of a frame: the content gets the complete window. The name is only for tests.
+    pub fn expand_button(
+        &mut self,
+        name: &str,
+        area: Rect,
+        enabled: bool,
+        kind: ButtonKind,
+    ) -> bool {
+        let color = self.key(area, enabled, kind);
+        let b = self.border;
+        let (width, height, arm) = (7 * b, 6 * b, 2 * b);
+        let left = area.x as i32 + (area.width as i32 - width) / 2;
+        // The lower edge of the button is dark.
+        let top = area.y as i32 + (area.height as i32 - b - height) / 2;
+        for (x, line) in [(left, left), (left + width - arm, left + width - b)] {
+            for (y, bar) in [(top, top), (top + height - arm, top + height - b)] {
+                self.fill(Rect::at(x, bar, arm, b), color);
+                self.fill(Rect::at(line, y, b, arm), color);
+            }
+        }
+        enabled && self.is_clicked(name, "", area)
+    }
+
+    /// Draw a button without its label. Returns the color of the label.
+    fn key(&mut self, area: Rect, enabled: bool, kind: ButtonKind) -> Color {
         let theme = &self.theme;
         let mut look = if enabled { kind } else { ButtonKind::Plain }.look(theme);
         if !enabled {
@@ -217,7 +253,7 @@ impl Ui {
                 look.fill = look.fill.brightness(HOVER_LIGHT);
             }
         }
-        let (b, width) = (self.border, columns(label) * self.cell);
+        let b = self.border;
         self.bordered(area, look.border, look.fill);
         // A dark lower edge, as on a real key.
         self.fill(
@@ -229,13 +265,7 @@ impl Ui {
             ),
             look.fill.brightness(EDGE_SHADE),
         );
-        let text = Rect {
-            x: area.x + ((area.width - width as f32) as i32 / 2) as f32,
-            width: width as f32,
-            ..area
-        };
-        self.label(label, text, look.text);
-        enabled && self.is_clicked(label, item, area)
+        look.text
     }
 
     /// The area of a button at the right end of a row. Moves the end to the left.

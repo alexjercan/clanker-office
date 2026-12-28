@@ -112,6 +112,57 @@ fn long_text(stage: &mut Stage) {
     stage.choose(FILE, LOG);
 }
 
+const CHART: &str = "build-times.png";
+
+/// A chart that is larger than each window, with thin lines to see the zoom.
+fn chart() -> Vec<u8> {
+    let (width, height) = (2400, 1350);
+    let bars = [420, 610, 380, 890, 760, 1010, 540, 700];
+    let picture = image::RgbImage::from_fn(width, height, |x, y| {
+        let bar = bars.get((x / 270) as usize).copied().unwrap_or(0);
+        let is_bar = (60..230).contains(&(x % 270)) && height - y < bar + 80;
+        image::Rgb(match () {
+            () if y > height - 80 => [44, 62, 80],
+            () if is_bar && (x + y) % 24 < 4 => [250, 200, 90],
+            () if is_bar => [235, 120, 60],
+            () if y % 90 < 2 => [190, 200, 210],
+            () => [245, 247, 250],
+        })
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    png.into_inner()
+}
+
+fn image_page(stage: &mut Stage) {
+    files(stage);
+    stage.present(CLEO, 6, CHART, &chart());
+    stage.open_printer();
+}
+
+fn image_fit(stage: &mut Stage) {
+    image_page(stage);
+    stage.press("View image");
+}
+
+fn image_zoom(stage: &mut Stage) {
+    image_fit(stage);
+    stage.press("1:1");
+    stage.steps.push(Step::Point(480.0, 260.0));
+    stage.steps.push(Step::Wheel(5.0));
+}
+
+/// It has fewer pixels than the window.
+fn image_own_size(stage: &mut Stage) {
+    used(stage);
+    stage.press("View image");
+}
+
+fn image_small(stage: &mut Stage) {
+    image_fit(stage);
+    stage.steps.push(Step::Resize(640, 360));
+}
+
 fn no_preview(stage: &mut Stage) {
     files(stage);
     stage.present(BOB, 5, "demo.mp4", &[0; 5000]);
@@ -224,6 +275,11 @@ pub const PRINTER_SCENES: &[Scene] = themes! {
     "v2-printer-copied", copied, TEAM;
     "v2-printer-long-text", long_text, TEAM;
     "v2-printer-no-preview", no_preview, TEAM;
+    "v2-printer-image", image_page, TEAM;
+    "v2-printer-image-fit", image_fit, TEAM;
+    "v2-printer-image-zoom", image_zoom, TEAM;
+    "v2-printer-image-own-size", image_own_size, TEAM;
+    "v2-printer-image-small", image_small, TEAM;
     "v2-printer-audio-stopped", sounds, TEAM;
     "v2-printer-audio-playing", sound_plays, TEAM;
     "v2-printer-audio-small", sound_small, TEAM;

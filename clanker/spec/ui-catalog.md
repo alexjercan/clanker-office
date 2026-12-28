@@ -944,7 +944,7 @@ The right side has the name, the facts, the preview and the buttons.
 | Until | The end of the 24 hours. Only if no ticket, to-do or mail uses the file, and the user does not keep it |
 
 - Markdown shows as a document. Other text shows its source.
-- An image is scaled down to fit and centered.
+- An image is scaled down to fit and centered. A click on it opens the large image of section 4.4.
 - A WAV, OGG or MP3 file of at most 64 MB shows its wave as bars, with a line at the
   current place. The played part has the color `border_active`, the rest is dim. Below are
   Play or Pause, and the time: "0:07 / 0:18", or "0.00 / 0.17" for less than 10 seconds.
@@ -962,7 +962,8 @@ The right side has the name, the facts, the preview and the buttons.
 | "Delete..." (danger) | A file that no ticket or mail uses | The question "Delete <name>?" with Cancel and "Yes, delete". Escape is Cancel |
 | "Copy path" | All | The path of the copy. "Copied the path." |
 | Keep | A file that no ticket or mail uses | The file stays. The button is then in the active look. One more click ends it, and 24 hours start |
-| Open (primary) | All | The default application |
+| Four corners (primary, no label) | An image with a preview | The large image of section 4.4 |
+| Open (primary) | All other files, for example an HTML page | The default application |
 
 Messages and errors show in the line at the bottom. If the file goes away while the
 window shows it: "This file is not in the printer any more."
@@ -972,6 +973,29 @@ window shows it: "This file is not in the printer any more."
 A drop of files on the window and a paste of an image add them, from "You". The window
 then shows the new file. There is no button for it, because the user attaches a file
 where it is needed.
+
+### 4.4 Large image
+
+Source: `ui/image_viewer.rs`. The case covers the window of the Office, with the usual margin. The image has all
+pixels of its file. There are no scanlines over it. The top row has:
+
+- `< Printer`, which goes back to the page of the file, also if another window opened the Printer.
+- The file name in `heading`.
+- `-`, the zoom in percent, and `+`.
+- "1:1" while the image fits into the window, and Fit after a zoom. At 100%, one pixel of the image is
+  one pixel of the window. If the complete image fits at 100%, Fit is disabled.
+- X, which closes the Printer.
+
+| Input | Action |
+| --- | --- |
+| `+`, `-`, wheel | One step is 25%. A step stops at 100% and at the size of Fit. The limits are 25%, or Fit if it is smaller, and 800% |
+| `0` | Fit |
+| Drag with the left button | Move an image that is larger than the view. It stops at the edge of the image |
+| Escape, the back button of the mouse | Back to the page of the file |
+
+At the start, the complete image fits into the window, and a small image keeps its size. The wheel keeps the
+place at the pointer. The buttons and the keys keep the middle of the view. From 200%, the pixels have
+hard edges. If the file goes away, the page of the Printer shows again.
 
 ## 5. Server rack
 

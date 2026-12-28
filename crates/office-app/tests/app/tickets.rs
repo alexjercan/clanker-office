@@ -736,10 +736,10 @@ fn a_ticket_shows_its_files() {
         desktop.settle();
         assert!(matches!(desktop.app.prop().unwrap().page(), Page::Printer));
         desktop.sees(&["From    You, today 12:00", "Used in #1 Files"]);
-        desktop.press("Open", "");
-        let opened = desktop.opened.take().unwrap();
-        let opened = opened.file_name().unwrap().to_str().unwrap();
-        assert!(["1-shot.png", "2-notes.md"].contains(&opened) && opened.ends_with(name));
+        desktop.press("Copy path", "");
+        let copied = desktop.copied.take().unwrap();
+        let copied = Path::new(&copied).file_name().unwrap().to_str().unwrap();
+        assert!(["1-shot.png", "2-notes.md"].contains(&copied) && copied.ends_with(name));
         desktop.press("Used in", "#1");
         assert!(matches!(desktop.app.prop().unwrap().page(), Page::Tickets));
         desktop.settle();

@@ -7,13 +7,14 @@ use office_core::ids::{FileId, MailId, TicketId, TodoId};
 use office_core::mail::{MailAuthor, MailView};
 use office_core::printer::{FileData, FileView, NewFile, PrinterView};
 
-use super::canvas::{self, Draw, Picture, Rect};
+use super::canvas::Rect;
 use super::clock::TimeFormat;
 use super::composer::PASTED_NAME;
 use super::computer::Place;
 use super::controls::{ButtonKind, LIST_BAR_SPACE, ListState};
 use super::document::{Document, NOT_READABLE, Paper};
 use super::editor::Editor;
+use super::image_viewer::{self, ImageViewer};
 use super::player::{self, Player};
 use super::prop::{Frame, Go, Message};
 use super::refs::Reference;
@@ -41,6 +42,9 @@ const NAME_ROWS: usize = 2;
 /// More tickets and mails scroll.
 const USE_ROWS: usize = 3;
 const OPEN: &str = "Open";
+/// The button has a picture in place of this name.
+const VIEW_IMAGE: &str = "View image";
+const VIEW_COLUMNS: i32 = 4;
 const COPY_PATH: &str = "Copy path";
 const COPIED: &str = "Copied the path.";
 const KEEP: &str = "Keep";
@@ -73,6 +77,8 @@ pub struct View {
     document: Document,
     player: Player,
     previewer: Previewer,
+    /// The selected image covers the window.
+    image: Option<ImageViewer>,
 }
 
 impl View {
@@ -111,11 +117,13 @@ impl Files {
     /// The window opens. It shows the newest file.
     pub fn open(&mut self) {
         self.view.player = Player::default();
+        self.view.image = None;
         self.select(None);
     }
 
     pub fn show(&mut self, file: FileId) {
         self.view.player = Player::default();
+        self.view.image = None;
         self.select(Some(file));
     }
 
@@ -127,6 +135,7 @@ impl Files {
     pub fn leave(&mut self) -> View {
         self.confirms_delete = false;
         self.view.player = Player::default();
+        self.view.image = None;
         let next = View {
             selected: self.view.selected,
             list: self.view.list,
@@ -151,17 +160,39 @@ impl Files {
             self.view.viewer = Editor::default();
             self.view.document = Document::default();
             self.view.player = Player::default();
+            self.view.image = None;
         }
         self.confirms_delete = false;
     }
 
-    /// Escape answers an open question first. Returns false if there is none.
+    /// Escape answers an open question first, or closes the large image. Returns false if there is none.
     pub fn keep(&mut self) -> bool {
-        std::mem::take(&mut self.confirms_delete)
+        std::mem::take(&mut self.confirms_delete) || self.close_image()
+    }
+
+    pub fn close_image(&mut self) -> bool {
+        self.view.image.take().is_some()
+    }
+
+    /// An image covers the window. It closes if its file is gone.
+    pub fn shows_image(&mut self, printer: &PrinterView) -> bool {
+        let is_there = self
+            .view
+            .selected
+            .is_some_and(|id| printer.get(id).is_some());
+        let preview = self.view.previewer.preview();
+        let is_image = preview.is_some_and(|it| matches!(it.content, Content::Image(_)));
+        if !is_there || !is_image {
+            self.view.image = None;
+        }
+        self.view.image.is_some()
     }
 
     pub fn is_loading(&self) -> bool {
-        self.view.previewer.is_loading() || !self.adding.is_empty()
+        let image = self.view.image.as_ref();
+        self.view.previewer.is_loading()
+            || image.is_some_and(ImageViewer::is_loading)
+            || !self.adding.is_empty()
     }
 
     /// The first visible row of the preview.
@@ -187,6 +218,16 @@ impl Files {
             ..*place
         };
         self.take_new(ui, place, message);
+        if let Some(image) = &mut self.view.image {
+            let selected = self.view.selected.and_then(|id| floor.printer.get(id));
+            if let Some(view) = selected
+                && let Some(preview) = self.view.previewer.show(&view.path, ui.clock.elapsed)
+            {
+                let areas = (header, body);
+                image.update(ui, &view.file.name, &view.path, preview, areas);
+            }
+            return;
+        }
         let files = floor.printer.newest();
         let left = Rect {
             width: (body.width * FILES_PERCENT / 100.0).trunc(),
@@ -338,7 +379,7 @@ impl Files {
             ..area
         };
         space.height = (space.height - button - gap).max(0.0);
-        draw_preview(
+        let mut opens_image = draw_preview(
             ui,
             view,
             preview,
@@ -350,9 +391,23 @@ impl Files {
             space,
         );
         let is_there = preview.is_some_and(|preview| preview.size.is_some());
-        self.draw_buttons(ui, place, files, index, buttons, is_there, reply.message);
+        let shows_image = match preview {
+            Some(preview) => matches!(preview.content, Content::Image(_)),
+            None => FileKind::of(Path::new(&file.name)) == FileKind::Image,
+        };
+        let open = Opens {
+            is_there,
+            shows_image,
+        };
+        opens_image |= self.draw_buttons(ui, place, files, index, buttons, open, reply.message);
+        if opens_image {
+            reply.message.clear();
+            self.confirms_delete = false;
+            self.view.image = Some(ImageViewer::default());
+        }
     }
 
+    /// Returns true if the image must cover the window.
     #[expect(clippy::too_many_arguments, reason = "the parts of one row")]
     fn draw_buttons(
         &mut self,
@@ -361,9 +416,9 @@ impl Files {
         files: &[&FileView],
         index: usize,
         row: Rect,
-        is_there: bool,
+        open: Opens,
         message: &mut Message,
-    ) {
+    ) -> bool {
         let view = files[index];
         let (id, name) = (view.file.id, &view.file.name);
         let is_free = !view.is_used();
@@ -382,7 +437,7 @@ impl Files {
                 let next = files.get(index + 1).or(files[..index].last());
                 self.select(next.map(|view| view.file.id));
             }
-            return;
+            return false;
         }
         let mut left = row.x;
         if is_free {
@@ -402,11 +457,19 @@ impl Files {
             ui.copied = Some(view.path.to_string_lossy().into_owned());
             message.done(COPIED);
         }
-        let area = ui.from_right(&mut right, row.y, OPEN);
-        if ui.button(OPEN, "", area, is_there, ButtonKind::Primary) {
-            // An error comes later as a notice.
-            ui.opened = Some(view.path.clone());
-            message.clear();
+        let mut opens_image = false;
+        if open.shows_image {
+            let width = (VIEW_COLUMNS * ui.cell) as f32;
+            let area = Rect::new(right - width, row.y, width, row.height);
+            right = area.x - GAP as f32;
+            opens_image = ui.expand_button(VIEW_IMAGE, area, open.is_there, ButtonKind::Primary);
+        } else {
+            let area = ui.from_right(&mut right, row.y, OPEN);
+            if ui.button(OPEN, "", area, open.is_there, ButtonKind::Primary) {
+                // An error comes later as a notice.
+                ui.opened = Some(view.path.clone());
+                message.clear();
+            }
         }
         if is_free {
             let kept = view.file.kept;
@@ -424,7 +487,15 @@ impl Files {
                 message.execute(place, Command::File(change));
             }
         }
+        opens_image
     }
+}
+
+/// What the last button does.
+struct Opens {
+    is_there: bool,
+    /// The window shows the image itself. The desktop opens the other files.
+    shows_image: bool,
 }
 
 /// The user knows a mail by its sender, or by the agent that got it.
@@ -589,13 +660,14 @@ struct Viewers<'a> {
     player: &'a mut Player,
 }
 
+/// Returns true for a click on an image.
 fn draw_preview(
     ui: &mut Ui,
     view: &FileView,
     preview: Option<&Preview>,
     viewers: Viewers,
     area: Rect,
-) {
+) -> bool {
     let inside = area.shrink((ui.border + GAP) as f32);
     let note = match preview.map(|preview| &preview.content) {
         None => LOADING,
@@ -603,15 +675,15 @@ fn draw_preview(
         Some(Content::Text(text)) if is_markdown(Path::new(&view.file.name)) => {
             let paper = Paper::new(PREVIEW, TextId::File(view.file.id), text, &[]);
             viewers.document.draw(ui, area, paper);
-            return;
+            return false;
         }
         Some(Content::Text(text)) => {
             ui.viewer(PREVIEW, viewers.text, text, area, None);
-            return;
+            return false;
         }
         Some(Content::Sound(wave)) => {
             viewers.player.draw(ui, &view.path, wave, area);
-            return;
+            return false;
         }
         Some(Content::Image(pixels)) => {
             ui.sunken(area, false);
@@ -628,13 +700,8 @@ fn draw_preview(
                 wide,
                 high,
             );
-            ui.canvas.commands.push(Draw::Image {
-                picture: Picture::Pixels(pixels.clone()),
-                source: Rect::new(0.0, 0.0, width, height),
-                target,
-                tint: canvas::WHITE,
-            });
-            return;
+            image_viewer::draw_pixels(ui, pixels, target);
+            return ui.is_clicked(image_viewer::IMAGE, "", target);
         }
     };
     ui.sunken(area, false);
@@ -644,6 +711,7 @@ fn draw_preview(
     };
     let color = ui.theme.muted;
     ui.label(note, row, color);
+    false
 }
 
 /// A list of files. Returns the row of a click.
