@@ -59,19 +59,45 @@ impl ReviewHost for FakeHost {
         floor: FloorId,
         form: TicketForm,
         source: TicketSource,
+        _: office_core::ticket::TicketOrigin,
     ) -> Result<TicketId, String> {
         if let Some(error) = self.error.lock().unwrap().clone() {
             return Err(error);
         }
         let mut tickets = self.tickets.lock().unwrap();
         let known = tickets.iter().position(|(id, _, old)| {
-            *id == floor && old.origin() == source.origin() && old.nonce() == source.nonce()
+            *id == floor && old.source == source.source && old.nonce() == source.nonce()
         });
         let index = known.unwrap_or_else(|| {
             tickets.push((floor, form, source));
             tickets.len() - 1
         });
         Ok(TicketId::new(index as u32 + 1).unwrap())
+    }
+
+    fn push_todo(
+        &self,
+        _: FloorId,
+        _: String,
+        _: office_core::todo::TodoFields,
+        _: Option<office_core::ids::TodoId>,
+    ) -> Result<office_core::ids::TodoId, String> {
+        Ok(office_core::ids::TodoId::FIRST)
+    }
+
+    fn push_file(
+        &self,
+        _: FloorId,
+        _: String,
+        _: office_core::printer::NewFile,
+        _: String,
+        _: bool,
+    ) -> Result<office_core::ids::FileId, String> {
+        Ok(office_core::ids::FileId::FIRST)
+    }
+
+    fn action(&self, _: FloorId, _: office_mcp::browser::push::Action) -> Result<Value, String> {
+        Err("No action handler in the browser fixture.".into())
     }
 
     /// The first word comes at once, and the last one after the end of the recording.
@@ -207,7 +233,7 @@ fn nonce(number: u32) -> String {
 
 fn comment(number: u32) -> Value {
     json!({
-        "type": "send", "nonce": nonce(number), "floor": FLOOR, "path": PROJECT,
+        "type": "browser.send", "nonce": nonce(number), "floor": FLOOR, "path": PROJECT,
         "prompt": format!("Comment {number}"), "url": "https://example.com/", "title": "Shop",
         "target": {"selector": "button", "text": "Buy", "html": "<button>Buy</button>", "html_length": 20},
     })
@@ -216,7 +242,7 @@ fn comment(number: u32) -> Value {
 fn batch(number: u32) -> Value {
     let item = comment(number);
     json!({
-        "type": "batch", "nonce": nonce(number), "floor": FLOOR.to_string(), "path": PROJECT,
+        "type": "browser.batch", "nonce": nonce(number), "floor": FLOOR.to_string(), "path": PROJECT,
         "items": [{"prompt": item["prompt"], "url": item["url"],
                    "title": item["title"], "target": item["target"]}],
     })
@@ -248,8 +274,8 @@ async fn browser_batches_make_one_ticket_and_share_comment_retry_identity() {
         browser.send(&header).await;
         browser
             .send(&json!({
-                "type": "report", "nonce": nonce(3), "path": PROJECT,
-                "prompt": "The door is red", "game": "Game 1.0", "files": [],
+                "type": "ticket.create", "nonce": nonce(3), "path": PROJECT,
+                "title": "The door is red", "body": "The door is red", "source": "Game", "files": [],
             }))
             .await;
         assert_eq!(
@@ -258,7 +284,7 @@ async fn browser_batches_make_one_ticket_and_share_comment_retry_identity() {
         );
         for name in ["first.png", "second.png"] {
             browser
-                .send(&json!({"type": "file", "nonce": nonce(2), "name": name, "data": PNG}))
+                .send(&json!({"type": "ticket.file", "nonce": nonce(2), "name": name, "data": PNG}))
                 .await;
         }
         assert_eq!(browser.result().await, Ok(2));
@@ -268,9 +294,12 @@ async fn browser_batches_make_one_ticket_and_share_comment_retry_identity() {
     let tickets = app.host.tickets.lock().unwrap();
     assert_eq!(tickets.len(), 2);
     let (_, form, source) = &tickets[1];
-    let page = source.page().unwrap();
-    assert_eq!(page.url, "https://example.com/");
-    assert_eq!(page.selector, "2 elements");
+    assert_eq!(source.url.as_deref(), Some("https://example.com/"));
+    assert!(
+        source
+            .fields
+            .contains(&("Element".into(), "2 elements".into()))
+    );
     assert_eq!(form.title, "Shop feedback");
     assert!(
         form.body
@@ -296,7 +325,7 @@ async fn a_browser_batch_can_submit_an_overall_prompt_without_elements() {
     let mut browser = app.browser(&[CHROMIUM_ORIGIN, PARENT_WINDOW]);
     browser
         .send(&json!({
-            "type": "batch", "nonce": nonce(1), "floor": FLOOR, "path": PROJECT,
+            "type": "browser.batch", "nonce": nonce(1), "floor": FLOOR, "path": PROJECT,
             "prompt": "The page is hard to read", "url": "https://example.com/",
             "page_title": "Shop", "items": [],
         }))
@@ -306,7 +335,7 @@ async fn a_browser_batch_can_submit_an_overall_prompt_without_elements() {
     let (_, form, source) = &tickets[0];
     assert_eq!(form.body, "The page is hard to read");
     assert!(form.attach.is_empty());
-    assert_eq!(source.page().unwrap().title.as_deref(), Some("Shop"));
+    assert!(source.fields.contains(&("Page".into(), "Shop".into())));
 }
 
 #[tokio::test]
@@ -331,7 +360,7 @@ async fn browser_batches_refuse_invalid_headers_and_file_frames() {
     ] {
         browser.send(&header).await;
         browser
-            .send(&json!({"type": "file", "nonce": nonce(1), "name": name, "data": "YQ=="}))
+            .send(&json!({"type": "ticket.file", "nonce": nonce(1), "name": name, "data": "YQ=="}))
             .await;
         assert_eq!(browser.result().await, Err(reason.to_owned()));
     }
@@ -344,10 +373,10 @@ async fn a_comment_makes_one_ticket() {
     let bridge = app.start();
     claimed(&bridge).await;
     let mut browser = app.browser(&[CHROMIUM_ORIGIN, PARENT_WINDOW]);
-    browser.send(&json!({"type": "floors"})).await;
+    browser.send(&json!({"type": "floors.list"})).await;
     assert_eq!(
         browser.next().await.unwrap(),
-        json!({"type": "floors", "floors": [
+        json!({"type": "floors.list", "floors": [
             {"id": FLOOR, "path": PROJECT, "name": "shop"},
             {"id": 2, "path": "/work/blog", "name": "blog"},
         ]})
@@ -371,7 +400,7 @@ async fn a_comment_makes_one_ticket() {
         assert_eq!(form.body, "a".repeat(100_000) + body);
         let image = AttachmentData::New(FileData::Bytes(STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC").unwrap()));
         assert_eq!(form.attach[0].data, image);
-        assert_eq!(source.page().unwrap().title.as_deref(), Some("Shop"));
+        assert!(source.fields.contains(&("Page".into(), "Shop".into())));
     }
 
     // The browser lost the answer and sends the comment again, on a new connection.
@@ -433,7 +462,9 @@ async fn refused_comments_have_a_reason() {
             "error": "This extension does not fit the app. Reload the extension in the browser."})
     );
     // Something that the extension never sends closes the connection.
-    browser.send(&json!({"type": "send", "nonce": "x"})).await;
+    browser
+        .send(&json!({"type": "browser.send", "nonce": "x"}))
+        .await;
     assert_eq!(browser.next().await, None);
     assert!(browser.child.wait().await.unwrap().success());
 }
@@ -469,15 +500,15 @@ async fn a_client_without_the_token_gets_nothing() {
     let bridge = app.start();
     claimed(&bridge).await;
     let folder = StateFolder::open(app.folders.app()).unwrap().unwrap();
-    let data = folder.read("browser.json").unwrap().unwrap();
+    let data = folder.read("bridge.json").unwrap().unwrap();
     let mut address: Value = serde_json::from_slice(&data).unwrap();
     assert_eq!(address["token"].as_str().unwrap().len(), 48);
     address["token"] = json!("0".repeat(48));
     folder
-        .replace("browser.json", address.to_string().as_bytes())
+        .replace("bridge.json", address.to_string().as_bytes())
         .unwrap();
     let mut browser = app.browser(&[CHROMIUM_ORIGIN, PARENT_WINDOW]);
-    browser.send(&json!({"type": "floors"})).await;
+    browser.send(&json!({"type": "floors.list"})).await;
     assert_eq!(browser.next().await, None);
 }
 
@@ -487,7 +518,7 @@ struct Game(TcpStream);
 impl Game {
     async fn connect(app: &App) -> Self {
         let folder = StateFolder::open(app.folders.app()).unwrap().unwrap();
-        let data = folder.read("browser.json").unwrap().unwrap();
+        let data = folder.read("bridge.json").unwrap().unwrap();
         let address: Value = serde_json::from_slice(&data).unwrap();
         let port = u16::try_from(address["port"].as_u64().unwrap()).unwrap();
         let mut game = Self(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
@@ -515,8 +546,9 @@ impl Game {
 
     async fn report(&mut self, number: u32, path: &str) -> Value {
         self.send(&json!({
-            "type": "report", "nonce": nonce(number), "path": path, "prompt": "The door is red",
-            "game": "Game 1.0", "scene": "First level", "files": ["screenshot.png", "log.txt"],
+            "type": "ticket.create", "nonce": nonce(number), "path": path, "title": "The door is red", "body": "The door is red",
+            "source": "Game", "fields": [["Game", "Game 1.0"], ["Scene", "First level"]],
+            "files": ["screenshot.png", "log.txt"],
         }))
         .await;
         for (name, data) in [
@@ -526,8 +558,10 @@ impl Game {
             ),
             ("log.txt", "YQ=="),
         ] {
-            self.send(&json!({"type": "file", "nonce": nonce(number), "name": name, "data": data}))
-                .await;
+            self.send(
+                &json!({"type": "ticket.file", "nonce": nonce(number), "name": name, "data": data}),
+            )
+            .await;
         }
         self.next().await
     }
@@ -543,7 +577,7 @@ async fn a_game_makes_a_ticket_in_the_office_of_its_folder() {
         host: Arc::<FakeHost>::clone(&app.host),
         notify: Arc::new(|text| panic!("{text}")),
     });
-    let state = app.folders.app().join("browser.json");
+    let state = app.folders.app().join("bridge.json");
     let wait = async {
         while !state.exists() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -572,13 +606,13 @@ async fn a_game_makes_a_ticket_in_the_office_of_its_folder() {
             game: "Game 1.0".to_owned(),
             scene: Some("First level".to_owned()),
         };
-        assert_eq!(*source, TicketSource::Game(expected));
+        assert_eq!(*source, TicketSource::game(expected));
     }
 
     // Both the bad header and the file without a pending report get a failure.
-    game.send(&json!({"type": "report", "nonce": nonce(2), "files": ["log.txt"]}))
+    game.send(&json!({"type": "ticket.create", "nonce": nonce(2), "files": ["log.txt"]}))
         .await;
-    game.send(&json!({"type": "file", "nonce": nonce(2), "name": "log.txt", "data": ""}))
+    game.send(&json!({"type": "ticket.file", "nonce": nonce(2), "name": "log.txt", "data": ""}))
         .await;
     assert_eq!(game.next().await["status"], "failed");
     assert_eq!(game.next().await["status"], "failed");
@@ -594,11 +628,11 @@ async fn invalid_report_frames_have_a_status_and_keep_other_pending_reports() {
     let mut game = Game::connect(&app).await;
     let header = |nonce: &str| {
         json!({
-            "type": "report", "nonce": nonce, "path": "/work/blog", "prompt": "The door is red",
-            "game": "Game 1.0", "files": ["log.txt"],
+            "type": "ticket.create", "nonce": nonce, "path": "/work/blog", "title": "The door is red", "body": "The door is red",
+            "source": "Game", "files": ["log.txt"],
         })
     };
-    let file = |nonce: &str, name: &str| json!({"type": "file", "nonce": nonce, "name": name, "data": "YQ=="});
+    let file = |nonce: &str, name: &str| json!({"type": "ticket.file", "nonce": nonce, "name": name, "data": "YQ=="});
     let first = nonce(1);
     let second = nonce(2);
     let invalid = "A0000000-0000-0000-0000-000000000001";
@@ -629,20 +663,20 @@ async fn a_game_gets_the_text_of_the_speech() {
     let bridge = app.start();
     claimed(&bridge).await;
     let mut game = Game::connect(&app).await;
-    game.send(&json!({"type": "voice"})).await;
+    game.send(&json!({"type": "voice.start"})).await;
     assert_eq!(game.next().await, json!({"type": "voice", "text": "The"}));
-    game.send(&json!({"type": "voice_stop"})).await;
+    game.send(&json!({"type": "voice.stop"})).await;
     assert_eq!(game.next().await, json!({"type": "voice", "text": "door."}));
     assert_eq!(game.next().await, json!({"type": "voice"}));
 
-    game.send(&json!({"type": "voice"})).await;
-    game.send(&json!({"type": "voice_stop"})).await;
+    game.send(&json!({"type": "voice.start"})).await;
+    game.send(&json!({"type": "voice.stop"})).await;
     assert_eq!(game.next().await, json!({"type": "voice", "text": "The"}));
     assert_eq!(game.next().await, json!({"type": "voice", "text": "door."}));
     assert_eq!(game.next().await, json!({"type": "voice"}));
 
     *app.host.has_no_microphone.lock().unwrap() = true;
-    game.send(&json!({"type": "voice"})).await;
+    game.send(&json!({"type": "voice.start"})).await;
     let failed = json!({"type": "voice", "error": "No microphone."});
     assert_eq!(game.next().await, failed);
 }
@@ -674,7 +708,7 @@ async fn the_host_does_not_change_a_byte() {
     // From the app: the length of the answer has one of the bytes.
     for byte in SPECIAL_BYTES {
         let answer = |parent: &str| {
-            json!({"type": "floors", "floors": [
+            json!({"type": "floors.list", "floors": [
                 {"id": FLOOR, "path": PROJECT, "name": "shop"},
                 {"id": 2, "path": format!("/work/{parent}/blog"), "name": "blog"},
             ]})
@@ -684,7 +718,7 @@ async fn the_host_does_not_change_a_byte() {
             .find(|parent| answer(parent).to_string().len() % 256 == usize::from(byte))
             .unwrap();
         *app.host.second.lock().unwrap() = format!("/work/{parent}/blog");
-        browser.send(&json!({"type": "floors"})).await;
+        browser.send(&json!({"type": "floors.list"})).await;
         assert_eq!(browser.next().await.unwrap(), answer(&parent), "{byte:#x}");
     }
 }
@@ -725,9 +759,9 @@ async fn the_old_extension_keeps_its_files_and_its_connection() {
         fs::write(place(name), format!("old {name}")).unwrap();
     }
     let clanker = StateFolder::create(place("state/clanker")).unwrap();
-    clanker.replace("browser.json", b"old address").unwrap();
+    clanker.replace("bridge.json", b"old address").unwrap();
     let before = files(app.folder.path());
-    let lock = clanker.try_lock("browser.lock").unwrap();
+    let lock = clanker.try_lock("bridge.lock").unwrap();
     assert!(lock.is_some(), "the C app has its connection");
 
     let bridge = app.start();
@@ -739,8 +773,8 @@ async fn the_old_extension_keeps_its_files_and_its_connection() {
         assert_eq!(after.get(path), Some(data), "{}", path.display());
     }
     let state = app.folders.app();
-    assert!(after.contains_key(&state.join("browser.json")));
-    assert!(after.contains_key(&state.join("browser.lock")));
+    assert!(after.contains_key(&state.join("bridge.json")));
+    assert!(after.contains_key(&state.join("bridge.lock")));
     // The files of the Office are never in a folder of Clanker.
     let new: Vec<_> = after
         .keys()
@@ -748,7 +782,7 @@ async fn the_old_extension_keeps_its_files_and_its_connection() {
         .collect();
     assert!(new.len() > 10);
     for path in new {
-        let is_lock = *path == clanker.file("browser.lock");
+        let is_lock = *path == clanker.file("bridge.lock");
         let name = path
             .strip_prefix(app.folder.path())
             .unwrap()

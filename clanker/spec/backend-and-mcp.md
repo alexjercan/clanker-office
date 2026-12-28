@@ -464,7 +464,7 @@ app and are not part of the Office.
 | `send_message` | `{message_id, state:"queued"}` |
 | `edit_agent` | `{agent_id, state:"edited"}` |
 | `attach_files`, `preview_file` | `{state:"presented", files:[{id, name, path}]}` |
-| `printer_list` | `{files:[{id, name, path, size, source, added_at, agent_id?, agent_name?, ticket_ids?, mail_ids?}]}`, the newest first. `source` is `user`, `browser`, `game` or `agent` |
+| `printer_list` | `{files:[{id, name, path, size, source, added_at, agent_id?, agent_name?, ticket_ids?, mail_ids?}]}`, the newest first. `source` is `user`, `agent` or the file source label |
 | `printer_get` | one entry of the list, plus `original_path?`, `kept` and `expires_at?` |
 | `mail_send`, `mail_reply` | `{id, subject, updated_at, ticket_id?, todo_id?, agent_id, agent_name, needs_answer}` |
 | `mail_list` | `{mails:[the same entry]}`, the newest first |
@@ -602,10 +602,11 @@ empty", "the text has control characters". N and M start at 1.
 - The user can start a mail from the Mail window. It starts under Updates and uses
   the existing delivery queue once it is saved. The first delivery says that the
   user sent the mail.
-- The floor saves mail in `mail.json` version 2. A user-started thread begins with
-  a user message and stores a `recipient` object with the selected agent's `id`
+- The floor saves mail in `mail.json` version 3. A thread started by the user
+  or an external tool stores a `recipient` object with the selected agent's `id`
   and saved `name`. Agent-started threads omit `recipient`. In tool results,
-  `agent_id` and `agent_name` identify the recipient of a user-started thread.
+  `agent_id` and `agent_name` identify the recipient of an addressed thread.
+  An external message has `from: "external"` and its label in `sender`.
 - `paths` and `file_ids` are the attachments, with the rules of `attach_files`.
 
 
@@ -649,8 +650,8 @@ name and no file with the Clanker Review extension of the C apps.
   `clanker-office-design-host`, in the folder of the app.
 - Chromium origin: `chrome-extension://mjklbfloboackmijpipchdcokekachbk/`. Firefox
   ID: `clanker-office-design@clanker`. The host accepts only these two.
-- The first Office takes `clanker-office-v2/browser.lock` and writes
-  `clanker-office-v2/browser.json` with `port` and `token` (48 hex). Another
+- The first Office takes `clanker-office-v2/bridge.lock` and writes
+  `clanker-office-v2/bridge.json` with `port` and `token` (48 hex). Another
   Office tries again every 2000 ms.
 - The first Office also registers the host and copies the extension to
   `clanker-office-design/chromium` and `clanker-office-design/firefox` below
@@ -669,13 +670,13 @@ name and no file with the Clanker Review extension of the C apps.
 
 | Message | Fields |
 | --- | --- |
-| `floors` (request) | none |
-| `floors` (reply) | `floors:[{id, path, name}]` |
-| `send` | `nonce` (36 characters), `floor`, `path`, `prompt` (no limit), `url` (4096), `title` (512), `target`, `image` (PNG data URL, 8 MiB) |
-| `batch` | `nonce` (lowercase 36-character UUID), `floor`, `path`, optional `title` (512 bytes), optional overall `prompt`, optional `url` (4096) and `page_title` (512), `items` (0 to 50), optional `files` (up to 8 names) |
-| `file` | `nonce`, `name`, `data` (raw base64 of at most 8 MiB of PNG data) |
+| `floors.list` (request) | none |
+| `floors.list` (reply) | `floors:[{id, path, name}]` |
+| `browser.send` | `nonce` (36 characters), `floor`, `path`, `prompt` (no limit), `url` (4096), `title` (512), `target`, `image` (PNG data URL, 8 MiB) |
+| `browser.batch` | `nonce` (lowercase 36-character UUID), `floor`, `path`, optional `title` (512 bytes), optional overall `prompt`, optional `url` (4096) and `page_title` (512), `items` (0 to 50), optional `files` (up to 8 names) |
+| `ticket.file` | `nonce`, `name`, `data` (raw base64 of at most 8 MiB of PNG data) |
 | `status` | `nonce`, `status`: `created` with `ticket` and `office`, or `failed` with `error` |
-| `voice`, `voice_stop` | As for a game, see 2.10 |
+| `voice.start`, `voice.stop` | As for a game, see 2.10 |
 | `error` | `error` |
 
 - `target` is `{selector, text, html, html_length}`. `text` is the selected text or the
@@ -685,9 +686,9 @@ name and no file with the Clanker Review extension of the C apps.
 - The answer `created` comes after the ticket is on the disk. The same nonce gives
   the same ticket again.
 - A batch makes one browser ticket. Send the floor ID as an integer or decimal
-  string, with the path returned by `floors`. A closed or mismatched floor gives
+  string, with the path returned by `floors.list`. A closed or mismatched floor gives
   `failed`. Each item has a `target` and can supply `prompt`, `url`, and page
-  `title`, with the same field limits as `send`. An item can name a
+  `title`, with the same field limits as `browser.send`. An item can name a
   `screenshot` from `files`. Each screenshot name can appear on one item.
 - Supply an overall prompt, or at least one item with a non-empty comment on
   every item. The first item URL or the top-level URL identifies the page.
@@ -699,14 +700,14 @@ name and no file with the Clanker Review extension of the C apps.
   the ticket limit of 256 UTF-8 bytes. The body starts with the overall prompt
   if supplied and then has numbered element sections in item order.
 - File names follow the rules in 2.10 and end in lowercase `.png`. Send one
-  `file` frame per declared name, in order, with the batch nonce. Without
+  `ticket.file` frame per declared name, in order, with the batch nonce. Without
   files, the header is enough. Wait for status before starting the next
   submission. A game report and a browser batch share the pending file slot.
   A retry of the same batch uses the same nonce as the original. Batches and
   individual browser comments share the same nonce namespace on the floor.
-- The microphone button in the box uses `voice` and `voice_stop`. The recording has its own
+- The microphone button in the box uses `voice.start` and `voice.stop`. The recording has its own
   host and connection. The extension closes them to cancel: with Esc, Pause, Stop, or when
-  the page goes away. Enter sends `voice_stop`, and then `send` after the last text. An error
+  the page goes away. Enter sends `voice.stop`, and then `browser.send` after the last text. An error
   ends the recording and does not send the comment.
 - A message of an earlier version of the extension gets "This extension does not fit
   the app. Reload the extension in the browser."
@@ -721,41 +722,134 @@ name and no file with the Clanker Review extension of the C apps.
 ### 2.10 Game reports
 
 A game that the user develops can make tickets too. It uses the connection of the
-browser review, but no host: the game reads `clanker-office-v2/browser.json` itself.
-The connection is there without a browser too. The token in `browser.json`
+browser review, but no host: the game reads `clanker-office-v2/bridge.json` itself.
+The connection is there without a browser too. The token in `bridge.json`
 authorizes ticket submission and microphone access. Give it only to trusted
 local clients. A JSON frame can be at most 12 MiB, excluding the length prefix.
 
 | Message | Fields |
 | --- | --- |
-| `report` | `nonce` (lowercase 36-character UUID), `path` (4096), `prompt` (limited by frame size), `game` (512), `scene` (512, optional), `files:[name]` (at most 8) |
-| `file` | `nonce`, `name`, `data` (base64, at most 8 MiB after decoding) |
-| `status` | `nonce`, `status`: `created` with `ticket` and `office`, `closed`, or `failed` with `error` |
-| `voice` | From the game: none, it starts the microphone. To the game: `text`, or `error`, or none after the last text |
-| `voice_stop` | None. It ends the recording, and the rest of the text still comes |
+| `ticket.create`, `ticket.file`, `status` | The shared action fields in section 2.12 |
+| `voice.start` | Starts the microphone |
+| `voice.stop` | Ends recording. The last text can still follow. |
+| `voice` (reply) | `text`, `error`, or no fields after the final text |
 
-- `path` is the resolved absolute project folder of the game. The office with this project gets the
-  ticket, so the user has no question to answer. `closed` means that this office is not
-  open. The game keeps the report and sends it again later.
-- One `file` message for each name comes after the `report` message, in the same order.
-  Names must be unique, shorter than 255 UTF-8 bytes, and contain only letters,
-  numbers, hyphens, underscores, or periods. A name cannot start or end with
-  a period. The game sends file contents.
-- Wait for the status before starting another report. An unexpected file or
-  competing report gets `failed`. A malformed file or repeated header for
-  the pending nonce also discards that pending report. A bad nonce string
-  up to 36 bytes gets `failed` with that string. A missing, non-string, or
-  longer nonce closes the connection.
-- Use the same nonce when you retry a report. It has five groups of lowercase
-  hexadecimal digits separated by hyphens (8-4-4-4-12). The app sends `created`
-  after it saves the ticket. Browser comments and game reports use separate nonce
-  namespaces on each floor.
-- The body is the text of the user, and then each file `.png` as an image.
-- An Office from before the game reports cannot read a ticket list that has one.
+- Use `source: "Game"` and supply the game name and optional scene in
+  `fields`. Send the title and Markdown body. Use Markdown attachment links
+  if screenshots should appear inline.
+- Send the resolved path of the game project. If the Office is closed, keep
+  the report and retry it with the same nonce.
 - The user can speak the text of a report. The app records and transcribes it with the
   settings of 1.12, so the game needs no microphone and no key. A connection
   can have one recording at a time. Wait for the last empty `voice` message
   before starting another recording. Close the connection to cancel it.
+
+### 2.11 External machine hooks
+
+Hooks for a project are in `hooks.json` in its private floor state folder. Office
+loads this file from the state folder for each event. Only that folder is used
+for configuration. A missing file means no hooks. Invalid JSON and failed or
+timed-out commands are logged to `hooks.log` in the same folder. The log starts
+over at 256 KiB.
+
+```json
+{
+  "whiteboard": {
+    "on": {
+      "todo.created": ["~/scripts/sync-tatr.py"],
+      "todo.completed": [["python3", "scripts/done.py"]]
+    }
+  },
+  "printer": {
+    "on": {"file.added": ["~/scripts/actually-print.sh"]}
+  }
+}
+```
+
+Each event has a list of commands. A string is one executable path. An array
+contains the executable followed by arguments. Office starts the command
+directly with the project as its working directory. A bare executable name
+uses PATH. Relative executable paths such as `./scripts/hook.py` resolve from
+the project. The command receives relative arguments from the project directory.
+A leading `~/` in a program or argument expands to the user's home directory.
+
+Commands run after the floor state is saved. Each floor has one worker with a
+bounded queue and a 30-second timeout for each command. Events can be dropped if
+the queue fills. Hook output goes to the null device. To send a command's result
+elsewhere, configure the command to write it.
+
+The stdin JSON has `event`, `origin`, `project`, `at` (Unix seconds), and
+one entity object. `origin` identifies the actor of the change and is one of
+`user`, `agent`, `browser`, `game`, or `external`. The process also gets
+`CLANKER_OFFICE_EVENT`, `CLANKER_OFFICE_ORIGIN`, `CLANKER_OFFICE_PROJECT`,
+and `CLANKER_OFFICE_STATE_DIR`.
+
+| Machine | Events | Entity |
+| --- | --- | --- |
+| `whiteboard` | `todo.created`, `todo.updated`, `todo.completed`, `todo.deleted` | `todo` with to-do details. Deletion includes the previous details for each removed task. |
+| `tickets` | `ticket.created`, `ticket.planned`, `ticket.declined`, `ticket.completed` | `ticket` with ticket details, history, and attachment paths. |
+| `mail` | `mail.sent`, `mail.replied` | `mail` with the thread, message attachments, and read and archive flags. |
+| `printer` | `file.added` | `file` with printer details, including `id`, `name`, `path`, and `size` in bytes. |
+| `work` | `work.submitted`, `work.approved`, `work.sent_back` | `work` with the work record and `todo_id`. |
+
+### 2.12 Project actions over the bridge
+
+Local tools read the loopback address in `bridge.json` and use the same
+length-prefixed JSON frames and token in the first `hello` as game reports.
+The token authorizes project actions and microphone access. Give it only to
+trusted local tools. Clients can discover open projects with `floors.list`.
+
+| Type | Fields after `type` and `path` | Result |
+| --- | --- | --- |
+| `ticket.create` | `nonce`, `source` label of up to 64 characters, `title`, `body`, optional `url`, `fields`, `files` | `created` with `ticket` |
+| `todo.list` | Optional `status`, `priority`, and `tag` | `ok` with `tasks` |
+| `todo.create` | `nonce`, `title`, optional `description`, `priority`, `tags`, and `parent_id` | `created` with `todo` |
+| `todo.update` | `id`, optional `title`, `description`, `status`, `priority`, `tags`, and `assigned_to` (ID or null) | `ok` with `todo` |
+| `todo.delete` | `id`, optional boolean `recursive` (default false) | `ok` with `todo` |
+| `mail.list` | None | `ok` with `mails` |
+| `mail.send` | `to` (agent ID or exact name), `subject`, `body`, optional `from` | `created` with `mail` |
+| `mail.reply` | `id`, `body`, optional `from` | `ok` with `mail` |
+| `printer.add` | `nonce`, safe `name`, base64 `data`, `source` label, optional boolean `keep` (default false) | `created` with `file` |
+
+For a ticket, `files` lists up to eight unique safe attachment names. Send
+one ordered `ticket.file` frame per declared name, with the same `nonce`,
+the `name`, and base64 `data`. Each file has a decoded limit of 8 MiB.
+The same limit applies to `printer.add`. Names are shorter than 255 UTF-8
+bytes, contain only letters, digits, hyphens, underscores and periods, and
+cannot start or end with a period. A malformed file or repeated header
+discards the pending submission with that nonce.
+
+Each request uses the resolved absolute project folder in `path`. The bridge
+returns a `status` frame and includes the office name in `office` on success.
+It echoes the supplied nonce. A closed project returns `closed`.
+Invalid data or a write error returns `failed` with `error`. A nonce is
+a lowercase UUID (8-4-4-4-12). Clients can send an optional nonce to correlate
+the other action results. Only `ticket.create`, `todo.create`, and
+`printer.add` deduplicate retries.
+
+A ticket source has a label, optional nonce and URL, and ordered metadata
+fields. A push can provide `fields` as an array of `[label, value]` pairs.
+The values and labels are single lines. Browser comments use the source `Browser` and supply
+`Page` and `Element` when available. Game reports use `Game` and supply
+`Game` and `Scene`. File sources use the same label as the submitting tool.
+
+`tickets.json` v3 stores a `source` object with a string `source`, optional
+`nonce` and `url`, and optional ordered `fields` pairs. `printer.json` v2
+stores non-agent sources as an owner of the form `{"source":"Browser"}`.
+`mail.json` v3 adds the message author form `{"external":"CI"}`.
+The app rejects earlier versions of these files. Apply the standalone
+migration to an individual state file or the floor state folder while its
+Office is closed.
+
+Ticket nonces are stored with the ticket and deduplicated by source label and
+nonce on the same floor. To-do and file nonces are tracked separately for the
+lifetime of the open floor. A repeated submission returns the original ID.
+Project actions emit hooks with the `external` origin. A `ticket.create`
+with `source: "Game"` emits a `game` hook. Browser actions emit `browser`
+hooks. Mail actions use the floor's normal delivery queue. An omitted `from`
+writes a user message. A supplied `from` identifies an external sender and
+must be a nonblank single line of up to 64 characters. Delivery names that
+sender, for example "CI sent mail #1."
 
 ## 3. Lifecycle and team mechanics
 

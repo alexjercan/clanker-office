@@ -268,7 +268,7 @@ impl Tooltip {
             Reference::Ticket(id) => {
                 let view = floor.tickets.get(id)?;
                 title(&view.ticket.title);
-                let origin = view.ticket.source.origin().label();
+                let origin = view.ticket.source.label();
                 self.facts([fact(view.status.label()), fact(origin)]);
             }
             Reference::Mail(id) => {

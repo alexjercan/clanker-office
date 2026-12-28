@@ -20,6 +20,15 @@ pub fn has_line_control_characters(text: &str) -> bool {
     text.chars().any(is_control)
 }
 
+/// The largest source label for an external submission.
+pub const SOURCE_MAX: usize = 64;
+
+pub fn is_source_label(text: &str) -> bool {
+    !text.trim().is_empty()
+        && !has_line_control_characters(text)
+        && text.chars().count() <= SOURCE_MAX
+}
+
 /// The trimmed name, or `None` if it is blank or has control characters.
 pub fn clean_name(text: &str) -> Option<&str> {
     let name = text.trim();

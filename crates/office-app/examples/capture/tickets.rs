@@ -111,7 +111,7 @@ pub fn bytes(name: &str, data: Vec<u8>) -> NewAttachment {
 }
 
 pub fn page(title: &str, path: &str, selector: &str) -> TicketSource {
-    TicketSource::Browser(BrowserPage {
+    TicketSource::browser(BrowserPage {
         nonce: path.into(),
         url: format!("http://127.0.0.1:5173/{path}"),
         title: Some(title.into()),
@@ -203,7 +203,7 @@ pub fn tickets(stage: &mut Stage) {
 pub fn planned_tickets(stage: &mut Stage) {
     stage.install_tickets();
     stage.floor.change(|view| view.todos = todos(PLAN).into());
-    let user = || TicketSource::User;
+    let user = || TicketSource::user();
     for _ in 1..7 {
         stage.ticket(-200, "Old", "", Vec::new(), user());
     }
@@ -339,7 +339,7 @@ fn game(stage: &mut Stage) {
     let text = "The door stays red after the repair.\n\n\
                 ![marked.png](attachment:marked.png)";
     let title = "The door stays red after the repair.";
-    stage.ticket(4, title, text, files, TicketSource::Game(report));
+    stage.ticket(4, title, text, files, TicketSource::game(report));
     stage.open_tickets();
 }
 
@@ -442,7 +442,7 @@ fn small_write(stage: &mut Stage) {
 fn print(stage: &mut Stage) {
     stage.install_tickets();
     for title in [WINDOW_SIZE, SEARCH] {
-        stage.ticket(0, title, "", Vec::new(), TicketSource::User);
+        stage.ticket(0, title, "", Vec::new(), TicketSource::user());
     }
     // The first frame of a floor shows no old tickets.
     stage.steps.push(Step::Change(|stage| {

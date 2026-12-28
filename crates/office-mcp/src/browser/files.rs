@@ -40,6 +40,17 @@ impl Files {
     }
 
     pub fn add(&mut self, message: &Value) -> Result<NewAttachment, String> {
+        let attachment = self.add_external(message)?;
+        if let AttachmentData::New(FileData::Bytes(data)) = &attachment.data
+            && is_picture(&attachment.name)
+            && !is_png(data)
+        {
+            return Err(ERROR_IMAGE.to_owned());
+        }
+        Ok(attachment)
+    }
+
+    pub fn add_external(&mut self, message: &Value) -> Result<NewAttachment, String> {
         let name = self
             .0
             .pop()
@@ -49,9 +60,6 @@ impl Files {
             .as_str()
             .and_then(decode_file)
             .ok_or(ERROR_INVALID)?;
-        if is_picture(&name) && !is_png(&data) {
-            return Err(ERROR_IMAGE.to_owned());
-        }
         Ok(NewAttachment {
             name,
             data: AttachmentData::New(FileData::Bytes(data)),

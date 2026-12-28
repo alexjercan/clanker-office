@@ -341,6 +341,23 @@ impl WorkRecord {
             )
             .chain(self.comments.iter().map(|it| it.place.commit.as_ref()))
             .flatten();
+        let external = |author: &MailAuthor| matches!(author, MailAuthor::External(_));
+        let external_author = self
+            .comments
+            .iter()
+            .any(|comment| external(&comment.author))
+            || self
+                .approval
+                .as_ref()
+                .is_some_and(|approval| external(&approval.by))
+            || self
+                .landing
+                .as_ref()
+                .is_some_and(|landing| external(&landing.approval.by))
+            || matches!(&self.notice, Some(WorkNotice::Returned { by, .. }) if external(by));
+        if external_author {
+            return Err("work requires a user or agent author");
+        }
         let target = &self.target;
         if !is_branch(&self.branch) {
             Err("work.branch is not a name that Office gives")

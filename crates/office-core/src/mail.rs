@@ -20,7 +20,7 @@ use crate::time;
 use crate::todo::{Todo, TodoStatus, TodoTree, check_title};
 
 pub const MAIL_FILE: &str = "mail.json";
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// The keys of the mail JSON that the agents see.
 pub mod key {
@@ -47,6 +47,8 @@ pub enum MailError {
     NotFound,
     #[error("Invalid subject: use one line of 1 to 256 UTF-8 bytes without control characters.")]
     Subject,
+    #[error("Invalid external sender label.")]
+    Sender,
     #[error("Only the recipient can reply to this mail.")]
     WrongRecipient,
     #[error("Invalid body: the text is empty.")]
@@ -72,6 +74,8 @@ pub enum MailError {
 #[serde(rename_all = "snake_case")]
 pub enum MailAuthor {
     User,
+    /// An external tool wrote to the agent.
+    External(String),
     /// The name stays when the agent leaves.
     Agent {
         id: AgentId,
@@ -83,20 +87,35 @@ impl MailAuthor {
     pub const fn id(&self) -> &'static str {
         match self {
             Self::User => "user",
+            Self::External(_) => "external",
             Self::Agent { .. } => "agent",
         }
     }
 
     pub const fn agent(&self) -> Option<AgentId> {
         match self {
-            Self::User => None,
+            Self::User | Self::External(_) => None,
             Self::Agent { id, .. } => Some(*id),
         }
+    }
+
+    pub const fn is_inbound(&self) -> bool {
+        matches!(self, Self::User | Self::External(_))
+    }
+
+    fn check(&self) -> Result<(), MailError> {
+        if let Self::External(label) = self
+            && !crate::text::is_source_label(label)
+        {
+            return Err(MailError::Sender);
+        }
+        Ok(())
     }
 
     pub fn label(&self) -> &str {
         match self {
             Self::User => "You",
+            Self::External(label) => label,
             Self::Agent { name, .. } => name,
         }
     }
@@ -147,6 +166,7 @@ impl MailMessage {
     fn text(&self, printer: &PrinterView) -> String {
         let author = match &self.author {
             MailAuthor::User => "The user".to_owned(),
+            MailAuthor::External(label) => format!("{label} (external)"),
             MailAuthor::Agent { id, name } => format!("{name} (agent #{id})"),
         };
         let mut text = format!("{author}, {}:\n", time::local_text(self.at));
@@ -168,6 +188,8 @@ impl MailMessage {
         if let MailAuthor::Agent { id, name } = &self.author {
             value[key::AGENT] = json!(id);
             value[key::AGENT_NAME] = json!(name);
+        } else if let MailAuthor::External(label) = &self.author {
+            value["sender"] = json!(label);
         }
         if !self.attachments.is_empty() {
             let files = self.files(printer);
@@ -246,7 +268,7 @@ impl Mail {
         self.messages
             .iter()
             .rev()
-            .take_while(|message| message.author != MailAuthor::User)
+            .take_while(|message| !message.author.is_inbound())
             .any(|message| message.needs_answer)
     }
 
@@ -330,14 +352,14 @@ impl MailForm {
     }
 
     fn message(self, author: MailAuthor, files: Vec<FileId>, now: i64) -> MailMessage {
-        let is_user = author == MailAuthor::User;
+        let inbound = author.is_inbound();
         MailMessage {
             author,
             at: now,
             body: self.body,
             attachments: attachments(self.attach, files),
-            needs_answer: self.needs_answer && !is_user,
-            waits: is_user,
+            needs_answer: self.needs_answer && !inbound,
+            waits: inbound,
         }
     }
 }
@@ -448,13 +470,8 @@ pub struct MailList {
 impl MailList {
     /// Read a file. The error names the mail and the field. `is_stored` tells if the printer has a file.
     pub fn parse(data: &[u8], is_stored: impl Fn(FileId) -> bool) -> Result<Self, String> {
+        json::check_version(data, VERSION)?;
         let file: MailFile = json::parse(data)?;
-        if file.version != VERSION {
-            return Err(format!(
-                "version: {} is not supported. Use {VERSION}.",
-                file.version
-            ));
-        }
         let mut last = None;
         for (index, mail) in file.mails.iter().enumerate() {
             let error = |field: &str, problem: &str| {
@@ -473,14 +490,14 @@ impl MailList {
                 .messages
                 .first()
                 .ok_or_else(|| error("messages", "expected a message"))?;
-            match (&first.author, &mail.recipient) {
-                (MailAuthor::User, None) => {
+            match (first.author.is_inbound(), &mail.recipient) {
+                (true, None) => {
                     return Err(error("recipient", "required for user-started mail"));
                 }
-                (MailAuthor::Agent { .. }, Some(_)) => {
+                (false, Some(_)) => {
                     return Err(error("recipient", "only user-started mail has a recipient"));
                 }
-                (MailAuthor::User, Some(_)) if mail.topic.is_some() || mail.report => {
+                (true, Some(_)) if mail.topic.is_some() || mail.report => {
                     return Err(error(
                         "topic",
                         "user-started mail cannot have a topic or report",
@@ -490,6 +507,10 @@ impl MailList {
             }
             for (number, message) in mail.messages.iter().enumerate() {
                 let field = format!("messages[{number}]");
+                message
+                    .author
+                    .check()
+                    .map_err(|problem| error(&format!("{field}.author"), &problem.to_string()))?;
                 if let Some(agent) = message.author.agent() {
                     mail.check_reply(agent).map_err(|problem| {
                         error(&format!("{field}.author"), &problem.to_string())
@@ -615,27 +636,30 @@ impl MailList {
         author: MailAuthor,
         now: i64,
     ) -> Result<MailId, MailError> {
-        debug_assert_ne!(author, MailAuthor::User, "an agent starts this mail");
+        debug_assert!(!author.is_inbound(), "an agent starts this mail");
         check_subject(&subject)?;
         form.check()?;
         self.insert(subject, topic, None, form.message(author, files, now))
     }
 
-    pub fn send_user(
+    pub fn send_inbound(
         &mut self,
         subject: String,
         recipient: MailRecipient,
         form: MailForm,
         files: Vec<FileId>,
+        author: MailAuthor,
         now: i64,
     ) -> Result<MailId, MailError> {
+        debug_assert!(author.is_inbound(), "an inbound author starts this mail");
+        author.check()?;
         check_subject(&subject)?;
         form.check()?;
         self.insert(
             subject,
             None,
             Some(recipient),
-            form.message(MailAuthor::User, files, now),
+            form.message(author, files, now),
         )
     }
 
@@ -656,7 +680,7 @@ impl MailList {
             subject,
             topic,
             recipient,
-            unread: message.author != MailAuthor::User,
+            unread: !message.author.is_inbound(),
             messages: vec![message],
             archived: false,
             report: false,
@@ -674,13 +698,14 @@ impl MailList {
         now: i64,
     ) -> Result<(), MailError> {
         form.check()?;
+        author.check()?;
         let index = self.index(id)?;
         if let Some(agent) = author.agent() {
             self.mails[index].check_reply(agent)?;
         }
         let mail = Arc::make_mut(&mut self.mails[index]);
         mail.archived = false;
-        mail.unread = author != MailAuthor::User;
+        mail.unread = !author.is_inbound();
         mail.messages.push(form.message(author, files, now));
         if mail.waits() {
             self.waiting.insert(id);
@@ -962,7 +987,7 @@ pub(crate) mod tests {
         };
         let (draft, files) = with_file("");
         let id = list
-            .send_user("New".into(), recipient, draft, files, 7)
+            .send_inbound("New".into(), recipient, draft, files, MailAuthor::User, 7)
             .unwrap();
         let mail = list.waiting().next().unwrap();
         assert_eq!(mail.id, id);
@@ -992,6 +1017,38 @@ pub(crate) mod tests {
         list.reply(id, form("Yes"), vec![], ada(), 8).unwrap();
         assert!(list.get(id).unwrap().unread);
         assert_eq!(list.waiting().count(), 0);
+    }
+
+    #[test]
+    fn external_senders_keep_the_label_and_use_the_recipient_queue() {
+        let mut list = MailList::default();
+        let label = MailAuthor::External("CI".into());
+        let recipient = MailRecipient {
+            id: AgentId::FIRST,
+            name: "Ada".into(),
+        };
+        let id = list
+            .send_inbound(
+                "Build".into(),
+                recipient,
+                form("Passed"),
+                vec![],
+                label.clone(),
+                7,
+            )
+            .unwrap();
+        let mail = list.waiting().next().unwrap();
+        assert_eq!(mail.id, id);
+        assert_eq!(mail.last().author, label);
+        assert!(mail.waits() && !mail.unread);
+        assert_eq!(parse(&list.to_json()).unwrap(), list);
+        let mut invalid: Value = serde_json::from_slice(&list.to_json()).unwrap();
+        invalid["mails"][0]["messages"][0]["author"] = json!({"external": "x".repeat(65)});
+        assert!(
+            parse(invalid.to_string().as_bytes())
+                .unwrap_err()
+                .contains("Invalid external sender")
+        );
     }
 
     #[test]
@@ -1159,7 +1216,7 @@ pub(crate) mod tests {
     fn a_damaged_file_names_the_mail() {
         let good: Value = serde_json::from_slice(&list().to_json()).unwrap();
         for (path, value, error) in [
-            ("/version", json!(1), "version: 1 is not supported. Use 2."),
+            ("/version", json!(2), "version: 2 is not supported. Use 3."),
             (
                 "/mails/1/id",
                 json!(1),

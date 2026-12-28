@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use office_core::api::{Command, FloorView, MailChange};
 use office_core::ids::{AgentId, MailId, TicketId};
-use office_core::mail::{Mail, MailAuthor, MailRecipient, MailView, Topic};
+use office_core::mail::{Mail, MailRecipient, MailView, Topic};
 use office_core::todo::{Todo, TodoTree};
 
 use super::canvas::Rect;
@@ -932,7 +932,7 @@ fn draw_row(ui: &mut Ui, place: &Place, view: &MailView, row: Rect, is_selected:
         None => mail.subject.clone(),
     };
     both(&title, line, &time, [color, second]);
-    let you = if last.author == MailAuthor::User {
+    let you = if last.author.is_inbound() {
         format!("{}: ", last.author.label())
     } else {
         String::new()

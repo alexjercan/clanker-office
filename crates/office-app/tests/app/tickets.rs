@@ -72,7 +72,7 @@ pub fn office() -> Arc<FakeFloor> {
 
 pub fn add(floor: &FakeFloor, title: &str) -> TicketId {
     floor
-        .save(None, form(title, ""), TicketSource::User)
+        .save(None, form(title, ""), TicketSource::user())
         .unwrap()
 }
 
@@ -209,7 +209,7 @@ fn the_list_has_marks_and_hides_what_ended() {
         selector: "#plans > div".into(),
     };
     floor
-        .save(None, form("Card", ""), TicketSource::Browser(page))
+        .save(None, form("Card", ""), TicketSource::browser(page))
         .unwrap();
     for title in ["Refused", "Silent", "Read", "Fresh"] {
         add(&floor, title);
@@ -274,7 +274,7 @@ fn a_ticket_from_a_game_names_the_game_and_the_scene() {
             scene,
         };
         floor
-            .save(None, form("Red door", ""), TicketSource::Game(report))
+            .save(None, form("Red door", ""), TicketSource::game(report))
             .unwrap();
     }
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
@@ -651,7 +651,7 @@ fn a_ticket_shows_its_files() {
         NewAttachment::from_file(shot, &[]),
         NewAttachment::from_file(notes, &[]),
     ];
-    floor.save(None, content, TicketSource::User).unwrap();
+    floor.save(None, content, TicketSource::user()).unwrap();
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
     desktop.open_tickets();
     desktop.until("the image", |desktop| !desktop.pixels().is_empty());
@@ -694,7 +694,7 @@ fn only_a_new_ticket_changes() {
         name: "old.bin".into(),
         data: AttachmentData::New(FileData::Bytes(vec![1, 2, 3])),
     }];
-    floor.save(None, content, TicketSource::User).unwrap();
+    floor.save(None, content, TicketSource::user()).unwrap();
     add(&floor, "Second");
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
     desktop.open_tickets();

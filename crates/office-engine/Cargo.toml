@@ -14,6 +14,7 @@ office-core.workspace = true
 office-harnesses.workspace = true
 office-machines.workspace = true
 office-mcp.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

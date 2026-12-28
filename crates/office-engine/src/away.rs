@@ -54,7 +54,7 @@ impl State {
                 status: Some(TodoStatus::Pending),
                 ..TodoFields::default()
             };
-            if let Err(error) = self.change_todos(TodoChange::Update { id: todo, fields }) {
+            if let Err(error) = self.change_todos(TodoChange::Update { id: todo, fields }, "user") {
                 self.notice(format!("Could not release to-do #{todo}: {error}"));
             }
         }

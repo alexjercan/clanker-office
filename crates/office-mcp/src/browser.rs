@@ -11,7 +11,7 @@ mod comment;
 mod files;
 pub mod install;
 pub mod native;
-mod report;
+pub mod push;
 
 use std::io;
 
@@ -33,8 +33,8 @@ pub const HOST_PROGRAM: &str = if cfg!(windows) {
 pub const CHROMIUM_ORIGIN: &str = "chrome-extension://mjklbfloboackmijpipchdcokekachbk/";
 pub const FIREFOX_ID: &str = "clanker-office-design@clanker";
 
-const ADDRESS_FILE: &str = "browser.json";
-const LOCK_FILE: &str = "browser.lock";
+const ADDRESS_FILE: &str = "bridge.json";
+const LOCK_FILE: &str = "bridge.lock";
 const TOKEN_LENGTH: usize = 48;
 const FRAME_MAX: usize = 12 << 20;
 /// The first frame has only the token.

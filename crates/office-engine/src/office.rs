@@ -10,12 +10,14 @@ use std::time::Duration;
 use office_core::api::{
     CloseResult, FloorApi, FloorEntry, FolderContents, OfficeApi, OpenAnswer, OpenId, OpenState,
 };
-use office_core::ids::{FloorId, TicketId};
+use office_core::ids::{FileId, FloorId, TicketId, TodoId};
+use office_core::printer::NewFile;
 use office_core::recent::{RecentFile, RecentFloors};
 use office_core::resources::Resources;
 use office_core::settings::{FloorSettings, Loaded, VoiceSettings};
 use office_core::state::{Folders, StateFolder, resolve};
-use office_core::ticket::{TicketForm, TicketSource};
+use office_core::ticket::{TicketForm, TicketOrigin, TicketSource};
+use office_core::todo::{TodoChange, TodoFields};
 use office_harnesses::environment::Environment;
 use office_harnesses::voice::Dictation;
 use office_machines::TrustStore;
@@ -23,6 +25,8 @@ use office_mcp::browser::bridge::{
     Bridge, BridgeOptions, Recording, ReviewFloor, ReviewHost, Speech,
 };
 use office_mcp::browser::install::BrowserFolders;
+use office_mcp::browser::push::{Action, Recipient};
+use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
@@ -561,8 +565,76 @@ impl ReviewHost for Reviews {
         floor: FloorId,
         form: TicketForm,
         source: TicketSource,
+        origin: TicketOrigin,
     ) -> Result<TicketId, String> {
-        self.floor(floor)?.create_ticket(form, source)
+        self.floor(floor)?.create_ticket(form, source, origin)
+    }
+
+    fn push_todo(
+        &self,
+        floor: FloorId,
+        nonce: String,
+        fields: TodoFields,
+        parent: Option<TodoId>,
+    ) -> Result<TodoId, String> {
+        self.floor(floor)?.push_todo(nonce, fields, parent)
+    }
+
+    fn push_file(
+        &self,
+        floor: FloorId,
+        nonce: String,
+        file: NewFile,
+        source: String,
+        keep: bool,
+    ) -> Result<FileId, String> {
+        self.floor(floor)?.push_file(nonce, file, source, keep)
+    }
+
+    fn action(&self, floor: FloorId, action: Action) -> Result<Value, String> {
+        let floor = self.floor(floor)?;
+        match action {
+            Action::TodoList(filter) => Ok(floor.lock().todos.list_json(filter)),
+            Action::TodoChange(change) => {
+                let id = floor.change_saved(|state| {
+                    if let TodoChange::Delete { id, .. } = change {
+                        state.check_removal(id)?;
+                    }
+                    state
+                        .change_todos(change, "external")
+                        .map_err(|error| error.to_string())
+                })?;
+                Ok(json!({"todo": id}))
+            }
+            Action::MailList => Ok(floor.lock().mails.list_json(None)),
+            Action::MailSend {
+                to,
+                subject,
+                form,
+                author,
+            } => {
+                let id = match to {
+                    Recipient::Id(id) => id,
+                    Recipient::Name(name) => {
+                        let state = floor.lock();
+                        let mut agents = state.agents().filter(|agent| agent.name == name);
+                        let to = agents.next().ok_or(text::UNKNOWN_AGENT)?.id;
+                        if agents.next().is_some() {
+                            return Err(
+                                "More than one agent has that name. Use an agent ID.".into()
+                            );
+                        }
+                        to
+                    }
+                };
+                let mail = floor.send_addressed_mail(id, subject, form, author, "external")?;
+                Ok(json!({"mail": mail}))
+            }
+            Action::MailReply { id, form, author } => {
+                floor.answer_mail(id, form, author, "external")?;
+                Ok(json!({"mail": id}))
+            }
+        }
     }
 
     fn start_speech(&self) -> Result<Speech, String> {

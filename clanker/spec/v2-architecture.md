@@ -58,8 +58,8 @@ capabilities natively from day one:
   on Windows) so it never collides with C v1's `agents.lock` or `agents.json`
   version 1 format. For browser review, v2 has its own extension, "Clanker
   Office Design", with its own native host. A comment makes a ticket in the office
-  that the user chose for the tab (see 3.4). Its `browser.json` and
-  `browser.lock` are in the v2 state directory, so the Clanker extension and the
+  that the user chose for the tab (see 3.4). Its `bridge.json` and
+  `bridge.lock` are in the v2 state directory, so the Clanker extension and the
   C apps can be installed and run at the same time (decision of the user).
 - **On-disk layout:** Split mutable metadata (`floor.json`: agents, desks,
   to-dos, settings), `tickets.json`, `mail.json` and `printer.json` from per-agent

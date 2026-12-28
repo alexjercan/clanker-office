@@ -511,7 +511,7 @@ fn printer(stage: &mut Stage) {
             name: "report.md".into(),
             data: office_core::ticket::AttachmentData::Printer(file),
         }],
-        TicketSource::User,
+        TicketSource::user(),
     );
     stage.open_printer();
     stage.choose("File", "report.md");

@@ -59,10 +59,8 @@ const DELETED: &str = "Someone deleted this ticket.";
 /// A row of the list.
 const ROW: &str = "Ticket";
 const FROM: &str = "From";
+const URL: &str = "URL";
 const PAGE: &str = "Page";
-const ELEMENT: &str = "Element";
-const GAME: &str = "Game";
-const SCENE: &str = "Scene";
 const TAKEN: &str = "Taken";
 const WORKING: &str = "Working";
 const WORKED: &str = "Worked";
@@ -978,19 +976,21 @@ impl Tickets {
         let ticket = &view.ticket;
         let source = &ticket.source;
         let time = ui.clock.text(ticket.created_at, TimeFormat::Message);
-        let from = format!("{}, {time}", source.origin().label());
+        let from = format!("{}, {time}", source.label());
         let mut facts = vec![(FROM, from, String::new())];
-        if let Some(page) = source.page() {
-            let title = page.title.clone().unwrap_or_default();
-            facts.push((PAGE, title, page.url.clone()));
-            if !page.selector.is_empty() {
-                facts.push((ELEMENT, page.selector.clone(), String::new()));
-            }
+        let browser = source.source == office_core::ticket::BROWSER_SOURCE;
+        let page_field = source
+            .fields
+            .iter()
+            .position(|(name, _)| browser && name == PAGE);
+        if let Some(url) = &source.url {
+            let title = page_field.map_or(String::new(), |index| source.fields[index].1.clone());
+            let label = if browser { PAGE } else { URL };
+            facts.push((label, title, url.clone()));
         }
-        if let Some(report) = source.report() {
-            facts.push((GAME, report.game.clone(), String::new()));
-            if let Some(scene) = &report.scene {
-                facts.push((SCENE, scene.clone(), String::new()));
+        for (index, (name, value)) in source.fields.iter().enumerate() {
+            if source.url.is_none() || page_field != Some(index) {
+                facts.push((name.as_str(), value.clone(), String::new()));
             }
         }
         let is_low = space.height < (LOW_ROWS * ui.line) as f32;
@@ -1248,7 +1248,7 @@ fn draw_ticket_row(ui: &mut Ui, view: &TicketView, row: Rect, is_selected: bool)
         ..rest
     };
     ui.label(&format!("#{} {}", ticket.id, ticket.title), title, color);
-    ui.label(ticket.source.origin().label(), source_area, muted);
+    ui.label(ticket.source.label(), source_area, muted);
     ui.label(&time, time_area, muted);
 }
 

@@ -522,8 +522,19 @@ impl FakeFloor {
         let id = id.map_err(text)?;
         let time = state.ticket_time.unwrap_or(NOON);
         drop(state);
-        let files = self.attach(&form.attach, &source.owner(), time)?;
-        let origin = source.origin();
+        use office_core::ticket::{BROWSER_SOURCE, GAME_SOURCE, TicketOrigin, USER_SOURCE};
+        let origin = match source.source.as_str() {
+            USER_SOURCE if source.nonce.is_none() => TicketOrigin::User,
+            BROWSER_SOURCE => TicketOrigin::Browser,
+            GAME_SOURCE => TicketOrigin::Game,
+            _ => TicketOrigin::External,
+        };
+        let owner = if origin == TicketOrigin::User {
+            FileOwner::User
+        } else {
+            FileOwner::Source(source.source.clone())
+        };
+        let files = self.attach(&form.attach, &owner, time)?;
         self.change_tickets(|list| {
             match ticket {
                 None => list.create(id, form, files, source, time),
@@ -687,7 +698,7 @@ impl FakeFloor {
         let mut result = Err("Could not save the mails.".to_owned());
         self.change_office(|_, mails| {
             result = mails
-                .send_user(subject, recipient, form, files, time)
+                .send_inbound(subject, recipient, form, files, MailAuthor::User, time)
                 .map_err(|error| error.to_string());
         });
         result
@@ -713,7 +724,7 @@ impl FakeFloor {
         drop(state);
         let result = match error {
             Some(error) => Err(error.to_owned()),
-            None => self.save(ticket, form, TicketSource::User),
+            None => self.save(ticket, form, TicketSource::user()),
         };
         sender.send(result).unwrap();
     }
@@ -923,7 +934,7 @@ impl FloorApi for FakeFloor {
         } else {
             let error = state.error.take();
             drop(state);
-            let result = error.map_or_else(|| self.save(ticket, form, TicketSource::User), Err);
+            let result = error.map_or_else(|| self.save(ticket, form, TicketSource::user()), Err);
             sender.send(result).unwrap();
         }
         receiver

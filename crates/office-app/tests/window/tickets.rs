@@ -7,9 +7,7 @@ use std::thread::sleep;
 
 use office_core::harness::Harness;
 use office_core::ids::TicketId;
-use office_core::ticket::{
-    TICKETS_FILE, Ticket, TicketHandler, TicketList, TicketOrigin, TicketStatus,
-};
+use office_core::ticket::{TICKETS_FILE, Ticket, TicketHandler, TicketList, TicketStatus};
 use office_core::todo::TodoTree;
 use serde_json::json;
 
@@ -113,7 +111,7 @@ fn a_ticket_of_the_user_gets_done() {
     });
     assert_eq!(ticket.title, "Dark mode");
     assert_eq!(ticket.body, "The page is *white*");
-    assert_eq!(ticket.source.origin(), TicketOrigin::User);
+    assert_eq!(ticket.source.source, office_core::ticket::USER_SOURCE);
     wait_transcript(&world, &world.project(), "#1: Dark mode");
     sleep(MOMENT);
     screen.save("tickets-planning");

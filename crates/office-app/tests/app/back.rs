@@ -225,7 +225,7 @@ fn the_printer_keeps_the_place_in_a_file() {
         };
         let mut form = form(name, "Text");
         form.attach.push(file);
-        floor.save(None, form, TicketSource::User).unwrap();
+        floor.save(None, form, TicketSource::user()).unwrap();
     }
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
     desktop.open_printer();

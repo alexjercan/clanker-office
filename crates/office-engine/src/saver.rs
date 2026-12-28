@@ -221,7 +221,7 @@ mod tests {
         };
         let mut tickets = TicketList::default();
         tickets
-            .create(ticket, form, vec![], TicketSource::User, 1)
+            .create(ticket, form, vec![], TicketSource::user(), 1)
             .unwrap();
         tickets.give(ticket, ada, 1).unwrap();
         tickets.ask(ticket, ada, mail, "Which?", 1).unwrap();

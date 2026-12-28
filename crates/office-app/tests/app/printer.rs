@@ -64,7 +64,7 @@ impl Files {
             attach: files.iter().enumerate().map(attach).collect(),
             ..TicketForm::default()
         };
-        self.floor.save(None, form, TicketSource::User).unwrap();
+        self.floor.save(None, form, TicketSource::user()).unwrap();
     }
 
     pub fn desktop(&self) -> Desktop {
@@ -346,7 +346,9 @@ fn a_file_of_the_browser_names_it() {
     let mut desktop = files.desktop();
     let new = NewFile::from_path(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"));
     let floor = &files.floor;
-    floor.store(&new, FileOwner::Browser, desktop.now).unwrap();
+    floor
+        .store(&new, FileOwner::Source("Browser".into()), desktop.now)
+        .unwrap();
     desktop.open_printer();
     desktop.sees(&["From  Browser, today 12:00", "[package]"]);
 }
@@ -357,7 +359,9 @@ fn a_file_of_a_game_names_it() {
     let mut desktop = files.desktop();
     let new = NewFile::from_path(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"));
     let floor = &files.floor;
-    floor.store(&new, FileOwner::Game, desktop.now).unwrap();
+    floor
+        .store(&new, FileOwner::Source("Game".into()), desktop.now)
+        .unwrap();
     desktop.open_printer();
     desktop.sees(&["From  Game, today 12:00", "[package]"]);
 }

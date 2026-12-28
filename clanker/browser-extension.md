@@ -165,7 +165,7 @@ Make this card match the others.
 ## Connection
 
 The browser starts `clanker-office-design-host`. The host reads a port of this computer and a random
-token from `browser.json` in the state folder `clanker-office-v2`, and connects to the Office. It
+token from `bridge.json` in the state folder `clanker-office-v2`, and connects to the Office. It
 accepts only the two extension IDs above.
 
 Only one Office has the connection: the first one that starts. Another Office shows "Another app has

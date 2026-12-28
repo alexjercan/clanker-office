@@ -21,6 +21,7 @@ use office_core::work::{
 use crate::agent::{Agent, Origin};
 use crate::copies::{Copies, CopyError, HandedIn, Prepared};
 use crate::floor::{Shared, lock};
+use crate::hooks::Event as HookEvent;
 use crate::state::{Effect, State};
 use crate::text;
 use crate::work::takes_work;
@@ -90,6 +91,10 @@ impl State {
         status: Option<TodoStatus>,
         work: WorkRecord,
     ) -> Result<(), String> {
+        let origin = work
+            .approval
+            .as_ref()
+            .map_or("agent", |approval| approval.by.id());
         let change = |record: &mut office_core::todo::TodoRecord| {
             record.work = Some(work);
             record.status = status.unwrap_or(record.status);
@@ -97,8 +102,16 @@ impl State {
         let todos = Arc::make_mut(&mut self.todos);
         todos.edit(todo, change).map_err(error_text)?;
         self.touch();
-        self.log_tickets();
+        self.log_tickets(origin);
         Ok(())
+    }
+
+    fn hook_work(&mut self, event: HookEvent, todo: TodoId, origin: &'static str) {
+        if let Ok(work) = self.task_work(todo) {
+            let mut item = serde_json::json!(work);
+            item["todo_id"] = serde_json::json!(todo);
+            self.hook(event, origin, item);
+        }
     }
 
     fn author(&self, id: AgentId) -> Result<MailAuthor, String> {
@@ -182,6 +195,7 @@ impl State {
             self.mail_review(id, todo)?;
         }
         self.emit(id, Activity::SubmitWork { todo, recipient });
+        self.hook_work(HookEvent::WorkSubmitted, todo, "agent");
         Ok(())
     }
 
@@ -246,6 +260,7 @@ impl State {
     /// The work goes back to its agent.
     fn send_back(&mut self, todo: TodoId, by: MailAuthor, text: String) -> Result<(), String> {
         self.ready_work(todo)?;
+        let origin = by.id();
         let by_user = by == MailAuthor::User;
         self.edit_work(todo, Some(TodoStatus::InProgress), |work| {
             work.send_back(by, text).map_err(error_text)
@@ -264,6 +279,7 @@ impl State {
         if let Some(target) = target {
             self.start(target);
         }
+        self.hook_work(HookEvent::WorkSentBack, todo, origin);
         Ok(())
     }
 
@@ -382,6 +398,15 @@ impl State {
         if let Some(agent) = agent.or_else(|| self.acting_team_lead()) {
             self.emit(agent, Activity::ApproveWork { todo });
         }
+        let origin = if by_user { "user" } else { "agent" };
+        self.hook_work(HookEvent::WorkApproved, todo, origin);
+        if let Some(task) = self.todos.get(todo) {
+            self.hook(
+                HookEvent::TodoCompleted,
+                origin,
+                self.todos.json(task, true),
+            );
+        }
         if !by_user {
             return Ok(());
         }
@@ -413,7 +438,7 @@ impl Shared {
     }
 
     /// Change the to-dos, and wait until the change is on the disk.
-    fn change_saved<T>(
+    pub fn change_saved<T>(
         &self,
         change: impl FnOnce(&mut State) -> Result<T, String>,
     ) -> Result<T, String> {

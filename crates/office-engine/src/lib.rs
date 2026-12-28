@@ -7,6 +7,7 @@ mod copies;
 mod files;
 mod floor;
 mod git;
+mod hooks;
 mod jobs;
 mod mails;
 mod office;

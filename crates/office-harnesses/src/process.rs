@@ -46,6 +46,11 @@ impl Process {
         Self::spawn(launch, folder, Stdio::piped(), Stdio::piped(), error)
     }
 
+    /// Start a process with piped input and discarded output.
+    pub fn start_quiet(launch: &Launch, folder: &Path) -> io::Result<Self> {
+        Self::spawn(launch, folder, Stdio::piped(), Stdio::null(), Stdio::null())
+    }
+
     /// Start a process without input. Its output and its errors go to one pipe, in their order.
     pub fn start_merged(
         launch: &Launch,
@@ -123,12 +128,17 @@ impl Process {
         self.kill().await;
     }
 
-    /// Wait for the end of the first process, then kill the rest of its group.
-    /// It gives the exit code. A signal gives `None`.
-    pub async fn finish(mut self) -> Option<i32> {
+    /// Wait for the first process to end without releasing the group ID.
+    pub async fn wait_for_exit(&mut self) {
         while !self.has_exited() {
             tokio::time::sleep(EXIT_POLL).await;
         }
+    }
+
+    /// Wait for the end of the first process, then kill the rest of its group.
+    /// It gives the exit code. A signal gives `None`.
+    pub async fn finish(mut self) -> Option<i32> {
+        self.wait_for_exit().await;
         self.kill().await
     }
 }

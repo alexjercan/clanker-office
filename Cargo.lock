@@ -1128,6 +1128,7 @@ dependencies = [
  "office-harnesses",
  "office-machines",
  "office-mcp",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",

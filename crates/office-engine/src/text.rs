@@ -168,6 +168,7 @@ pub fn ticket_reminder(id: TicketId) -> String {
 pub fn mail_prompt(
     id: MailId,
     first: bool,
+    sender: &str,
     author: Option<&str>,
     chain: &str,
     ticket: Option<(TicketId, TicketStatus)>,
@@ -184,7 +185,7 @@ pub fn mail_prompt(
     });
     let opening = if first { "sent" } else { "answered in" };
     format!(
-        "The user {opening} mail #{id}.{author}\n\n{chain}\n{ticket}\
+        "{sender} {opening} mail #{id}.{author}\n\n{chain}\n{ticket}\
         Do what the user wants. Use mail_reply with mail #{id} if the user needs an answer. \
         The user does not read this chat."
     )
@@ -244,7 +245,7 @@ pub fn returned_prompt<'a>(
 ) -> String {
     let by = match by {
         MailAuthor::User => "The user",
-        MailAuthor::Agent { name, .. } => name,
+        MailAuthor::Agent { name, .. } | MailAuthor::External(name) => name,
     };
     let mut prompt = format!("{by} sent back the work of to-do #{id}: {title}\n\n");
     if !text.trim().is_empty() {

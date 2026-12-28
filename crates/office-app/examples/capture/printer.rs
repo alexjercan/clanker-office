@@ -71,7 +71,7 @@ fn files(stage: &mut Stage) {
             b"# Notes\n\nThe size is in the settings.\n".to_vec(),
         ),
     ];
-    stage.ticket(-40, WINDOW_SIZE, "", attach, TicketSource::User);
+    stage.ticket(-40, WINDOW_SIZE, "", attach, TicketSource::user());
     stage.present(ADA, -12, REPORT, REPORT_TEXT.as_bytes());
     let source = page("Pricing", "pricing", "#plans");
     stage.ticket(4, CARD, "", vec![bytes(SHOT, cards())], source);
@@ -157,7 +157,7 @@ fn two_tickets(stage: &mut Stage) {
             name: SHOT.into(),
             data: AttachmentData::Printer(file),
         }];
-        stage.ticket(5, title, "", attach, TicketSource::User);
+        stage.ticket(5, title, "", attach, TicketSource::user());
     }
     stage.open_printer();
 }

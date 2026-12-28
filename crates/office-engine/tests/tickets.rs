@@ -97,7 +97,7 @@ fn comment(list: &Value, floor: &Floor<'_>, nonce: u32) -> Value {
     let floors = list["floors"].as_array().unwrap();
     let mine = floors.iter().find(|floor| floor["path"] == path).unwrap();
     json!({
-        "type": "send", "nonce": format!("00000000-0000-0000-0000-{nonce:012}"),
+        "type": "browser.send", "nonce": format!("00000000-0000-0000-0000-{nonce:012}"),
         "floor": mine["id"], "path": path, "prompt": "\nMake it red\nAnd bigger.",
         "url": "https://example.com/", "title": "Shop",
         "target": {"selector": "button", "text": "Buy now", "html": "<b>Buy</b>", "html_length": 10},
@@ -113,8 +113,9 @@ fn an_idle_office_retries_a_game_report_and_keeps_browser_nonces_separate() {
     let mut bridge = browser(&world, &floor);
     world.runtime.block_on(async {
         let report = json!({
-            "type": "report", "nonce": "00000000-0000-0000-0000-000000000001",
-            "path": floor.view().path, "prompt": "The door is red", "game": "Game 1.0", "files": [],
+            "type": "ticket.create", "nonce": "00000000-0000-0000-0000-000000000001",
+            "path": floor.view().path, "title": "The door is red", "body": "The door is red",
+            "source": "Game", "files": [],
         });
         send(&mut bridge, &report).await;
         let created = next(&mut bridge).await;
@@ -122,7 +123,7 @@ fn an_idle_office_retries_a_game_report_and_keeps_browser_nonces_separate() {
         send(&mut bridge, &report).await;
         assert_eq!(next(&mut bridge).await, created);
 
-        send(&mut bridge, &json!({"type": "floors"})).await;
+        send(&mut bridge, &json!({"type": "floors.list"})).await;
         let list = next(&mut bridge).await;
         let comment = comment(&list, &floor, 1);
         send(&mut bridge, &comment).await;
@@ -152,7 +153,7 @@ fn a_browser_comment_becomes_a_ticket_and_its_to_dos_end_it() {
 
     let mut browser = browser(&world, &second);
     let answers = world.runtime.block_on(async {
-        send(&mut browser, &json!({"type": "floors"})).await;
+        send(&mut browser, &json!({"type": "floors.list"})).await;
         let list = next(&mut browser).await;
         let message = comment(&list, &second, 1);
         // Two times at the same moment, and one time later.
@@ -192,7 +193,7 @@ fn a_browser_comment_becomes_a_ticket_and_its_to_dos_end_it() {
     );
     let printer = second.view().printer.clone();
     let stored = printer.get(view.attachments[0].file).unwrap();
-    assert_eq!(stored.file.owner, FileOwner::Browser);
+    assert_eq!(stored.file.owner, FileOwner::Source("Browser".into()));
     assert_eq!(stored.tickets, [ticket_id]);
     let screenshot = view.attachments[0].path.clone();
     assert_eq!(screenshot, stored.path);
@@ -546,7 +547,7 @@ fn a_disk_error_loses_no_ticket_in_silence() {
     });
     let mut browser = browser(&world, &floor);
     world.runtime.block_on(async {
-        send(&mut browser, &json!({"type": "floors"})).await;
+        send(&mut browser, &json!({"type": "floors.list"})).await;
         let list = next(&mut browser).await;
         send(&mut browser, &comment(&list, &floor, 1)).await;
         let status = next(&mut browser).await;

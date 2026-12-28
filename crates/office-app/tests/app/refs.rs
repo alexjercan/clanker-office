@@ -49,7 +49,7 @@ impl Desktop {
 fn a_mail_goes_to_each_entry_and_back() {
     let floor = plan();
     floor
-        .save(None, form("Export", ""), TicketSource::User)
+        .save(None, form("Export", ""), TicketSource::user())
         .unwrap();
     let first = with_file("The file.", "names.csv");
     let old = floor.mail(2, None, "Names", first, NOON - 60);
@@ -171,7 +171,7 @@ fn the_text_of_the_user_has_no_jobs() {
 fn a_ticket_links_its_text() {
     let floor = plan();
     floor
-        .save(None, form("Export", "As in #5."), TicketSource::User)
+        .save(None, form("Export", "As in #5."), TicketSource::user())
         .unwrap();
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
     desktop.open_tickets();

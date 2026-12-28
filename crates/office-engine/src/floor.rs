@@ -26,18 +26,18 @@ use office_core::ids::{
 };
 use office_core::job::{JobOutput, JobView};
 use office_core::machine::MachinesView;
-use office_core::mail::{MailForm, MailList};
+use office_core::mail::{MailAuthor, MailForm, MailList};
 use office_core::printer::{FileData, FileError, FileOwner, FileView, NewFile, PrinterView};
 use office_core::question::QuestionItem;
 use office_core::resources::Resources;
 use office_core::settings::FloorSettings;
 use office_core::state::{Folders, StateFolder, StateLock, resolve};
 use office_core::ticket::{
-    AttachmentData, NewAttachment, TicketError, TicketForm, TicketList, TicketSource,
+    AttachmentData, NewAttachment, TicketError, TicketForm, TicketList, TicketOrigin, TicketSource,
     attachment_name,
 };
 use office_core::time;
-use office_core::todo::{TodoChange, TodoTree};
+use office_core::todo::{TodoChange, TodoFields, TodoTree};
 use office_core::transcript::TranscriptView;
 use office_core::work::{ChangePart, Changes, FileChange, FileLines, FileMode, WorkSource};
 use office_harnesses::environment::Environment;
@@ -126,6 +126,9 @@ pub(crate) struct Shared {
     /// One change of a work at a time. Git runs while it is held, so never take it with the lock of the state.
     pub work_turn: Mutex<()>,
     saver: Mutex<Option<JoinHandle<Result<(), String>>>>,
+    hook_queue: tokio::sync::mpsc::Sender<crate::hooks::Hook>,
+    pushed_todos: Mutex<BTreeMap<String, TodoId>>,
+    pushed_files: Mutex<BTreeMap<String, FileId>>,
 }
 
 /// A panic in another thread must not stop the floor.
@@ -152,6 +155,12 @@ impl Shared {
         } = opened;
         let mut state = State::new(id, project.clone(), loaded, common.idle_sleep);
         notices.into_iter().for_each(|text| state.notice(text));
+        let (hook_queue, hooks) = tokio::sync::mpsc::channel(crate::hooks::QUEUE);
+        common.runtime.spawn(crate::hooks::run(
+            hooks,
+            saver.folder.clone(),
+            project.clone(),
+        ));
         let shared = Arc::new_cyclic(|me: &Weak<Self>| {
             let notify = me.clone();
             let machines = Machines::new(MachineOptions {
@@ -185,6 +194,9 @@ impl Shared {
                 tasks: Mutex::default(),
                 works: Mutex::default(),
                 work_turn: Mutex::default(),
+                hook_queue,
+                pushed_todos: Mutex::default(),
+                pushed_files: Mutex::default(),
                 saver: Mutex::default(),
                 project,
                 common,
@@ -427,7 +439,7 @@ impl Shared {
                 Err(error) => return Err(format!("Could not save the floor: {error}")),
             };
             let failed = result.floor.is_some() || !result.others.is_empty();
-            self.change(|state| {
+            let hooks = self.change(|state| {
                 match &result.floor {
                     Some(error) => state.not_saved(error),
                     None => state.saved(saved),
@@ -436,7 +448,16 @@ impl Shared {
                     .others
                     .iter()
                     .for_each(|error| state.notice(error.clone()));
+                state.take_hooks()
             });
+            for hook in hooks {
+                if self.hook_queue.try_send(hook).is_err() {
+                    self.change(|state| {
+                        state.notice("Hook queue full. Some events were dropped.".into())
+                    });
+                    break;
+                }
+            }
             self.saved.notify_all();
             self.tick.notify_one();
             if last {
@@ -607,7 +628,14 @@ impl Shared {
         &self,
         form: TicketForm,
         source: TicketSource,
+        origin: TicketOrigin,
     ) -> Result<TicketId, String> {
+        source.check().map_err(|error| error.to_string())?;
+        let owner = if origin == TicketOrigin::User {
+            FileOwner::User
+        } else {
+            FileOwner::Source(source.source.clone())
+        };
         let known = |state: &State| state.tickets.of_submission(&source).map(|ticket| ticket.id);
         let reserved = self.change_open(|state| match known(state) {
             Some(known) => Ok(Err((known, state.new_mark()))),
@@ -622,14 +650,14 @@ impl Shared {
         };
         let mut copies = Vec::new();
         let result = self
-            .attach(&form.attach, &source.owner(), &mut copies)
+            .attach(&form.attach, &owner, &mut copies)
             .and_then(|()| {
                 self.change_open(|state| {
                     // The same comment can arrive two times at the same moment.
                     let ticket = known(state).unwrap_or(id);
                     if ticket == id {
-                        let files = attached(state, &form.attach, &copies);
-                        state.create_ticket(id, form, files, source.clone())?;
+                        let files = attached(state, &form.attach, &copies, origin.id());
+                        state.create_ticket(id, form, files, source.clone(), origin)?;
                     }
                     Ok::<_, TicketError>((ticket, state.new_mark()))
                 })
@@ -652,7 +680,7 @@ impl Shared {
             .attach(&form.attach, &FileOwner::User, &mut copies)
             .and_then(|()| {
                 self.change_open(|state| {
-                    let files = attached(state, &form.attach, &copies);
+                    let files = attached(state, &form.attach, &copies, "user");
                     state.edit_ticket(id, form, files)?;
                     Ok::<_, TicketError>(state.new_mark())
                 })
@@ -677,7 +705,7 @@ impl Shared {
             .attach(&form.attach, owner, &mut copies)
             .and_then(|()| {
                 self.change_open(|state| {
-                    let files = attached(state, &form.attach, &copies);
+                    let files = attached(state, &form.attach, &copies, owner.id());
                     Ok::<_, String>((write(state, form, files)?, state.new_mark()))
                 })
             })
@@ -687,6 +715,43 @@ impl Shared {
             });
         self.drop_unused(&copies);
         result
+    }
+
+    pub fn send_addressed_mail(
+        &self,
+        to: AgentId,
+        subject: String,
+        form: MailForm,
+        author: MailAuthor,
+        origin: &'static str,
+    ) -> Result<MailId, String> {
+        self.write_mail(
+            form,
+            &FileOwner::User,
+            |state, form| state.check_user_mail(to, &subject, form),
+            |state, form, files| {
+                state.send_user_mail(to, subject.clone(), form, files, author, origin)
+            },
+        )
+    }
+
+    pub fn answer_mail(
+        &self,
+        mail: MailId,
+        form: MailForm,
+        author: MailAuthor,
+        origin: &'static str,
+    ) -> Result<(), String> {
+        self.write_mail(
+            form,
+            &FileOwner::User,
+            |state, form| state.check_mail(&MailTarget::Reply(mail), form),
+            |state, form, files| {
+                state
+                    .reply_mail(mail, form, files, author, origin)
+                    .map_err(|error| error.to_string())
+            },
+        )
     }
 
     /// The files of a message of an agent, with names that work in a link.
@@ -747,7 +812,60 @@ impl Shared {
     }
 
     /// Put files into the printer, and wait until the index is on the disk. After an error nothing changed.
+    pub fn push_todo(
+        &self,
+        nonce: String,
+        fields: TodoFields,
+        parent: Option<TodoId>,
+    ) -> Result<TodoId, String> {
+        let mut pushed = lock(&self.pushed_todos);
+        if let Some(id) = pushed.get(&nonce) {
+            return Ok(*id);
+        }
+        let (id, mark) = self.change_open(|state| {
+            let change = TodoChange::Create {
+                fields,
+                parent,
+                created_by: None,
+            };
+            let id = state
+                .change_todos(change, "external")
+                .map_err(|error| error.to_string())?
+                .ok_or("Could not create the to-do.")?;
+            Ok::<_, String>((id, state.new_mark()))
+        })?;
+        self.wait_saved(mark, text::NOT_SAVED)?;
+        pushed.insert(nonce, id);
+        Ok(id)
+    }
+
+    pub fn push_file(
+        &self,
+        nonce: String,
+        file: NewFile,
+        source: String,
+        keep: bool,
+    ) -> Result<FileId, String> {
+        let mut pushed = lock(&self.pushed_files);
+        if let Some(id) = pushed.get(&nonce) {
+            return Ok(*id);
+        }
+        let ids = self.save_files(vec![file], &FileOwner::Source(source), keep)?;
+        let id = ids[0];
+        pushed.insert(nonce, id);
+        Ok(id)
+    }
+
     fn add_files(&self, new: Vec<NewFile>, owner: &FileOwner) -> Result<Vec<FileId>, String> {
+        self.save_files(new, owner, false)
+    }
+
+    fn save_files(
+        &self,
+        new: Vec<NewFile>,
+        owner: &FileOwner,
+        keep: bool,
+    ) -> Result<Vec<FileId>, String> {
         let mut copies = Vec::new();
         let result = new
             .iter()
@@ -762,7 +880,8 @@ impl Shared {
                     if state.closing {
                         return Err(text::NOT_OPEN.to_owned());
                     }
-                    Ok((state.add_files(&copies), state.new_mark()))
+                    let ids = state.add_files(&copies, keep, owner.id());
+                    Ok((ids, state.new_mark()))
                 })
             })
             .and_then(|(ids, mark)| {
@@ -840,8 +959,13 @@ impl Shared {
 }
 
 /// Put the copies of new attachments into the index. The result has the file of each attachment.
-fn attached(state: &mut State, new: &[NewAttachment], copies: &[Copied]) -> Vec<FileId> {
-    let mut added = state.add_files(copies).into_iter();
+fn attached(
+    state: &mut State,
+    new: &[NewAttachment],
+    copies: &[Copied],
+    origin: &'static str,
+) -> Vec<FileId> {
+    let mut added = state.add_files(copies, false, origin).into_iter();
     let file = |file: &NewAttachment| match file.data {
         AttachmentData::Printer(id) => Some(id),
         AttachmentData::New(_) => added.next(),
@@ -898,7 +1022,7 @@ impl FloorApi for Shared {
                 .map(|()| Outcome::Done),
             Command::TakeUnsent { agent } => self.with(|state| state.take_unsent(agent)),
             Command::Todo(change) => self
-                .with(|state| state.change_todos(change))
+                .with(|state| state.change_todos(change, "user"))
                 .map(Outcome::Todo)
                 .map_err(|error| error.to_string()),
             Command::Ticket(change) => self
@@ -942,7 +1066,7 @@ impl FloorApi for Shared {
         form: TicketForm,
     ) -> Receiver<Result<TicketId, String>> {
         self.answer_later(move |floor| match ticket {
-            None => floor.create_ticket(form, TicketSource::User),
+            None => floor.create_ticket(form, TicketSource::user(), TicketOrigin::User),
             Some(ticket) => floor.edit_ticket(ticket, form),
         })
     }
@@ -954,27 +1078,12 @@ impl FloorApi for Shared {
         form: MailForm,
     ) -> Receiver<Result<MailId, String>> {
         self.answer_later(move |floor| {
-            floor.write_mail(
-                form,
-                &FileOwner::User,
-                |state, form| state.check_user_mail(to, &subject, form),
-                |state, form, files| state.send_user_mail(to, subject.clone(), form, files),
-            )
+            floor.send_addressed_mail(to, subject, form, MailAuthor::User, "user")
         })
     }
 
     fn reply_mail(&self, mail: MailId, form: MailForm) -> Receiver<Result<(), String>> {
-        self.answer_later(move |floor| {
-            floor.write_mail(
-                form,
-                &FileOwner::User,
-                |state, form| state.check_mail(&MailTarget::Reply(mail), form),
-                |state, form, files| {
-                    let written = state.reply_mail(mail, form, files);
-                    written.map_err(|error| error.to_string())
-                },
-            )
-        })
+        self.answer_later(move |floor| floor.answer_mail(mail, form, MailAuthor::User, "user"))
     }
 
     fn add_files(&self, files: Vec<NewFile>) -> Receiver<Result<Vec<FileId>, String>> {
@@ -1160,7 +1269,7 @@ impl FloorHost for Shared {
                 state.check_removal(id)?;
             }
             let id = state
-                .change_todos(change)
+                .change_todos(change, "agent")
                 .map_err(|error| error.to_string())?;
             Ok::<_, String>((Arc::clone(&state.todos), id, state.new_mark()))
         })?;

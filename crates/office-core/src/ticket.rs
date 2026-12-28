@@ -13,13 +13,13 @@ use thiserror::Error;
 use crate::ids::{AgentId, FileId, MailId, TicketId, TodoId};
 use crate::json;
 use crate::mail::{MailList, mail_of_ticket};
-use crate::printer::{FileData, FileOwner, PrinterView, is_safe_name, safe_name, split_name};
+use crate::printer::{FileData, PrinterView, is_safe_name, safe_name, split_name};
 use crate::text::{has_control_characters, prefix};
 use crate::time;
 use crate::todo::{TITLE_MAX, Todo, TodoError, TodoStatus, TodoTree, check_title};
 
 pub const TICKETS_FILE: &str = "tickets.json";
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// The start of a link in the text of a ticket. The name of an attachment follows.
 pub const ATTACHMENT_LINK: &str = "attachment:";
 
@@ -36,11 +36,7 @@ pub mod key {
     pub const STATUS: &str = "status";
     pub const SOURCE: &str = "source";
     pub const CREATED: &str = "created_at";
-    pub const PAGE: &str = "page";
     pub const URL: &str = "url";
-    pub const SELECTOR: &str = "element";
-    pub const GAME: &str = "game";
-    pub const SCENE: &str = "scene";
     pub const ATTACHMENTS: &str = "attachments";
     pub const NAME: &str = "name";
     /// The ID in the printer.
@@ -121,6 +117,8 @@ impl FromStr for TicketStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum TicketError {
+    #[error("Invalid ticket source or source metadata.")]
+    Source,
     /// The title has the rules of a to-do.
     #[error(transparent)]
     Title(#[from] TodoError),
@@ -316,15 +314,21 @@ impl TicketForm {
     }
 }
 
+pub const USER_SOURCE: &str = "User";
+pub const BROWSER_SOURCE: &str = "Browser";
+pub const GAME_SOURCE: &str = "Game";
+
+/// The source of a ticket, with ordered metadata provided by its sender.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TicketSource {
-    /// The user wrote it in the app.
-    User,
-    /// The user wrote it on a web page.
-    Browser(BrowserPage),
-    /// The user wrote it in a game that they develop.
-    Game(GameReport),
+#[serde(deny_unknown_fields)]
+pub struct TicketSource {
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<(String, String)>,
 }
 
 /// The kind of a source, for the room.
@@ -333,6 +337,7 @@ pub enum TicketOrigin {
     User,
     Browser,
     Game,
+    External,
 }
 
 impl TicketOrigin {
@@ -341,6 +346,7 @@ impl TicketOrigin {
             Self::User => "user",
             Self::Browser => "browser",
             Self::Game => "game",
+            Self::External => "external",
         }
     }
 
@@ -349,49 +355,77 @@ impl TicketOrigin {
             Self::User => "You",
             Self::Browser => "Browser",
             Self::Game => "Game",
+            Self::External => "External",
         }
     }
 }
 
 impl TicketSource {
-    pub const fn origin(&self) -> TicketOrigin {
-        match self {
-            Self::User => TicketOrigin::User,
-            Self::Browser(_) => TicketOrigin::Browser,
-            Self::Game(_) => TicketOrigin::Game,
+    pub fn user() -> Self {
+        Self {
+            source: USER_SOURCE.into(),
+            nonce: None,
+            url: None,
+            fields: Vec::new(),
         }
     }
 
-    /// The owner of its files in the printer.
-    pub const fn owner(&self) -> FileOwner {
-        match self {
-            Self::User => FileOwner::User,
-            Self::Browser(_) => FileOwner::Browser,
-            Self::Game(_) => FileOwner::Game,
+    pub fn browser(page: BrowserPage) -> Self {
+        let mut fields = Vec::new();
+        if let Some(title) = page.title {
+            fields.push(("Page".into(), title));
+        }
+        if !page.selector.is_empty() {
+            fields.push(("Element".into(), page.selector));
+        }
+        Self {
+            source: BROWSER_SOURCE.into(),
+            nonce: Some(page.nonce),
+            url: Some(page.url),
+            fields,
         }
     }
 
-    pub const fn page(&self) -> Option<&BrowserPage> {
-        match self {
-            Self::Browser(page) => Some(page),
-            Self::User | Self::Game(_) => None,
+    pub fn game(report: GameReport) -> Self {
+        let mut fields = vec![("Game".into(), report.game)];
+        if let Some(scene) = report.scene {
+            fields.push(("Scene".into(), scene));
+        }
+        Self {
+            source: GAME_SOURCE.into(),
+            nonce: Some(report.nonce),
+            url: None,
+            fields,
         }
     }
 
-    pub const fn report(&self) -> Option<&GameReport> {
-        match self {
-            Self::Game(report) => Some(report),
-            Self::User | Self::Browser(_) => None,
+    pub fn label(&self) -> &str {
+        if self.nonce.is_none() && self.source == USER_SOURCE {
+            "You"
+        } else {
+            &self.source
         }
     }
 
-    /// The ID that a comment or a report has from its sender. A ticket of the app has none.
     pub fn nonce(&self) -> Option<&str> {
-        match self {
-            Self::User => None,
-            Self::Browser(page) => Some(&page.nonce),
-            Self::Game(report) => Some(&report.nonce),
+        self.nonce.as_deref()
+    }
+
+    pub fn check(&self) -> Result<(), TicketError> {
+        use crate::text::has_line_control_characters;
+
+        let line = |text: &str| !text.trim().is_empty() && !has_line_control_characters(text);
+        if !crate::text::is_source_label(&self.source)
+            || self.nonce.as_deref().is_some_and(|text| !line(text))
+            || self.url.as_deref().is_some_and(|text| !line(text))
+            || self
+                .fields
+                .iter()
+                .any(|(name, value)| !line(name) || has_line_control_characters(value))
+        {
+            return Err(TicketError::Source);
         }
+        Ok(())
     }
 }
 
@@ -578,23 +612,14 @@ impl Ticket {
             "Ticket #{}: {}\n{EVIDENCE}\nSource: {}\nCreated: {}\n",
             self.id,
             self.title,
-            self.source.origin().id(),
+            self.source.source,
             time::local_text(self.created_at)
         );
-        if let Some(page) = self.source.page() {
-            let _ = writeln!(text, "URL: {}", page.url);
-            if let Some(title) = &page.title {
-                let _ = writeln!(text, "Page title: {title}");
-            }
-            if !page.selector.is_empty() {
-                let _ = writeln!(text, "Element: {}", page.selector);
-            }
+        if let Some(url) = &self.source.url {
+            let _ = writeln!(text, "URL: {url}");
         }
-        if let Some(report) = self.source.report() {
-            let _ = writeln!(text, "Game: {}", report.game);
-            if let Some(scene) = &report.scene {
-                let _ = writeln!(text, "Scene: {scene}");
-            }
+        for (name, value) in &self.source.fields {
+            let _ = writeln!(text, "{name}: {value}");
         }
         if !self.attachments.is_empty() {
             text.push_str("Attachments:\n");
@@ -615,7 +640,7 @@ impl Ticket {
             key::ID: self.id,
             key::TITLE: self.title,
             key::STATUS: status.id(),
-            key::SOURCE: self.source.origin().id(),
+            key::SOURCE: self.source.source,
         });
         if let Some(handler) = self.handler() {
             value[key::HANDLER] = json!(handler);
@@ -638,17 +663,11 @@ impl Ticket {
             let files = self.files(printer);
             value[key::ATTACHMENTS] = files.iter().map(AttachmentView::json).collect();
         }
-        if let Some(page) = self.source.page() {
-            value[key::PAGE] = json!({key::URL: page.url, key::SELECTOR: page.selector});
-            if let Some(title) = &page.title {
-                value[key::PAGE][key::TITLE] = json!(title);
-            }
+        if let Some(url) = &self.source.url {
+            value[key::URL] = json!(url);
         }
-        if let Some(report) = self.source.report() {
-            value[key::GAME] = json!({key::NAME: report.game});
-            if let Some(scene) = &report.scene {
-                value[key::GAME][key::SCENE] = json!(scene);
-            }
+        if !self.source.fields.is_empty() {
+            value["fields"] = json!(self.source.fields);
         }
         value
     }
@@ -736,13 +755,8 @@ impl TicketList {
         is_stored: impl Fn(FileId) -> bool,
         is_mail: impl Fn(MailId) -> bool,
     ) -> Result<Self, String> {
+        json::check_version(data, VERSION)?;
         let file: TicketFile = json::parse(data)?;
-        if file.version != VERSION {
-            return Err(format!(
-                "version: {} is not supported. Use {VERSION}.",
-                file.version
-            ));
-        }
         let mut nonces = HashSet::new();
         let mut last = None;
         for (index, ticket) in file.tickets.iter().enumerate() {
@@ -774,11 +788,15 @@ impl TicketList {
             if let Some(mail) = ticket.state.mail().filter(|mail| !is_mail(*mail)) {
                 return Err(error("state.mail", &format!("there is no mail #{mail}")));
             }
+            ticket
+                .source
+                .check()
+                .map_err(|problem| error("source", &problem.to_string()))?;
             if let Some(nonce) = ticket.source.nonce()
-                && !nonces.insert((ticket.source.origin(), nonce))
+                && !nonces.insert((ticket.source.source.as_str(), nonce))
             {
                 return Err(error(
-                    &format!("source.{}.nonce", ticket.source.origin().id()),
+                    "source.nonce",
                     "another ticket from this source has the same nonce",
                 ));
             }
@@ -847,7 +865,7 @@ impl TicketList {
     pub fn of_submission(&self, source: &TicketSource) -> Option<&Arc<Ticket>> {
         let nonce = source.nonce()?;
         self.iter().find(|ticket| {
-            ticket.source.origin() == source.origin() && ticket.source.nonce() == Some(nonce)
+            ticket.source.source == source.source && ticket.source.nonce() == Some(nonce)
         })
     }
 
@@ -906,6 +924,7 @@ impl TicketList {
         source: TicketSource,
         now: i64,
     ) -> Result<(), TicketError> {
+        source.check()?;
         form.check(&[])?;
         let mut ticket = Ticket {
             id,
@@ -1372,10 +1391,10 @@ pub(crate) mod tests {
 
     pub fn list() -> TicketList {
         let mut list = TicketList::default();
-        add(&mut list, form("One", "Text"), TicketSource::User).unwrap();
+        add(&mut list, form("One", "Text"), TicketSource::user()).unwrap();
         let mut two = form("Two", "![shot.png](attachment:shot.png)");
         two.attach = vec![file("shot.png")];
-        add(&mut list, two, TicketSource::Browser(page("n-2"))).unwrap();
+        add(&mut list, two, TicketSource::browser(page("n-2"))).unwrap();
         list
     }
 
@@ -1431,7 +1450,7 @@ pub(crate) mod tests {
     fn numbers_are_never_used_again() {
         let mut list = list();
         list.delete(id(2)).unwrap();
-        let next = add(&mut list, form("Three", ""), TicketSource::User);
+        let next = add(&mut list, form("Three", ""), TicketSource::user());
         assert_eq!(next, Ok(id(3)));
         let loaded = parse(&list.to_json()).unwrap();
         assert_eq!(loaded, list);
@@ -1447,7 +1466,7 @@ pub(crate) mod tests {
         );
         assert_eq!((three, four), (id(3), id(4)));
         for id in [four, three] {
-            list.create(id, form("Next", ""), vec![], TicketSource::User, 6)
+            list.create(id, form("Next", ""), vec![], TicketSource::user(), 6)
                 .unwrap();
         }
         let ids: Vec<u32> = list.iter().map(|ticket| ticket.id.get()).collect();
@@ -1469,11 +1488,11 @@ pub(crate) mod tests {
             ),
             ("a", "\u{1}", TicketError::BodyControl),
         ] {
-            let made = add(&mut list, form(title, body), TicketSource::User);
+            let made = add(&mut list, form(title, body), TicketSource::user());
             assert_eq!(made, Err(error));
         }
         let long = "a long text\n".repeat(10_000);
-        let made = add(&mut list, form("a", &long), TicketSource::User);
+        let made = add(&mut list, form("a", &long), TicketSource::user());
         assert_eq!(made, Ok(id(1)), "the text has no limit");
     }
 
@@ -1855,23 +1874,23 @@ pub(crate) mod tests {
         assert_eq!(
             list.get(id(2)).unwrap().text(&printer),
             format!(
-                "Ticket #2: Two\n{EVIDENCE}\nSource: browser\nCreated: {created}\n\
-                 URL: https://example.com/\nPage title: Shop\nElement: button\n\
+                "Ticket #2: Two\n{EVIDENCE}\nSource: Browser\nCreated: {created}\n\
+                 URL: https://example.com/\nPage: Shop\nElement: button\n\
                  Attachments:\n- shot.png: {path}\n\n![shot.png](attachment:shot.png)\n"
             )
         );
         assert_eq!(
             list.get(id(1)).unwrap().text(&printer),
-            format!("Ticket #1: One\n{EVIDENCE}\nSource: user\nCreated: {created}\n\nText\n")
+            format!("Ticket #1: One\n{EVIDENCE}\nSource: User\nCreated: {created}\n\nText\n")
         );
         assert_eq!(
             list.get(id(2))
                 .unwrap()
                 .json(&TodoTree::default(), &printer),
-            json!({"id": 2, "title": "Two", "status": "new", "source": "browser", "created_at": 5,
+            json!({"id": 2, "title": "Two", "status": "new", "source": "Browser", "created_at": 5,
                 "body": "![shot.png](attachment:shot.png)",
                 "attachments": [{"name": "shot.png", "file_id": 1, "path": path}],
-                "page": {"url": "https://example.com/", "title": "Shop", "element": "button"}})
+                "url": "https://example.com/", "fields": [["Page", "Shop"], ["Element", "button"]]})
         );
     }
 
@@ -1881,10 +1900,10 @@ pub(crate) mod tests {
         let mut page = page("p-1");
         page.selector.clear();
         let form = form("Page feedback", "Make the page easier to read.");
-        add(&mut list, form, TicketSource::Browser(page)).unwrap();
+        add(&mut list, form, TicketSource::browser(page)).unwrap();
         let printer = PrinterView::new(&files(), &list, &MailList::default(), Path::new("/"));
         let text = list.get(id(1)).unwrap().text(&printer);
-        assert!(text.contains("URL: https://example.com/\nPage title: Shop\n"));
+        assert!(text.contains("URL: https://example.com/\nPage: Shop\n"));
         assert!(text.contains("Make the page easier to read."));
         assert!(!text.contains("Element:"));
     }
@@ -1897,7 +1916,7 @@ pub(crate) mod tests {
             game: "Game 1.0".into(),
             scene: Some("First level".into()),
         };
-        let source = TicketSource::Game(report);
+        let source = TicketSource::game(report);
         add(&mut list, form("Red door", ""), source.clone()).unwrap();
         let printer = PrinterView::new(&files(), &list, &MailList::default(), Path::new("/"));
         let ticket = list.get(id(1)).unwrap();
@@ -1905,13 +1924,13 @@ pub(crate) mod tests {
         assert_eq!(
             ticket.text(&printer),
             format!(
-                "Ticket #1: Red door\n{EVIDENCE}\nSource: game\nCreated: {created}\n\
+                "Ticket #1: Red door\n{EVIDENCE}\nSource: Game\nCreated: {created}\n\
                  Game: Game 1.0\nScene: First level\n"
             )
         );
         assert_eq!(
-            ticket.json(&TodoTree::default(), &printer)["game"],
-            json!({"name": "Game 1.0", "scene": "First level"})
+            ticket.json(&TodoTree::default(), &printer)["fields"],
+            json!([["Game", "Game 1.0"], ["Scene", "First level"]])
         );
         assert_eq!(list.of_submission(&source).unwrap().id, id(1));
         assert_eq!(parse(&list.to_json()).unwrap(), list);
@@ -1927,8 +1946,8 @@ pub(crate) mod tests {
         assert_eq!(
             list.list_json(&todos, None),
             json!({"tickets": [
-                {"id": 1, "title": "One", "status": "planned", "source": "user", "handler_id": 1, "todo_ids": [1]},
-                {"id": 2, "title": "Two", "status": "new", "source": "browser"},
+                {"id": 1, "title": "One", "status": "planned", "source": "User", "handler_id": 1, "todo_ids": [1]},
+                {"id": 2, "title": "Two", "status": "new", "source": "Browser"},
             ]})
         );
         let new = list.list_json(&todos, Some(TicketStatus::New));
@@ -1939,7 +1958,7 @@ pub(crate) mod tests {
     fn a_damaged_file_names_the_ticket() {
         let good: Value = serde_json::from_slice(&list().to_json()).unwrap();
         for (path, value, error) in [
-            ("/version", json!(3), "version: 3 is not supported. Use 2."),
+            ("/version", json!(2), "version: 2 is not supported. Use 3."),
             (
                 "/tickets/1/id",
                 json!(1),

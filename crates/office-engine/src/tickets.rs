@@ -8,12 +8,14 @@ use office_core::host::TicketResult;
 use office_core::ids::{AgentId, FileId, TicketId};
 use office_core::text::first_line;
 use office_core::ticket::{
-    NewAttachment, Ticket, TicketError, TicketForm, TicketHandler, TicketSource, TicketState,
+    NewAttachment, Ticket, TicketError, TicketForm, TicketHandler, TicketOrigin, TicketSource,
+    TicketState, TicketStatus,
 };
 use office_core::time;
 use office_core::transcript::{RecordBody, TICKET_RECEIVED, ToolCall, ToolState, preview};
 
 use crate::agent::{Agent, Claim, Origin, Reading, Work};
+use crate::hooks::Event as HookEvent;
 use crate::state::State;
 use crate::text;
 use crate::work::takes_work;
@@ -100,13 +102,14 @@ impl State {
         form: TicketForm,
         files: Vec<FileId>,
         source: TicketSource,
+        origin: TicketOrigin,
     ) -> Result<(), TicketError> {
         self.check_files(&form, &files)?;
-        let origin = source.origin();
         Arc::make_mut(&mut self.tickets).create(id, form, files, source, time::now())?;
         self.events.push_ticket(id, origin);
         self.settle_files();
         self.touch();
+        self.hook_ticket(HookEvent::TicketCreated, id, origin.id());
         Ok(())
     }
 
@@ -137,6 +140,10 @@ impl State {
             TicketResult::Decline(reason) => TicketResult::Decline(hidden(&reason)),
         };
         let now = time::now();
+        let event = match &result {
+            TicketResult::Plan(_) => HookEvent::TicketPlanned,
+            TicketResult::Decline(_) => HookEvent::TicketDeclined,
+        };
         match result {
             TicketResult::Plan(todos) => {
                 let tickets = Arc::make_mut(&mut self.tickets);
@@ -153,6 +160,8 @@ impl State {
         }
         .map_err(|error| error.to_string())?;
         self.touch();
+        self.hook_ticket(event, ticket, "agent");
+        self.log_tickets("agent");
         Ok(())
     }
 
@@ -199,14 +208,41 @@ impl State {
         for (ticket, handler) in lost {
             self.end_planning(ticket, handler, None);
         }
-        self.log_tickets();
+        self.log_tickets("agent");
+    }
+
+    fn hook_ticket(&mut self, event: HookEvent, id: TicketId, origin: &'static str) {
+        let printer = self.view_printer();
+        if let Some(ticket) = self.tickets.get(id) {
+            let mut item = ticket.json(&self.todos, &printer);
+            item["history"] = serde_json::json!(ticket.history);
+            if let Some(nonce) = ticket.source.nonce() {
+                item["nonce"] = serde_json::json!(nonce);
+            }
+            self.hook(event, origin, item);
+        }
     }
 
     /// The to-dos can change the status of a ticket. The history keeps it.
-    pub fn log_tickets(&mut self) {
+    pub fn log_tickets(&mut self, origin: &'static str) {
         if self.tickets.needs_log(&self.todos) {
+            let done: Vec<_> = self
+                .tickets
+                .iter()
+                .filter(|ticket| {
+                    ticket.status(&self.todos).0 == TicketStatus::Done
+                        && ticket
+                            .history
+                            .last()
+                            .is_none_or(|last| last.status != TicketStatus::Done)
+                })
+                .map(|ticket| ticket.id)
+                .collect();
             Arc::make_mut(&mut self.tickets).log(&self.todos, time::now());
             self.touch();
+            for ticket in done {
+                self.hook_ticket(HookEvent::TicketCompleted, ticket, origin);
+            }
         }
     }
 

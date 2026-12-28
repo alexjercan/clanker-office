@@ -698,7 +698,7 @@ async fn an_agent_can_plan_or_decline_only_its_ticket() {
             };
             let files = vec![FileId::FIRST];
             tickets
-                .create(id, form, files, TicketSource::User, 1)
+                .create(id, form, files, TicketSource::user(), 1)
                 .unwrap();
         }
         tickets.give(id(1), agent(1), 2).unwrap();
@@ -745,7 +745,7 @@ async fn an_agent_can_plan_or_decline_only_its_ticket() {
     let ticket = office.data("ticket_get", json!({"id": 1})).await;
     assert_eq!(
         ticket,
-        json!({"id": 1, "title": "One", "status": "planning", "source": "user", "handler_id": 1,
+        json!({"id": 1, "title": "One", "status": "planning", "source": "User", "handler_id": 1,
             "created_at": 1, "body": "Text", "attachments": [{"name": "a.png", "file_id": 1, "path": path}]})
     );
     let file = json!({"id": 1, "name": "a.png", "path": path, "size": 3, "source": "user",

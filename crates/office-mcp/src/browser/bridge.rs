@@ -6,9 +6,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use office_core::api::DictationEvent;
-use office_core::ids::{FloorId, TicketId};
+use office_core::ids::{FileId, FloorId, TicketId, TodoId};
+use office_core::printer::NewFile;
 use office_core::state::{Folders, StateLock};
-use office_core::ticket::{TicketForm, TicketSource};
+use office_core::ticket::{TicketForm, TicketOrigin, TicketSource};
+use office_core::todo::TodoFields;
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -17,7 +19,7 @@ use tokio::task::JoinHandle;
 use super::batch::Batch;
 use super::comment;
 use super::install::BrowserFolders;
-use super::report::Report;
+use super::push::{self, Action, Push};
 use super::{
     ADDRESS_FILE, Address, FRAME_MAX, HELLO, HELLO_MAX, LOCK_FILE, TOKEN_LENGTH, key, read_frame,
     state_folder, write_frame,
@@ -37,24 +39,20 @@ const ERROR_FLOOR: &str = "The office of this tab is not open. Open it, or choos
 
 /// The types of the messages.
 mod kind {
-    pub const FLOORS: &str = "floors";
-    pub const SEND: &str = "send";
-    pub const BATCH: &str = "batch";
-    /// The text of a report from a game, and the names of its files.
-    pub const REPORT: &str = "report";
-    /// The next file of the report.
-    pub const FILE: &str = "file";
+    pub const FLOORS: &str = "floors.list";
+    pub const SEND: &str = "browser.send";
+    pub const BATCH: &str = "browser.batch";
+    pub const FILE: &str = "ticket.file";
     pub const STATUS: &str = "status";
     /// A game starts the microphone. The texts and the end have the same type.
     pub const VOICE: &str = "voice";
-    pub const VOICE_STOP: &str = "voice_stop";
+    pub const VOICE_START: &str = "voice.start";
+    pub const VOICE_STOP: &str = "voice.stop";
 }
 
 /// The result of a comment or a report.
 mod result {
     pub const CREATED: &str = "created";
-    /// Only for a report: its office is not open. The game keeps the report and sends it later.
-    pub const CLOSED: &str = "closed";
     pub const FAILED: &str = "failed";
 }
 
@@ -74,7 +72,24 @@ pub trait ReviewHost: Send + Sync {
         floor: FloorId,
         form: TicketForm,
         source: TicketSource,
+        origin: TicketOrigin,
     ) -> Result<TicketId, String>;
+    fn push_todo(
+        &self,
+        floor: FloorId,
+        nonce: String,
+        fields: TodoFields,
+        parent: Option<TodoId>,
+    ) -> Result<TodoId, String>;
+    fn push_file(
+        &self,
+        floor: FloorId,
+        nonce: String,
+        file: NewFile,
+        source: String,
+        keep: bool,
+    ) -> Result<FileId, String>;
+    fn action(&self, floor: FloorId, action: Action) -> Result<Value, String>;
     /// Start the microphone with the settings of the user. The channel closes after the last text.
     fn start_speech(&self) -> Result<Speech, String>;
 }
@@ -251,35 +266,35 @@ struct Client {
 }
 
 enum Submission {
-    Game(Report),
     Browser(Batch),
+    Push(Push),
 }
 
 impl Submission {
     fn nonce(&self) -> &str {
         match self {
-            Self::Game(report) => report.nonce(),
             Self::Browser(batch) => &batch.page.nonce,
+            Self::Push(push) => &push.nonce,
         }
     }
 
-    fn add(&mut self, nonce: &str, message: &Value) -> Result<(), String> {
+    fn add(&mut self, message: &Value) -> Result<(), String> {
         match self {
-            Self::Game(report) => report.add(nonce, message),
             Self::Browser(batch) => batch.add(message),
+            Self::Push(push) => push.add(message),
         }
     }
 
     fn is_complete(&self) -> bool {
         match self {
-            Self::Game(report) => report.is_complete(),
             Self::Browser(batch) => batch.is_complete(),
+            Self::Push(push) => push.is_complete(),
         }
     }
 
     fn accept(self, host: &dyn ReviewHost, nonce: &str) -> Value {
         match self {
-            Self::Game(report) => accept_report(host, nonce, report),
+            Self::Push(push) => push.accept(host),
             Self::Browser(batch) => status(
                 nonce,
                 accept_browser(host, batch.floor, &batch.path, batch.form, batch.page),
@@ -369,6 +384,25 @@ impl Office {
         let nonce = supplied.filter(|nonce| is_nonce(nonce));
         let answer = match (message[key::TYPE].as_str(), nonce) {
             (Some(kind::FLOORS), _) => floors(self.host.as_ref()),
+            (Some(action), valid)
+                if push::is_action(action) && (supplied.is_none() || valid.is_some()) =>
+            {
+                let host = Arc::clone(&self.host);
+                let action = action.to_owned();
+                let nonce = valid.map(str::to_owned);
+                tokio::task::spawn_blocking(move || {
+                    let result =
+                        push::accept_action(host.as_ref(), &action, nonce.as_deref(), &message);
+                    let _ = outgoing.send(result);
+                });
+                return;
+            }
+            (Some(action), _) if push::is_action(action) => status(
+                supplied
+                    .filter(|nonce| nonce.len() <= NONCE_LENGTH)
+                    .unwrap_or_default(),
+                Err(ERROR_INVALID.to_owned()),
+            ),
             (Some(kind::SEND), Some(nonce)) => {
                 let (host, nonce) = (Arc::clone(&self.host), nonce.to_owned());
                 // It waits for the disk. The other clients do not wait with it.
@@ -379,7 +413,10 @@ impl Office {
                 });
                 return;
             }
-            (Some(kind @ (kind::REPORT | kind::BATCH | kind::FILE)), Some(nonce)) => {
+            (
+                Some(kind @ (kind::BATCH | kind::FILE | push::TICKET | push::TODO | push::FILE)),
+                Some(nonce),
+            ) => {
                 let submission = if kind != kind::FILE {
                     if client.submission.is_some() {
                         // A repeated header invalidates that submission. Keep a different report.
@@ -390,13 +427,13 @@ impl Office {
                     } else if kind == kind::BATCH {
                         Batch::read(nonce, &message).map(Submission::Browser)
                     } else {
-                        Report::read(nonce, &message).map(Submission::Game)
+                        Push::read(kind, nonce, &message).map(Submission::Push)
                     }
                 } else if let Some(mut pending) = client
                     .submission
                     .take_if(|pending| pending.nonce() == nonce)
                 {
-                    pending.add(nonce, &message).map(|()| pending)
+                    pending.add(&message).map(|()| pending)
                 } else {
                     Err(ERROR_INVALID.to_owned())
                 };
@@ -415,7 +452,7 @@ impl Office {
                     Err(error) => status(nonce, Err(error)),
                 }
             }
-            (Some(kind::VOICE), _) if client.voice.is_none() => {
+            (Some(kind::VOICE_START), _) if client.voice.is_none() => {
                 client.voice = Some(Voice::Starting {
                     stop_requested: false,
                 });
@@ -427,7 +464,7 @@ impl Office {
                 });
                 return;
             }
-            (Some(kind::VOICE), _) => {
+            (Some(kind::VOICE_START), _) => {
                 json!({key::TYPE: kind::VOICE, key::ERROR: "A recording is already in progress."})
             }
             (Some(kind::VOICE_STOP), _) => {
@@ -438,7 +475,7 @@ impl Office {
                 }
                 return;
             }
-            (Some(kind::REPORT | kind::BATCH | kind::FILE), _) => {
+            (Some(kind::BATCH | kind::FILE | push::TICKET | push::TODO | push::FILE), _) => {
                 let Some(nonce) = supplied.filter(|nonce| nonce.len() <= NONCE_LENGTH) else {
                     self.clients.remove(&id);
                     return;
@@ -518,7 +555,7 @@ fn floors(host: &dyn ReviewHost) -> Value {
 }
 
 /// The name of an office is the last folder of its path.
-fn office_name(path: &Path) -> String {
+pub(super) fn office_name(path: &Path) -> String {
     let name = path.file_name().unwrap_or(path.as_os_str());
     name.to_string_lossy().into_owned()
 }
@@ -565,21 +602,14 @@ fn accept_browser(
         .into_iter()
         .find(|floor| u64::from(floor.id.get()) == id && floor.path.to_string_lossy() == path)
         .ok_or(ERROR_FLOOR)?;
-    let ticket = host.create_ticket(floor.id, form, TicketSource::Browser(page))?;
+    let ticket = host.create_ticket(
+        floor.id,
+        form,
+        TicketSource::browser(page),
+        TicketOrigin::Browser,
+    )?;
     Ok(Created {
         ticket,
         office: office_name(&floor.path),
     })
-}
-
-/// A game names only its folder. It has no list of the offices to choose from.
-fn accept_report(host: &dyn ReviewHost, nonce: &str, report: Report) -> Value {
-    let path = Path::new(&report.path);
-    let Some(floor) = host.floors().into_iter().find(|floor| floor.path == path) else {
-        return json!({key::TYPE: kind::STATUS, "nonce": nonce, "status": result::CLOSED});
-    };
-    let (form, source) = report.into_ticket();
-    let ticket = host.create_ticket(floor.id, form, source);
-    let office = office_name(&floor.path);
-    status(nonce, ticket.map(|ticket| Created { ticket, office }))
 }

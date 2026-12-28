@@ -18,6 +18,7 @@ use office_core::todo::{Todo, TodoTree};
 use office_core::transcript::{MAIL_RECEIVED, RecordBody, ToolCall, ToolState, preview};
 
 use crate::agent::{Agent, Origin};
+use crate::hooks::Event as HookEvent;
 use crate::state::State;
 use crate::text;
 use crate::work::takes_work;
@@ -99,16 +100,19 @@ impl State {
         subject: String,
         form: MailForm,
         files: Vec<FileId>,
+        author: MailAuthor,
+        origin: &'static str,
     ) -> Result<MailId, String> {
         let name = self.name_of(to).ok_or(text::UNKNOWN_AGENT)?;
         self.check_attached(&form.attach, &files)
             .map_err(|error| error.to_string())?;
         let recipient = MailRecipient { id: to, name };
         let id = Arc::make_mut(&mut self.mails)
-            .send_user(subject, recipient, form, files, time::now())
+            .send_inbound(subject, recipient, form, files, author, time::now())
             .map_err(|error| error.to_string())?;
         self.settle_files();
         self.touch();
+        self.hook_mail(HookEvent::MailSent, id, origin);
         Ok(id)
     }
 
@@ -122,7 +126,7 @@ impl State {
     ) -> Result<MailId, String> {
         let name = self.name_of(agent).ok_or(text::UNKNOWN_AGENT)?;
         let author = MailAuthor::Agent { id: agent, name };
-        self.write_mail(author, target, form, files)
+        self.write_mail(author, target, form, files, "agent")
             .map_err(|error| error.to_string())
     }
 
@@ -132,8 +136,13 @@ impl State {
         target: MailTarget,
         mut form: MailForm,
         files: Vec<FileId>,
+        origin: &'static str,
     ) -> Result<MailId, MailError> {
         let sender = author.agent();
+        let event = match target {
+            MailTarget::New { .. } => HookEvent::MailSent,
+            MailTarget::Reply(_) => HookEvent::MailReplied,
+        };
         let hide = |text: &str| match sender.and_then(|id| self.agent(id)) {
             Some(agent) => agent.hide(text),
             None => text.to_owned(),
@@ -171,7 +180,19 @@ impl State {
         }
         self.settle_files();
         self.touch();
+        self.hook_mail(event, id, origin);
         Ok(id)
+    }
+
+    fn hook_mail(&mut self, event: HookEvent, id: MailId, origin: &'static str) {
+        let printer = self.view_printer();
+        if let Some(mail) = self.mails.get(id) {
+            let mut item = mail.json(&printer);
+            item["unread"] = serde_json::json!(mail.unread);
+            item["archived"] = serde_json::json!(mail.archived);
+            item["report"] = serde_json::json!(mail.report);
+            self.hook(event, origin, item);
+        }
     }
 
     /// The user must answer before the ticket goes on. The agent is free for the next one.
@@ -194,7 +215,7 @@ impl State {
     ) -> Result<MailId, String> {
         let topic = Topic::Ticket(ticket);
         let old = self.mails.about(topic).next_back();
-        let answered = old.filter(|mail| mail.last().author == MailAuthor::User);
+        let answered = old.filter(|mail| mail.last().author.is_inbound());
         let target = match (answered, self.tickets.get(ticket)) {
             (Some(mail), _) => MailTarget::Reply(mail.id),
             (None, Some(ticket)) => MailTarget::New {
@@ -216,8 +237,10 @@ impl State {
         id: MailId,
         form: MailForm,
         files: Vec<FileId>,
+        author: MailAuthor,
+        origin: &'static str,
     ) -> Result<(), MailError> {
-        self.write_mail(MailAuthor::User, MailTarget::Reply(id), form, files)?;
+        self.write_mail(author, MailTarget::Reply(id), form, files, origin)?;
         let mail = self.mails.get(id).map(Arc::clone);
         let mail = mail.ok_or(MailError::NotFound)?;
         if let Some(ticket) = mail.ticket().filter(|id| self.tickets.get(*id).is_some()) {
@@ -228,6 +251,7 @@ impl State {
                 self.notice(text::ticket_not_changed(ticket, &error));
             }
         }
+        self.log_tickets(origin);
         // It also starts an agent that failed before.
         let target = self
             .mail_target(&mail)
@@ -291,7 +315,7 @@ impl State {
             }
         }
         errors.into_iter().for_each(|error| self.notice(error));
-        self.log_tickets();
+        self.log_tickets("user");
         self.touch();
     }
 
@@ -358,8 +382,22 @@ impl State {
         let status = status.filter(|(_, status)| can_plan_again(*status));
 
         let first = mail.recipient.is_some() && mail.messages[0].waits;
-        let prompt =
-            text::mail_prompt(mail.id, first, author.map(|(_, name)| name), &chain, status);
+        let sender =
+            mail.messages
+                .iter()
+                .find(|message| message.waits)
+                .map_or("The user", |message| match &message.author {
+                    MailAuthor::External(label) => label.as_str(),
+                    _ => "The user",
+                });
+        let prompt = text::mail_prompt(
+            mail.id,
+            first,
+            sender,
+            author.map(|(_, name)| name),
+            &chain,
+            status,
+        );
         if let Err(error) = self.submit(id, &prompt, Origin::Event, None) {
             // The mail still waits.
             self.set_status(id, error);

@@ -102,7 +102,7 @@ fn default_ticket_field(state: &Value, ticket: usize, field: &str) -> Option<Val
             Some(json!(format!("Ticket {id}")))
         }
         "body" => Some(json!("")),
-        "source" => Some(json!("user")),
+        "source" => Some(json!(ticket::TicketSource::user())),
         "state" => Some(json!({"status": "new"})),
         _ => None,
     }
@@ -527,12 +527,7 @@ mod tests {
                 2,
                 "The new value is {\"status\":\"new\"}.",
             ),
-            (
-                "/tickets/1/source/browser/title",
-                json!(4),
-                2,
-                "Removed \"title\".",
-            ),
+            ("/tickets/1/source/url", json!(4), 2, "Removed \"url\"."),
             ("/tickets/1/created_at", json!("x"), 1, "Removed \"Two\"."),
             ("/tickets/1/id", json!(1), 1, "Removed \"Two\"."),
             ("/handler", json!("boss"), 2, "Removed \"handler\"."),

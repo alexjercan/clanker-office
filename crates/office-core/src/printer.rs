@@ -17,7 +17,7 @@ use crate::text::prefix;
 use crate::ticket::TicketList;
 
 pub const PRINTER_FILE: &str = "printer.json";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// In the state folder of the floor. It has the copies.
 pub const FILES_FOLDER: &str = "files";
 /// A file that nothing uses goes away after this time.
@@ -56,10 +56,8 @@ pub mod key {
 #[serde(rename_all = "snake_case")]
 pub enum FileOwner {
     User,
-    /// The user made it on a web page.
-    Browser,
-    /// The user made it in a game.
-    Game,
+    /// The name supplied by the source of a file.
+    Source(String),
     /// The name stays when the agent leaves.
     Agent {
         id: AgentId,
@@ -71,8 +69,7 @@ impl FileOwner {
     pub const fn id(&self) -> &'static str {
         match self {
             Self::User => "user",
-            Self::Browser => "browser",
-            Self::Game => "game",
+            Self::Source(_) => "external",
             Self::Agent { .. } => "agent",
         }
     }
@@ -80,8 +77,7 @@ impl FileOwner {
     pub fn label(&self) -> &str {
         match self {
             Self::User => "You",
-            Self::Browser => "Browser",
-            Self::Game => "Game",
+            Self::Source(name) => name,
             Self::Agent { name, .. } => name,
         }
     }
@@ -128,7 +124,7 @@ impl StoredFile {
     fn is_twin(&self, other: &Self) -> bool {
         let agent = |file: &Self| match file.owner {
             FileOwner::Agent { id, .. } => Some(id),
-            FileOwner::User | FileOwner::Browser | FileOwner::Game => None,
+            FileOwner::User | FileOwner::Source(_) => None,
         };
         agent(self).is_some()
             && agent(self) == agent(other)
@@ -254,13 +250,8 @@ pub struct FileList {
 impl FileList {
     /// Read a file. The error names the entry and the field.
     pub fn parse(data: &[u8]) -> Result<Self, String> {
+        json::check_version(data, VERSION)?;
         let file: PrinterFile = json::parse(data)?;
-        if file.version != VERSION {
-            return Err(format!(
-                "version: {} is not supported. Use {VERSION}.",
-                file.version
-            ));
-        }
         let mut last = None;
         for (index, entry) in file.files.iter().enumerate() {
             let error = |field: &str, problem: &str| {
@@ -275,6 +266,11 @@ impl FileList {
             }
             if entry.name.is_empty() {
                 return Err(error("name", "the text is empty"));
+            }
+            if let FileOwner::Source(name) = &entry.owner
+                && !crate::text::is_source_label(name)
+            {
+                return Err(error("owner.source", "invalid source label"));
             }
             let is_hash = entry.hash.len() == HASH_LENGTH
                 && entry.hash.bytes().all(|byte| byte.is_ascii_hexdigit());
@@ -416,7 +412,10 @@ impl FileView {
             key::NAME: file.name,
             key::PATH: self.path.display().to_string(),
             key::SIZE: file.size,
-            key::SOURCE: file.owner.id(),
+            key::SOURCE: match &file.owner {
+                FileOwner::Source(name) => name,
+                owner => owner.id(),
+            },
             key::ADDED: file.at,
         });
         if let FileOwner::Agent { id, name } = &file.owner {
@@ -564,7 +563,7 @@ pub(crate) mod tests {
     fn a_damaged_index_names_the_entry() {
         let good: Value = serde_json::from_slice(&list().to_json()).unwrap();
         for (path, value, error) in [
-            ("/version", json!(9), "version: 9 is not supported. Use 1."),
+            ("/version", json!(1), "version: 1 is not supported. Use 2."),
             (
                 "/last_id",
                 json!(1),

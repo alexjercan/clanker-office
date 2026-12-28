@@ -1,7 +1,8 @@
 //! The state of one floor. The floor holds it behind a mutex, so no function here waits or does I/O.
 //! Work that needs I/O is an `Effect`: the floor runs it after it released the lock.
 
-use std::collections::{BTreeMap, BTreeSet};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,7 +21,7 @@ use office_core::printer::{FileError, FileList, PrinterView};
 use office_core::settings::FloorSettings;
 use office_core::ticket::{TicketList, TicketsView};
 use office_core::time;
-use office_core::todo::{TodoChange, TodoError, TodoFile, TodoTree};
+use office_core::todo::{TodoChange, TodoError, TodoFile, TodoStatus, TodoTree};
 use office_core::transcript::{RecordBody, RecordId, ToolState, UnsavedRecords};
 use office_core::work::WorkRecord;
 use office_harnesses::protocol::OpenSession;
@@ -29,6 +30,7 @@ use tokio::task::JoinHandle;
 
 use crate::agent::Agent;
 use crate::files::Copied;
+use crate::hooks::{self, Event as HookEvent, Hook};
 use crate::mails::ReportsKey;
 use crate::store::settings_texts;
 use crate::text;
@@ -182,6 +184,7 @@ pub(crate) struct State {
     pub settings: FloorSettings,
     pub settings_problem: Option<String>,
     pub events: EventQueue,
+    hooks: VecDeque<Hook>,
     notices: Vec<String>,
     pub effects: Vec<Effect>,
     pub probes: Vec<ProbeKey>,
@@ -295,6 +298,7 @@ impl State {
             settings,
             settings_problem,
             events: EventQueue::default(),
+            hooks: VecDeque::new(),
             notices: Vec::new(),
             effects: Vec::new(),
             probes: Vec::new(),
@@ -397,7 +401,29 @@ impl State {
         }
     }
 
-    pub fn change_todos(&mut self, change: TodoChange) -> Result<Option<TodoId>, TodoError> {
+    pub fn change_todos(
+        &mut self,
+        change: TodoChange,
+        origin: &'static str,
+    ) -> Result<Option<TodoId>, TodoError> {
+        let created = matches!(change, TodoChange::Create { .. });
+        let mut removed_items = Vec::new();
+        let mut changed = None;
+        match &change {
+            TodoChange::Delete { id, .. } => {
+                removed_items.extend(
+                    self.todos
+                        .subtree(*id)
+                        .map(|todo| self.todos.json(todo, true)),
+                );
+            }
+            TodoChange::Update { id, .. } | TodoChange::Claim { id, .. } => {
+                if let Some(todo) = self.todos.get(*id) {
+                    changed = Some((*id, todo.record.clone()));
+                }
+            }
+            _ => {}
+        }
         let assignee = match &change {
             TodoChange::Create { fields, .. } | TodoChange::Update { fields, .. } => {
                 fields.assigned_to.flatten()
@@ -414,9 +440,51 @@ impl State {
         };
         let result = Arc::make_mut(&mut self.todos).apply(change)?;
         self.touch();
-        self.log_tickets();
+        self.log_tickets(origin);
+        for item in removed_items {
+            self.hook(HookEvent::TodoDeleted, origin, item);
+        }
+        let event_id = changed.as_ref().map(|(id, _)| *id).or(result);
+        if let Some(todo) = event_id.and_then(|id| self.todos.get(id)) {
+            if let Some((id, old)) = changed {
+                if todo.id() == id && todo.record != old {
+                    let event = if todo.record.status == TodoStatus::Completed
+                        && old.status != TodoStatus::Completed
+                    {
+                        HookEvent::TodoCompleted
+                    } else {
+                        HookEvent::TodoUpdated
+                    };
+                    self.hook(event, origin, self.todos.json(todo, true));
+                }
+            } else if created {
+                self.hook(HookEvent::TodoCreated, origin, self.todos.json(todo, true));
+            }
+        }
         self.drop_works(removed);
         Ok(result)
+    }
+
+    pub fn hook(&mut self, event: HookEvent, origin: &'static str, item: Value) {
+        if self.hooks.len() == hooks::QUEUE {
+            return;
+        }
+        self.hooks.push_back(Hook {
+            change: self.change,
+            event,
+            origin,
+            at: time::now(),
+            item,
+        });
+    }
+
+    pub fn take_hooks(&mut self) -> Vec<Hook> {
+        let saved = self
+            .hooks
+            .iter()
+            .take_while(|hook| hook.change <= self.saved_change)
+            .count();
+        self.hooks.drain(..saved).collect()
     }
 
     /// The to-dos on the disk.
@@ -545,6 +613,7 @@ impl State {
 
     /// The disk has the old state, so the to-dos, the tickets, the mails and the files go back to it.
     pub fn not_saved(&mut self, error: &str) {
+        self.hooks.clear();
         for mark in self.marks.values_mut() {
             mark.saved.get_or_insert(false);
         }
@@ -798,20 +867,36 @@ impl State {
 
     /// Put copies into the index. The result has their IDs in the same order. The entry of a repeated file stays,
     /// so its new copy has no entry then.
-    pub fn add_files(&mut self, new: &[Copied]) -> Vec<FileId> {
+    pub fn add_files(&mut self, new: &[Copied], keep: bool, origin: &'static str) -> Vec<FileId> {
         let files = Arc::make_mut(&mut self.files);
+        let mut added = Vec::new();
         let ids = new.iter().map(|Copied { file, lost }| {
             let twin = files.twin(file).map(|twin| twin.id);
             if let Some(twin) = twin.filter(|twin| Some(*twin) != *lost)
                 && files.renew(twin, file.at).is_ok()
             {
+                if keep {
+                    let _ = files.keep(twin, true, file.at);
+                }
                 return twin;
             }
-            files.add(file.clone());
-            file.id
+            let mut file = file.clone();
+            file.kept |= keep;
+            let id = file.id;
+            added.push(id);
+            files.add(file);
+            id
         });
         let ids = ids.collect();
         self.touch();
+        if !added.is_empty() {
+            let printer = self.view_printer();
+            for id in added {
+                if let Some(file) = printer.get(id) {
+                    self.hook(HookEvent::FileAdded, origin, file.detail_json());
+                }
+            }
+        }
         ids
     }
 
