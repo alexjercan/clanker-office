@@ -54,6 +54,19 @@ pub enum Event {
     Back,
 }
 
+/// The keys of the numbers from 1, in the top row and on the keypad.
+const NUMBER_KEYS: [[Key; 2]; 9] = [
+    [Key::KEY_ONE, Key::KEY_KP_1],
+    [Key::KEY_TWO, Key::KEY_KP_2],
+    [Key::KEY_THREE, Key::KEY_KP_3],
+    [Key::KEY_FOUR, Key::KEY_KP_4],
+    [Key::KEY_FIVE, Key::KEY_KP_5],
+    [Key::KEY_SIX, Key::KEY_KP_6],
+    [Key::KEY_SEVEN, Key::KEY_KP_7],
+    [Key::KEY_EIGHT, Key::KEY_KP_8],
+    [Key::KEY_NINE, Key::KEY_KP_9],
+];
+
 /// Keys that type text can share a frame. Any other key, such as Backspace or Ctrl+A, is a command.
 fn types_text(key: Key, modifiers: Modifiers) -> bool {
     let code = key as u32;
@@ -339,6 +352,13 @@ impl Input {
     /// Return and Keypad Enter do the same thing everywhere.
     pub fn enter(&self) -> bool {
         self.pressed(Key::KEY_ENTER) || self.pressed(Key::KEY_KP_ENTER)
+    }
+
+    /// The number key from 1 to 9 of this frame, without a modifier.
+    pub fn number(&self) -> Option<u8> {
+        let pressed = |keys: &[Key; 2]| keys.iter().any(|key| self.pressed(*key));
+        let index = NUMBER_KEYS.iter().position(pressed)?;
+        (!self.has_modifier()).then_some(index as u8 + 1)
     }
 
     /// The modifiers belong to the input of this frame. Their keys can have changed when a slow frame

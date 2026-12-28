@@ -81,6 +81,115 @@ fn the_elevator_opens_the_directory() {
     desktop.sees(&["Mira"]);
 }
 
+/// The visited floor is on top of the list, so the numbers have another order.
+fn three_floors() -> Desktop {
+    let floors = [
+        floor(3, "/projects/gamma", &["Otto"]),
+        alpha(),
+        floor(2, BETA, &["Mira"]),
+    ];
+    let mut desktop = Desktop::new(&floors);
+    desktop.office.add_closed(12, "/projects/delta");
+    for path in [PROJECT, BETA, "/projects/gamma"] {
+        desktop.office.set_folder(path, &[]);
+    }
+    desktop.open_door();
+    desktop
+}
+
+#[test]
+fn the_number_of_a_floor_enters_it() {
+    let mut desktop = three_floors();
+    let start = desktop.active_floor();
+    // No floor has these numbers.
+    for key in [Key::KEY_FOUR, Key::KEY_NINE, Key::KEY_ZERO] {
+        desktop.key(key);
+        assert!(desktop.app.directory().is_some());
+    }
+    desktop.key_with(
+        Key::KEY_TWO,
+        Modifiers {
+            control: true,
+            ..Modifiers::default()
+        },
+    );
+    assert!(desktop.app.directory().is_some());
+    assert_eq!(desktop.active_floor(), start);
+    for (key, number) in [
+        (Key::KEY_TWO, 2),
+        (Key::KEY_KP_3, 3),
+        (Key::KEY_ONE, 1),
+        // The open floor only closes the window.
+        (Key::KEY_ONE, 1),
+    ] {
+        if desktop.app.directory().is_none() {
+            desktop.open_door();
+        }
+        desktop.key(key);
+        assert_eq!(desktop.active_floor(), Some(number));
+        assert!(desktop.app.directory().is_none());
+        // The room does not get the key.
+        assert!(desktop.app.computer().is_none());
+    }
+
+    // The folder browser has no use for the numbers.
+    desktop.open_door();
+    desktop.key(Key::KEY_TAB);
+    desktop.key(Key::KEY_TWO);
+    assert_eq!(desktop.active_floor(), Some(2));
+}
+
+#[test]
+fn a_number_in_the_path_or_in_the_question_enters_nothing() {
+    let mut desktop = three_floors();
+    let start = desktop.active_floor();
+    desktop.press("Path", "");
+    let key = Key::KEY_TWO;
+    let modifiers = Modifiers::default();
+    desktop.app.ui.input.push(Event::Key { key, modifiers });
+    desktop.write("2");
+    let path = desktop.app.directory().unwrap().path();
+    assert!(path.to_string_lossy().contains('2'), "{path:?}");
+    desktop.press("Recent", "beta");
+    desktop.press("Evict...", "");
+    desktop.key(Key::KEY_ONE);
+    desktop.sees(&["Evict beta?"]);
+    assert_eq!(desktop.active_floor(), start);
+}
+
+#[test]
+fn a_double_click_enters_a_floor() {
+    let mut desktop = three_floors();
+    let start = desktop.active_floor();
+    // Two slow clicks, and fast clicks on two floors.
+    desktop.press("Recent", "beta");
+    desktop.wait(0.5);
+    desktop.press("Recent", "beta");
+    desktop.press("Recent", "alpha");
+    desktop.press("Recent", "beta");
+    assert_eq!(desktop.active_floor(), start);
+    assert!(desktop.app.directory().is_some());
+    desktop.press("Recent", "beta");
+    assert_eq!(desktop.active_floor(), Some(2));
+    assert!(desktop.app.directory().is_none() && desktop.app.computer().is_none());
+}
+
+#[test]
+fn a_floor_without_its_folder_says_why() {
+    let mut desktop = three_floors();
+    desktop.office.add_closed(7, "/projects/gone");
+    desktop.frame();
+    desktop.key(Key::KEY_SEVEN);
+    desktop.sees(&["This folder does not exist."]);
+    assert!(
+        desktop
+            .office
+            .opened()
+            .iter()
+            .all(|path| path != Path::new("/projects/gone"))
+    );
+}
+
 #[test]
 fn a_floor_shows_its_work_and_its_question() {
     let (first, second) = (alpha(), floor(2, BETA, &["Mira", "Otto"]));

@@ -27,6 +27,8 @@ const MARK_WIDTH: i32 = 3;
 /// The lamp of a floor that works, in borders.
 const LAMP: (i32, i32) = (5, 3);
 const LAMP_GLOW: f32 = 0.35;
+/// The longest time between the two clicks of a double click, in seconds.
+const DOUBLE_CLICK: f64 = 0.4;
 
 const CASE_LABEL: &str = "OFFICE BUILDING DIRECTORY";
 const TITLE_START: &str = "Building Directory";
@@ -84,6 +86,8 @@ pub struct Directory {
     side: Side,
     recent_scroll: i32,
     recent_drag: Drag,
+    /// The project and the time of the last click in the list.
+    last_click: Option<(FloorId, f64)>,
     confirms: bool,
     /// The question told the user about work.
     warned: bool,
@@ -144,6 +148,7 @@ impl Directory {
             },
             recent_scroll: 0,
             recent_drag: Drag::default(),
+            last_click: None,
             confirms: false,
             warned: false,
             notice: None,
@@ -250,6 +255,7 @@ impl Directory {
 
         let area = Rect::new(content.x, y, width, bottom - y);
         let next_recent = self.draw_recent(ui, &recent, area, recent_keys);
+        let is_double = self.is_double_click(ui, &recent, next_recent);
         let up_width = ui.button_width(UP) as f32;
         let parent = self.path.parent().map(Path::to_owned);
         let place = Rect::new(pane, y, up_width, button);
@@ -302,6 +308,22 @@ impl Directory {
         if closes && active.is_some() {
             return Some(Choice::Close);
         }
+        // The number of a floor enters it at once.
+        let number = ui.input.number().filter(|_| accept && !typing && !asked);
+        let direct = number
+            .and_then(|number| {
+                let mut entries = recent.iter();
+                entries.position(|entry| entry.floor.get() == u32::from(number))
+            })
+            .or(next_recent.filter(|_| is_double));
+        if let Some(entry) = direct.map(|index| &recent[index]) {
+            self.side = Side::Recent;
+            if entry.path != self.path {
+                self.go_to(office, entry.path.clone());
+                self.take_contents();
+            }
+            return self.enter();
+        }
         goes_up |= accept && !typing && ui.input.step(Key::KEY_BACKSPACE);
         if let Some(parent) = parent.filter(|_| goes_up) {
             self.side = Side::Folders;
@@ -313,15 +335,33 @@ impl Directory {
             self.side = Side::Recent;
             self.go_to(office, recent[index].path.clone());
         } else if enters {
-            if !self.path.is_absolute() {
-                self.notice = Some(NOT_ABSOLUTE);
-            } else if self.contents == Some(FolderContents::Missing) {
-                self.notice = Some(MISSING);
-            } else {
-                return Some(Choice::Enter(self.path.clone()));
-            }
+            return self.enter();
         }
         None
+    }
+
+    /// The choice opens, or the footer says why not.
+    fn enter(&mut self) -> Option<Choice> {
+        if !self.path.is_absolute() {
+            self.notice = Some(NOT_ABSOLUTE);
+        } else if self.contents == Some(FolderContents::Missing) {
+            self.notice = Some(MISSING);
+        } else {
+            return Some(Choice::Enter(self.path.clone()));
+        }
+        None
+    }
+
+    /// The second fast click on the same project.
+    fn is_double_click(&mut self, ui: &Ui, recent: &[FloorEntry], clicked: Option<usize>) -> bool {
+        if !ui.input.clicked() {
+            return false;
+        }
+        let elapsed = ui.clock.elapsed;
+        let click = clicked.map(|index| (recent[index].floor, elapsed));
+        let last = std::mem::replace(&mut self.last_click, click);
+        last.zip(click)
+            .is_some_and(|(last, click)| last.0 == click.0 && click.1 - last.1 <= DOUBLE_CLICK)
     }
 
     fn draw_card(ui: &mut Ui, card: Rect, entry: &FloorEntry, chosen: bool) {

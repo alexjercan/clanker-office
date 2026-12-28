@@ -126,6 +126,23 @@ fn the_directory_shows_the_work_and_the_question_of_another_floor() {
 }
 
 #[test]
+fn a_double_click_and_a_number_enter_a_floor() {
+    let (_world, mut screen, _app) = two_floors(&[]);
+    open_directory(&screen);
+    screen.click(SECOND_RECENT);
+    screen.click(SECOND_RECENT);
+    screen.find_window("beta - Office");
+    screen.wait_room();
+    // The other floor is on top now, but the numbers stay.
+    for (key, title) in [("1", TITLE), ("KP_2", "beta - Office"), ("1", TITLE)] {
+        open_directory(&screen);
+        screen.key(key);
+        screen.find_window(title);
+        screen.wait_room();
+    }
+}
+
+#[test]
 fn an_eviction_ends_all_work_of_its_floor_only() {
     let (mut world, mut screen, mut app) = two_floors(&[]);
     send(&screen, 1, "Hello");

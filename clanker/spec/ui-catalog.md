@@ -1128,7 +1128,9 @@ Window from the door.
 | ![directory, warm-amber](screenshots/directory-warm-amber.png) | ![directory, phosphor-green](screenshots/directory-phosphor-green.png) | ![directory, retro-90s](screenshots/directory-retro-90s.png) |
 
 - **RECENT OFFICES** at the left: cards with a floor number `F<n>`, the folder
-  name, and the path. The newest office has the highest floor and is on top.
+  name, and the path. The last visited office is on top. A floor keeps its number.
+- The keys `1` to `9`, also on the keypad, enter the floor with this number at
+  once. A double click on a card does the same.
 - **OPEN ANOTHER FOLDER** at the right: Up, a path field ("/path/to/project"), and
   the subfolders ("No subfolders").
 - The heading of the active side has the `heading` color.
@@ -1187,7 +1189,9 @@ Other texts: "No recent offices yet.", "The path must start at the root folder."
 
 Keys: Tab changes the side, Up and Down move, Right enters a folder, Backspace
 goes up when no field has the focus, Enter opens the office, Escape is Keep or
-closes the window. During the evict question, Enter does nothing.
+closes the window. `1` to `9` enter the floor with this number, but not while the
+path field has the focus. A number without a floor does nothing. During the evict
+question, Enter and the numbers do nothing.
 
 ## 8. Clock settings
 
@@ -1466,6 +1470,8 @@ with the kind and the number, for example `Todo #33`. It uses one column more th
 | List of files | Up, Down, Enter, Tab, Escape | Move, insert, close the list only |
 | Ticket form, reply | Ctrl+V with an image, or a drop of files | Attach the files and insert them |
 | Directory | Tab, Right, Backspace, Enter | Change side, enter a folder, go up, open |
+| Directory | `1` to `9` | Enter the floor with this number |
+| Directory | Double click on a recent office | Enter this floor |
 | Text | Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V | Select all, copy, cut, paste |
 | Text | Left, Right, with Ctrl | Move by character, by word |
 | Text | Home, End, with Ctrl | Start or end of the line, of the text |

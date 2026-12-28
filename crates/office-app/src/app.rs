@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use office_core::agent::{DESK_COUNT, Desk};
+use office_core::agent::Desk;
 use office_core::api::{
     AgentView, CloseResult, FloorApi, FloorView, OfficeApi, OpenState, SettingsApi,
 };
@@ -16,7 +16,6 @@ use office_sim::cues::{Cue, OpenWindows, Pointer, RoomCues};
 use office_sim::map::{PropKind, RoomMap, View};
 use office_sim::sim::{Gathering, Sim};
 
-use crate::input::Key;
 use crate::mailbox::{MailLook, Mailbox};
 use crate::room::{Nameplates, Room, Target};
 use crate::start::{Decision, Opening};
@@ -39,17 +38,6 @@ use crate::ui::tooltip::{Facts, Tooltip};
 use crate::ui::{Screen, Ui};
 
 const TITLE: &str = "Office";
-/// The number of a desk opens its computer.
-const DESK_KEYS: [[Key; 2]; DESK_COUNT as usize] = [
-    [Key::KEY_ONE, Key::KEY_KP_1],
-    [Key::KEY_TWO, Key::KEY_KP_2],
-    [Key::KEY_THREE, Key::KEY_KP_3],
-    [Key::KEY_FOUR, Key::KEY_KP_4],
-    [Key::KEY_FIVE, Key::KEY_KP_5],
-    [Key::KEY_SIX, Key::KEY_KP_6],
-    [Key::KEY_SEVEN, Key::KEY_KP_7],
-    [Key::KEY_EIGHT, Key::KEY_KP_8],
-];
 
 /// A live project.
 struct Floor {
@@ -718,15 +706,11 @@ impl App {
 
     /// The number of a desk opens its computer. An open window or bubble gets the keys instead.
     fn handle_keys(&mut self, floor: &mut Floor) {
-        let input = &self.ui.input;
         let has_window = self.has_start_window() || floor.has_window() || floor.bubble.is_some();
-        if has_window || input.has_modifier() {
+        if has_window {
             return;
         }
-        let pressed = |keys: &[Key; 2]| keys.iter().any(|key| input.pressed(*key));
-        let index = DESK_KEYS.iter().position(pressed);
-        let desk = index.and_then(|index| Desk::new(index as u8 + 1));
-        if let Some(desk) = desk {
+        if let Some(desk) = self.ui.input.number().and_then(Desk::new) {
             floor.open_computer(desk, &*self.settings, self.ui.clock.elapsed);
         }
     }
