@@ -1,5 +1,6 @@
-//! Open files with the default application of the desktop.
+//! Open files and web pages with the default application of the desktop.
 
+use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 
@@ -11,6 +12,9 @@ const OPENER: &str = "The Windows shell";
 const OPENER: &str = "xdg-open";
 
 const FAILED: &str = "Could not open the file in its default application.";
+const PAGE_FAILED: &str = "Could not open the page in the browser.";
+/// Another address could start a program.
+const PAGE_START: &str = "https://";
 
 /// It starts the applications, and it collects their problems.
 #[derive(Debug)]
@@ -27,11 +31,11 @@ impl Default for Desktop {
 
 /// Wait until the program ends.
 #[cfg(not(windows))]
-fn start(program: &str, path: &Path) -> Result<(), String> {
+fn start(program: &str, target: &OsStr) -> Result<(), String> {
     use office_harnesses::environment::Environment;
     use std::process::{Command, Stdio};
     let status = Command::new(program)
-        .arg(path)
+        .arg(target)
         .env_clear()
         .envs(Environment::inherit().iter())
         .stdin(Stdio::null())
@@ -47,20 +51,20 @@ fn start(program: &str, path: &Path) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn start(program: &str, path: &Path) -> Result<(), String> {
+fn start(program: &str, target: &OsStr) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     /// Larger results are good.
     const LAST_ERROR: usize = 32;
-    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    // SAFETY: the path has a zero at its end. The other pointers can be null.
+    let target: Vec<u16> = target.encode_wide().chain([0]).collect();
+    // SAFETY: the target has a zero at its end. The other pointers can be null.
     let result = unsafe {
         ShellExecuteW(
             null_mut(),
             null(),
-            path.as_ptr(),
+            target.as_ptr(),
             null(),
             null(),
             SW_SHOWNORMAL,
@@ -94,8 +98,25 @@ impl Desktop {
             if !path.is_absolute() || !path.exists() {
                 return fail(&format!("There is no file {}.", path.display()));
             }
-            if let Err(reason) = start(&program, &path) {
+            if let Err(reason) = start(&program, path.as_os_str()) {
                 fail(&reason);
+            }
+        });
+    }
+
+    /// Open a web page, and do not wait for the browser.
+    pub fn browse(&self, address: &str) {
+        let problems = self.problems.0.clone();
+        let (program, address) = (self.program.clone(), address.to_owned());
+        std::thread::spawn(move || {
+            let result = if address.starts_with(PAGE_START) {
+                start(&program, OsStr::new(&address))
+            } else {
+                Err(format!("{address} is not a web page."))
+            };
+            if let Err(reason) = result {
+                // The receiver is gone only at the end of the app.
+                let _ = problems.send(format!("{PAGE_FAILED} {reason}"));
             }
         });
     }
@@ -127,6 +148,16 @@ mod tests {
         );
         desktop.open(Path::new("relative"));
         assert!(problem(&desktop).starts_with(FAILED));
+    }
+
+    #[test]
+    fn only_a_web_page_opens_in_the_browser() {
+        let desktop = Desktop::new("true");
+        desktop.browse("file:///etc/passwd");
+        assert_eq!(
+            problem(&desktop),
+            format!("{PAGE_FAILED} file:///etc/passwd is not a web page.")
+        );
     }
 
     #[cfg(unix)]

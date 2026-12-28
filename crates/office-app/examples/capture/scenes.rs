@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use office_app::input::Key;
 use office_app::ui::clock::Phases;
+use office_app::ui::prop::Page;
 use office_core::agent::{Avatar, Away, AwayReason, ProcessState, TurnState};
 use office_core::harness::{AgentConfig, Harness};
 use office_core::ids::{FloorId, JobId, QuestionId};
@@ -97,6 +98,8 @@ pub enum Step {
     Click(f32, f32),
     /// A click on a prop of the room that opens a window.
     Open(f32, f32),
+    /// Open a window that no prop of this branch opens.
+    Show(fn() -> Page),
     /// Move the pointer.
     Point(f32, f32),
     Key(Key),

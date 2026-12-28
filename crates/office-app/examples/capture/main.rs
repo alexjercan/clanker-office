@@ -23,6 +23,7 @@ mod rack;
 mod refs;
 mod scenes;
 mod settings;
+mod station;
 mod tickets;
 mod whiteboard;
 mod work;
@@ -74,6 +75,7 @@ use crate::rack::RACK_SCENES;
 use crate::refs::REFERENCE_SCENES;
 use crate::scenes::{NEW_SCENES, Pose, SCENES, Scene, Stage, Stand, Step};
 use crate::settings::{SETTINGS_ERRORS, SETTINGS_SCENES};
+use crate::station::STATION_SCENES;
 use crate::tickets::{TICKET_ROOMS, TICKET_SCENES};
 use crate::whiteboard::{TAG_SCENES, WHITEBOARD_SCENES};
 use crate::work::WORK_SCENES;
@@ -523,6 +525,7 @@ impl<'a> Shot<'a> {
                         ..Poll::default()
                     });
                 }
+                Step::Show(page) => self.app.show(page()),
                 Step::Wait(seconds) => self.time += seconds,
                 Step::Reveal(name) => self.reveal(studio, name),
                 Step::Wheel(wheel) => self.app.ui.input.add(Poll {
@@ -763,6 +766,7 @@ fn all_scenes() -> impl Iterator<Item = &'static Scene> {
         .chain(BACK_SCENES)
         .chain(REFERENCE_SCENES)
         .chain(FEEDBACK_SCENES)
+        .chain(STATION_SCENES)
         .chain(WORK_SCENES)
         .chain(DEPTH_SCENES)
         .chain(FLOOR_SCENES)
@@ -818,6 +822,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             .chain(BACK_SCENES)
             .chain(REFERENCE_SCENES)
             .chain(FEEDBACK_SCENES)
+            .chain(STATION_SCENES)
+            // The rack of version 1 has no commands.
+            .chain(RACK_SCENES)
             .chain(WORK_SCENES)
             .chain(DEPTH_SCENES)
             .chain(FLOOR_SCENES)

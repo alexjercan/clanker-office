@@ -24,6 +24,8 @@ pub enum Shape {
     Grow { rows: usize },
     /// Several lines in an area of a fixed height.
     Area { height: i32 },
+    /// The same with less space above the first line.
+    Compact { height: i32 },
 }
 
 /// The rows of a text in a width.
@@ -60,15 +62,19 @@ impl Layout {
             Shape::Line { .. } => 1,
             Shape::Grow { rows } => rows,
             Shape::Area { height } => 1 + ((height - FIELD_HEIGHT).max(0) / ui.line) as usize,
+            Shape::Compact { height } => {
+                1 + ((height - ui.button_height()).max(0) / ui.line) as usize
+            }
         };
         self.visible = self.rows.len().clamp(1, limit);
         let more = (self.visible as i32 - 1) * ui.line;
         let height = match shape {
-            Shape::Line { height } | Shape::Area { height } => height,
+            Shape::Line { height } | Shape::Area { height } | Shape::Compact { height } => height,
             Shape::Grow { .. } => FIELD_HEIGHT + more,
         };
         self.first_height = match shape {
             Shape::Area { height } => height.clamp(1, FIELD_HEIGHT),
+            Shape::Compact { height } => height.clamp(1, ui.button_height()),
             Shape::Line { .. } | Shape::Grow { .. } => height - more,
         };
         let y = if matches!(shape, Shape::Grow { .. }) {

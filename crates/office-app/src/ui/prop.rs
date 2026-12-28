@@ -5,9 +5,11 @@ use office_core::ids::{AgentId, FileId, JobId, MailId, TicketId, TodoId};
 use office_sim::sim::Sim;
 
 use super::canvas::Rect;
+use super::command::Form;
 use super::computer::{Place, Seat};
 use super::controls::ButtonKind;
 use super::files::{self, Files};
+use super::git::Git;
 use super::inspector::Inspector;
 use super::jobs::Jobs;
 use super::lounge::Lounge;
@@ -15,6 +17,7 @@ use super::mails::{self, Mails};
 use super::refs::Reference;
 use super::tickets::{self, Tickets};
 use super::todos::{self, Board, UNSAVED};
+use super::utilization::Utilization;
 use super::work::Work;
 use super::{GAP, Ui};
 use crate::input::Key;
@@ -30,6 +33,8 @@ const LOUNGE: &str = "OFFICE LOUNGE TERMINAL";
 const MACHINE: &str = "MACHINE";
 const TICKETS: &str = "TICKETS";
 const MAIL: &str = "MAIL";
+const UTILIZATION: &str = "UTILIZATION";
+const GIT: &str = "GIT";
 /// The names of the windows on the button that goes back.
 const BACK_SIGN: &str = "<";
 const TO_WHITEBOARD: &str = "Whiteboard";
@@ -118,6 +123,8 @@ pub struct Memory {
     pub mails: Mails,
     pub printer: Files,
     pub work: Work,
+    /// The open form of the server rack.
+    pub command: Option<Form>,
 }
 
 #[derive(Debug)]
@@ -129,6 +136,8 @@ pub enum Page {
     Tickets,
     Mail,
     Machine(Box<Inspector>),
+    Utilization(Utilization),
+    Git(Box<Git>),
 }
 
 impl Page {
@@ -141,6 +150,8 @@ impl Page {
             Self::Tickets => TICKETS,
             Self::Mail => MAIL,
             Self::Machine(_) => MACHINE,
+            Self::Utilization(_) => UTILIZATION,
+            Self::Git(_) => GIT,
         }
     }
 }
@@ -174,8 +185,7 @@ impl From<Reference> for Go {
     }
 }
 
-/// A window before the open one, as the user left it. The machines and the server rack have no links to
-/// another window.
+/// A window before the open one, as the user left it. The other windows have no links to another window.
 #[derive(Debug)]
 enum Stop {
     Whiteboard(Box<todos::View>),
@@ -205,7 +215,9 @@ impl Stop {
             Page::Tickets => Self::Tickets(Box::new(memory.tickets.leave())),
             Page::Mail => Self::Mail(Box::new(memory.mails.leave())),
             Page::CoffeeTable => Self::CoffeeTable,
-            Page::ServerRack(_) | Page::Machine(_) => return None,
+            Page::ServerRack(_) | Page::Machine(_) | Page::Utilization(_) | Page::Git(_) => {
+                return None;
+            }
         })
     }
 
@@ -344,7 +356,9 @@ impl Prop {
             Page::Printer => TO_PRINTER.to_owned(),
             Page::Mail => TO_MAIL.to_owned(),
             Page::CoffeeTable => TO_COFFEE_TABLE.to_owned(),
-            Page::ServerRack(_) | Page::Machine(_) => self.page.label().to_owned(),
+            Page::ServerRack(_) | Page::Machine(_) | Page::Utilization(_) | Page::Git(_) => {
+                self.page.label().to_owned()
+            }
         }
     }
 
@@ -376,11 +390,13 @@ impl Prop {
         let mut goes_back = accept && ui.input.pressed(Key::KEY_ESCAPE);
         if goes_back {
             // Escape answers an open question first.
-            goes_back = match self.page {
+            goes_back = match &mut self.page {
                 Page::Whiteboard => !memory.board.keep(),
                 Page::Tickets => !memory.tickets.keep(),
                 Page::Mail => !memory.mails.keep(),
                 Page::Printer => !memory.printer.keep(),
+                Page::ServerRack(jobs) => !jobs.keep(&mut memory.command),
+                Page::Git(git) => !git.keep(),
                 _ => true,
             };
         }
@@ -433,11 +449,13 @@ impl Prop {
         match &mut self.page {
             Page::Whiteboard => memory.board.update(ui, frame),
             Page::Printer => memory.printer.update(ui, frame),
-            Page::ServerRack(jobs) => jobs.update(ui, frame),
+            Page::ServerRack(jobs) => jobs.update(ui, frame, &mut memory.command),
             Page::CoffeeTable => memory.lounge.update(ui, frame),
             Page::Tickets => memory.tickets.update(ui, frame),
             Page::Mail => memory.mails.update(ui, frame),
             Page::Machine(inspector) => stays = inspector.update(ui, frame),
+            Page::Utilization(utilization) => utilization.update(ui, frame),
+            Page::Git(git) => git.update(ui, frame),
         }
         go = go.or(ui.follows.take().map(Go::from));
         self.message.draw(ui, line);

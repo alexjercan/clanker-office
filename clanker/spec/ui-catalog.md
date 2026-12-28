@@ -48,6 +48,8 @@ Related documents:
 15. [Work](#15-work)
 16. [Mic](#16-mic)
 17. [Bug report](#17-bug-report)
+18. [Utilization](#18-utilization)
+19. [Git](#19-git)
 
 ## 1. Main room
 
@@ -1009,16 +1011,22 @@ A running job with its live output, and a failed job.
 | --- | --- | --- |
 | ![rack, warm-amber](screenshots/rack-warm-amber.png) | ![rack, phosphor-green](screenshots/rack-phosphor-green.png) | ![rack, retro-90s](screenshots/rack-retro-90s.png) |
 
-The title is "Background jobs: N active, M finished". Active jobs are first. In
+The left side has two parts: Commands (section 5.1) and, below them, the jobs of the agents. The pictures
+of version 1 show the jobs without the commands. The pictures of version 2 are
+`target/captures/v2/v2-rack-*.png`.
+
+The title of the jobs is "Background jobs: N active, M finished". Active jobs are first. In
 each part the last start is first. A row has a 6-pixel state dot, the owner, the
 state, the duration, the command, the start time, and a danger button: Stop for
 an active job, or MULTIPLICATION SIGN and "Delete" for a finished one.
 
-- States: running, stopping, timing out, finishing, done, stopped, timed out,
-  terminated, failed.
+- States: queued, "waits for X", starting, running, stopping, timing out, finishing, done,
+  stopped, timed out, terminated, failed. A queued job shows the time since it got its place in the
+  queue.
 - Durations: `2.8s` below a minute, `5m 00s` below an hour, then `1h 05m`.
 - The right side has "Name, job #N state duration, exit code X", "Started ...,
-  ended ...", the command (maximum one third of the height), and the output.
+  ended ...", the description (maximum 3 rows), the command (maximum one third of the height), and
+  the output. A queued job has "Queued ...".
 - The output follows the end while the view is at the end. Scroll up to stop
   this, and scroll to the end to start it again.
 - If the start of the output is gone: "(The start of the output is not
@@ -1061,6 +1069,26 @@ Pointer over Delete of a finished job.
 | Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
 | --- | --- | --- |
 | ![rack-delete-hover, warm-amber](screenshots/rack-delete-hover-warm-amber.png) | ![rack-delete-hover, phosphor-green](screenshots/rack-delete-hover-phosphor-green.png) | ![rack-delete-hover, retro-90s](screenshots/rack-delete-hover-retro-90s.png) |
+
+### 5.1 Commands
+
+New in v2. Sources: `ui/jobs.rs` and `ui/command.rs`. The user saves commands for the project, and
+starts and stops them. 4 rows are visible, or 2 in a low window.
+
+- A row has the state dot, the name, the state at the right if it is not running, and a button with only
+  an icon: a green triangle starts the command, and a red square stops it.
+- The right side shows the selected command: name, description, Load, Priority, Timeout, Status, Time,
+  the command after `$`, and the output. Edit is at the bottom right.
+- After an edit, `$` shows the new command. A job that runs shows the command of its start until its end.
+- After its end, a command keeps its status and its output until the next start.
+- "+ Add" and Edit open the form on the complete right side: Name, Description, Command, Folder, then
+  Load, GPU, Priority and Timeout in one row. Each label is above its box.
+- Save needs a name, a description and a command. An error of the engine is at the bottom, and the
+  form stays open. An exclusive command must have a timeout.
+- "Delete..." is disabled while the command runs. It asks "Delete X?".
+- Another row or "+ Add" does not drop changes: "Save or cancel your changes first.". The form keeps
+  its text if the window closes.
+- Escape closes an open list, then the question, then the form, then the window.
 
 ## 6. Coffee table
 
@@ -1911,3 +1939,53 @@ windows of a floor. It does not open over the Building Directory, or while a flo
   of an error, the text can go alone.
 - Cancel and Escape drop the report. The windows behind it are as before, but a recording in one of
   them ends when the report opens. A click outside does nothing.
+
+## 18. Utilization
+
+New in v2. Source: `ui/utilization.rs`. Case label: "UTILIZATION". A click on the TV
+in the lounge opens it. The pictures are
+`target/captures/v2/v2-use*.png`.
+
+- **Left side:** CPU, RAM, GPU and VRAM with a value and a bar. The green part of a bar is this project,
+  and the other part is the rest of the computer. If the computer does not tell the part of the
+  project, the blocks are hollow. Without a GPU, the two rows have an empty bar and "Unavailable".
+- **Disk:** the size of the project with a bar and a row for each part: "Build output", "Work copies",
+  "Project files", "Printer files" and "Office state". The scan starts when the window opens. "Scan
+  disk" starts it again, and is disabled while a scan runs. A `>` before the size means that the scan
+  could not read everything.
+- **Processes:** the agents, jobs and commands with CPU, RAM and GPU, the busiest first. An agent and a
+  command have their names, and a job of an agent has its description. A `-` is a value that the
+  computer does not tell. A `>` before the RAM means that the system did not show all processes.
+
+## 19. Git
+
+New in v2. Sources: `ui/git.rs` and `ui/graph.rs`. Case label: "GIT". A click on the Git station
+opens it. This is the only window with the words of Git. The pictures are `target/captures/v2/v2-git*.png`. Only the user can use Sync and Push.
+
+**Commits.** The window reads the commits again 2 seconds after the last answer. It starts with 200
+commits, and the end of the list reads 200 more.
+
+- A row has the graph, the names of branches and tags, the title, the author, the short ID and the
+  time. Commits that are not on the remote have a brighter row, a mark at the left and a hollow node.
+- Below the list is the selected commit: title, Commit, Author, Date, and the changed files with `+41 -6`
+  or "binary". It has no text of the changes. In a low window, a click opens the commit alone, with
+  `< Commits`.
+- A click on an ID copies the complete one, in the list and in the details. A click on the title in the details
+  copies the title.
+- Sync gets the commits of the remote. Push asks first: "Push master to origin/master?" with the commit
+  and the complete address. A long address has more rows. Push is disabled if there is nothing to push.
+  Both buttons are disabled without an upstream branch.
+- An error is at the bottom. Without an upstream branch it is "master has no upstream branch",
+  without a branch "HEAD is not on a branch", and for an upstream branch that is not known yet
+  "origin/master is not on this computer".
+- If the project has no repository, the window shows only X and "The project folder is not in a Git
+  repository.".
+
+**GitHub.** The window asks GitHub when the tab opens the first time, and after Refresh.
+
+- "Pull requests" with the state of the checks, the title, the author and the branch. CI with the state,
+  the name, the branch and the duration. Releases with the tag, the title and the date.
+- A click on a row opens its page in the browser. Only `https` addresses open.
+- A row without an address is not a link.
+- If it does not work: "GitHub is not connected" with the reason. If only a refresh fails, the old lists
+  stay and the error is at the bottom.

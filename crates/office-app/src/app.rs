@@ -37,6 +37,7 @@ use crate::ui::prop::{Memory, Next, Page, Prop};
 use crate::ui::settings::{self, Settings};
 use crate::ui::toast::Toasts;
 use crate::ui::tooltip::{Facts, Tooltip};
+use crate::ui::utilization::Utilization;
 use crate::ui::{Screen, Ui};
 
 const TITLE: &str = "Office";
@@ -367,6 +368,14 @@ impl App {
 
     pub fn approval(&self) -> Option<&Approval> {
         self.floors.get(&self.active?)?.approval.as_ref()
+    }
+
+    /// Open a window of the active floor in place of the open one.
+    pub fn show(&mut self, page: Page) {
+        let floor = self.active.and_then(|active| self.floors.get_mut(&active));
+        if let Some(floor) = floor {
+            floor.prop = Some(Prop::open(page));
+        }
     }
 
     pub fn prop(&self) -> Option<&Prop> {
@@ -868,8 +877,10 @@ impl App {
                     // The same click must not use a control of the window.
                     self.ui.accept = false;
                 }
-                // Their windows come with the next change.
-                PropKind::Tv | PropKind::GitStation => {}
+                PropKind::Tv => {
+                    floor.prop = Some(Prop::open(Page::Utilization(Utilization::default())));
+                }
+                PropKind::GitStation => floor.prop = Some(Prop::open(Page::Git(Box::default()))),
                 PropKind::Fridge
                 | PropKind::Kitchenette(_)
                 | PropKind::SnackMachine

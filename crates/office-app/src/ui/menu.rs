@@ -36,6 +36,7 @@ struct Item<'a> {
     name: &'a str,
     text: String,
     chosen: bool,
+    enabled: bool,
 }
 
 /// What the pointer did in an open list.
@@ -55,10 +56,38 @@ impl Menu {
                 name,
                 text: (*name).to_owned(),
                 chosen: false,
+                enabled: true,
             })
             .collect();
         let touch = self.draw(ui, &items, ROWS, place, screen);
         let leaves = (ui.input.clicked() && !touch.over_bar) || ui.input.pressed(Key::KEY_ESCAPE);
+        Answer {
+            picked: touch.picked,
+            closes: ui.accept && leaves,
+        }
+    }
+
+    /// The same with the value of now, and with a state for each name. A disabled name takes no click.
+    pub fn update_some(
+        &mut self,
+        ui: &mut Ui,
+        names: &[(&str, bool)],
+        value: &str,
+        place: Rect,
+        screen: Rect,
+    ) -> Answer {
+        let items: Vec<_> = names
+            .iter()
+            .map(|&(name, enabled)| Item {
+                name,
+                text: name.to_owned(),
+                chosen: name == value,
+                enabled,
+            })
+            .collect();
+        let touch = self.draw(ui, &items, ROWS, place, screen);
+        let outside = ui.input.clicked() && !touch.popup.contains(ui.input.mouse());
+        let leaves = outside || touch.picked.is_some() || ui.input.pressed(Key::KEY_ESCAPE);
         Answer {
             picked: touch.picked,
             closes: ui.accept && leaves,
@@ -79,11 +108,13 @@ impl Menu {
             name: all,
             text: all.to_owned(),
             chosen: !names.iter().any(|(_, chosen)| *chosen),
+            enabled: true,
         };
         let rest = names.iter().map(|&(name, chosen)| Item {
             name,
             text: format!("{} {name}", if chosen { ON } else { OFF }),
             chosen,
+            enabled: true,
         });
         let items: Vec<_> = std::iter::once(first).chain(rest).collect();
         let space = (screen.bottom() - place.bottom()) as i32 - 2 * ui.border;
@@ -135,10 +166,12 @@ impl Menu {
             };
             let mut color = if item.chosen {
                 ui.theme.heading
-            } else {
+            } else if item.enabled {
                 ui.theme.text
+            } else {
+                ui.theme.button_border
             };
-            if ui.hovers(row) {
+            if item.enabled && ui.hovers(row) {
                 let accent = ui.theme.accent;
                 ui.fill(row, accent);
                 color = ui.theme.heading;
@@ -149,7 +182,7 @@ impl Menu {
                 ..row
             };
             ui.label(&item.text, text, color);
-            if ui.is_clicked(CHOICE, item.name, row) {
+            if item.enabled && ui.is_clicked(CHOICE, item.name, row) {
                 picked = Some((self.first + i) as usize);
             }
         }

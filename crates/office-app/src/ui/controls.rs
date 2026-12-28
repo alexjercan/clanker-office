@@ -34,6 +34,8 @@ pub enum ButtonKind {
     Primary,
     Danger,
     DangerSolid,
+    /// It starts a program.
+    Start,
 }
 
 struct Look {
@@ -49,6 +51,7 @@ impl ButtonKind {
             Self::Primary => (theme.primary, theme.primary_border, theme.primary_text),
             Self::Danger => (theme.danger, theme.danger_border, theme.danger_text),
             Self::DangerSolid => (theme.danger_solid, theme.danger_border, theme.primary_text),
+            Self::Start => (theme.ok, theme.ok_border, theme.ok_text),
         };
         Look { fill, border, text }
     }
@@ -237,6 +240,30 @@ impl Ui {
             }
         }
         enabled && self.is_clicked(name, "", area)
+    }
+
+    /// A square button with a triangle that starts, or with a square that stops. The name is only for tests.
+    pub fn run_button(&mut self, name: &str, item: &str, area: Rect, starts: bool) -> bool {
+        let kind = if starts {
+            ButtonKind::Start
+        } else {
+            ButtonKind::Danger
+        };
+        let color = self.key(area, true, kind);
+        // The sizes are odd parts, so that the point of the triangle is in the middle.
+        let part = (self.border / 2).max(1);
+        let size = 9 * part;
+        let left = area.x as i32 + (area.width as i32 - size) / 2;
+        let top = area.y as i32 + (area.height as i32 - size) / 2;
+        if starts {
+            for row in 0..9 {
+                let width = 2 * (4 - (row - 4_i32).abs()) + 1;
+                self.fill(Rect::at(left, top + row * part, width * part, part), color);
+            }
+        } else {
+            self.fill(Rect::at(left, top, size, size), color);
+        }
+        self.is_clicked(name, item, area)
     }
 
     /// Draw a button without its label. Returns the color of the label.
@@ -662,6 +689,29 @@ impl Ui {
         let layout = self.framed_field(editor, Text::Edit(text), &field, None);
         let at = at(editor, text)?;
         editor.place_of(self, &layout, text, at)
+    }
+
+    /// A field for one line that wraps. A pasted line break becomes a space.
+    pub fn wrapped_field(
+        &mut self,
+        name: &str,
+        editor: &mut Editor,
+        text: &mut String,
+        area: Rect,
+    ) {
+        let height = area.height as i32;
+        let field = Field {
+            name,
+            area,
+            shape: Shape::Compact { height },
+            enter_adds_line: false,
+            placeholder: "",
+            marks: None,
+        };
+        self.framed_field(editor, Text::Edit(text), &field, None);
+        if text.contains('\n') {
+            *text = text.replace('\n', " ");
+        }
     }
 
     /// A field for a message. Shift+Enter starts a new line. Returns true for Enter.

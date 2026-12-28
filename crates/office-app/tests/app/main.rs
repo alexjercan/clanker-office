@@ -19,6 +19,7 @@ mod refs;
 mod scroll;
 mod selection;
 mod settings;
+mod station;
 mod tickets;
 mod whiteboard;
 mod work;

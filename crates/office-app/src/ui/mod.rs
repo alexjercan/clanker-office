@@ -9,6 +9,7 @@ pub mod cards;
 pub mod chain;
 pub mod chat;
 pub mod clock;
+pub mod command;
 pub mod composer;
 pub mod computer;
 pub mod controls;
@@ -19,10 +20,13 @@ pub mod editor;
 pub mod feedback;
 pub mod files;
 pub mod form;
+pub mod git;
+pub mod graph;
 pub mod history;
 pub mod image_viewer;
 pub mod inspector;
 pub mod jobs;
+pub mod load;
 pub mod lounge;
 pub mod mails;
 pub mod markdown;
@@ -33,6 +37,7 @@ pub mod paper;
 pub mod picker;
 pub mod player;
 pub mod prop;
+pub mod question;
 pub mod refs;
 pub mod scroll;
 pub mod selection;
@@ -42,6 +47,7 @@ pub mod tickets;
 pub mod toast;
 pub mod todos;
 pub mod tooltip;
+pub mod utilization;
 pub mod work;
 
 use std::path::PathBuf;
@@ -167,6 +173,8 @@ pub struct Ui {
     pub copied: Option<String>,
     /// The file that the desktop must open in its default application.
     pub opened: Option<PathBuf>,
+    /// The web page that the desktop must open in the browser.
+    pub browsed: Option<String>,
     /// The sound of a file that plays, or waits at its place. Without it, the player stops.
     pub listens: Option<Track>,
     /// The place of this sound. The window sets it before the frame.
@@ -193,6 +201,7 @@ impl Ui {
         self.canvas.clear();
         self.controls.clear();
         self.opened = None;
+        self.browsed = None;
         self.listens = None;
         self.card = Tooltip::default();
         self.follows = None;

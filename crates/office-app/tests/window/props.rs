@@ -6,9 +6,11 @@ use crate::world::*;
 use office_core::api::AgentForm;
 use office_core::harness::Harness;
 use office_core::ids::AgentId;
+use office_core::rack::COMMANDS_FILE;
 use office_core::todo::TODOS_FILE;
 use serde_json::{Value, json};
 use std::fs;
+use std::path::Path;
 use std::thread::sleep;
 
 /// The description in the form of a to-do.
@@ -98,6 +100,55 @@ fn the_user_stops_a_job_at_the_rack() {
     });
     sleep(MOMENT);
     screen.save("rack-stopped");
+}
+
+/// The user saves a command of the project, starts it, and stops it.
+#[test]
+fn the_user_runs_a_command_at_the_rack() {
+    let (world, screen, _app) = office(&[]);
+    let started = world.project().join("started");
+    fs::write(
+        world.project().join("serve.sh"),
+        "echo $$ > started\nexec sleep 100\n",
+    )
+    .unwrap();
+    screen.click(RACK);
+    screen.wait_window();
+    screen.click(ADD_COMMAND);
+    sleep(MOMENT);
+    screen.write("Serve");
+    screen.key("Tab");
+    screen.write("Serve the page");
+    screen.key("Tab");
+    screen.write("sh serve.sh");
+    sleep(MOMENT);
+    screen.save("rack-form");
+    screen.click(SAVE_COMMAND);
+    until("the command is saved", || {
+        let file = fs::read_to_string(world.state(&world.project()).join(COMMANDS_FILE)).ok()?;
+        file.contains("serve.sh").then_some(())
+    });
+    // The file can be there some time before the window has the row.
+    until("the button starts", || {
+        let [red, green, _] = screen.pixel(FIRST_COMMAND);
+        (green > red.saturating_add(60)).then_some(())
+    });
+    screen.click(FIRST_COMMAND);
+    let process = until("the command runs", || {
+        let text = fs::read_to_string(&started).ok()?;
+        text.trim().parse::<u32>().ok()
+    });
+    let runs = || Path::new(&format!("/proc/{process}")).exists();
+    assert!(runs());
+    until("the button stops", || {
+        let [red, green, _] = screen.pixel(FIRST_COMMAND);
+        (red > 200 && red >= green).then_some(())
+    });
+    screen.save("rack-command");
+    screen.click(FIRST_COMMAND);
+    until("the command stops", || (!runs()).then_some(()));
+    sleep(MOMENT);
+    screen.save("rack-command-stopped");
 }
 
 #[test]

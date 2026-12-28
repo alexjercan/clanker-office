@@ -10,6 +10,7 @@ mod agents;
 mod drop;
 mod feedback;
 mod floors;
+mod git;
 mod input;
 mod life;
 mod machines;

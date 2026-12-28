@@ -42,6 +42,8 @@ pub struct Desktop {
     pub copied: Option<String>,
     /// The last file for another program.
     pub opened: Option<PathBuf>,
+    /// The last page for the browser.
+    pub browsed: Option<String>,
     pub size: (i32, i32),
     /// All sounds until now.
     pub cues: Vec<Cue>,
@@ -61,6 +63,7 @@ impl Desktop {
             now: 43_200,
             copied: None,
             opened: None,
+            browsed: None,
             size: (960, 512),
             cues: Vec::new(),
         }
@@ -97,6 +100,9 @@ impl Desktop {
         }
         if let Some(path) = &self.app.ui.opened {
             self.opened = Some(path.clone());
+        }
+        if let Some(address) = &self.app.ui.browsed {
+            self.browsed = Some(address.clone());
         }
     }
 

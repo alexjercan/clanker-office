@@ -2,6 +2,8 @@
 
 #![allow(dead_code, reason = "each user needs a part of this module")]
 
+pub mod station;
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -17,14 +19,17 @@ use office_core::api::{
 use office_core::content::{Prompt, Skill};
 use office_core::event::{Activity, AgentEvent, EventBatch, TicketEvent};
 use office_core::harness::{AgentConfig, ContextUsage, Harness, Thinking};
-use office_core::ids::{AgentId, CommentId, FileId, FloorId, JobId, MailId, TicketId, TodoId};
-use office_core::job::{JobOutput, JobState};
+use office_core::ids::{
+    AgentId, CommandId, CommentId, FileId, FloorId, JobId, MailId, TicketId, TodoId,
+};
+use office_core::job::{JobOutput, JobState, JobView};
 use office_core::machine::{Bay, Inspector, MachineStatus, MachineView, MachinesView, Sprite};
 use office_core::mail::{MailAuthor, MailError, MailForm, MailList, MailsView, Topic, ended_work};
 use office_core::models::{Model, ModelCatalog};
 use office_core::printer::{
     FileData, FileError, FileList, FileOwner, NewFile, PrinterView, StoredFile,
 };
+use office_core::rack::{CommandForm, CommandRow, JobKey, JobProfile, RackJob, SavedCommand};
 use office_core::repository::{GitHub, GitHubProblem, History, PushPlan, RemoteBranch};
 use office_core::settings::{FloorSettings, VoiceSettings};
 use office_core::state::sha256_hex;
@@ -191,8 +196,27 @@ pub fn todos(list: &[Task]) -> TodoTree {
     .unwrap()
 }
 
+/// The jobs and the saved commands of the server rack.
+#[derive(Default)]
+pub struct Rack {
+    pub jobs: Vec<RackJob>,
+    pub commands: Vec<CommandRow>,
+    /// Why the saved commands are not readable.
+    pub problem: Option<String>,
+}
+
+/// What the window asked the server rack to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RackCall {
+    Start(CommandId),
+    Stop(JobKey),
+    Delete(CommandId),
+}
+
 #[derive(Default)]
 struct FloorState {
+    rack: Rack,
+    rack_calls: Vec<RackCall>,
     transcripts: BTreeMap<AgentId, TranscriptView>,
     drafts: BTreeMap<AgentId, String>,
     events: Vec<AgentEvent>,
@@ -230,6 +254,17 @@ struct FloorState {
     /// A test ends the changes of works by itself.
     holds_works: bool,
     held_work: Option<(TodoId, WorkChange, Sender<Replied>)>,
+
+    user_outputs: BTreeMap<JobId, JobOutput>,
+    utilization: Arc<UtilizationView>,
+    scans: usize,
+    history: Option<Result<Option<History>, String>>,
+    commit_files: BTreeMap<String, Vec<ChangedFile>>,
+    push_plan: Option<Result<PushPlan, String>>,
+    github: Option<Result<GitHub, String>>,
+    github_requests: usize,
+    syncs: Vec<(String, RemoteBranch)>,
+    pushes: Vec<PushPlan>,
 }
 
 type Saved = Result<TicketId, String>;
@@ -462,6 +497,139 @@ impl FakeFloor {
             revision,
         };
         state.outputs.insert(key, output);
+    }
+
+    pub fn change_rack(&self, change: impl FnOnce(&mut Rack)) {
+        change(&mut lock(&self.state).rack);
+    }
+
+    pub fn take_rack_calls(&self) -> Vec<RackCall> {
+        std::mem::take(&mut lock(&self.state).rack_calls)
+    }
+
+    /// Add a saved command.
+    pub fn add_command(&self, form: CommandForm) -> CommandId {
+        self.save_form_of_command(None, form).unwrap()
+    }
+
+    fn save_form_of_command(
+        &self,
+        command: Option<CommandId>,
+        form: CommandForm,
+    ) -> Result<CommandId, String> {
+        let next = lock(&self.state).rack.commands.len() as u32 + 1;
+        let id = command.unwrap_or_else(|| CommandId::new(next).unwrap());
+        let saved = SavedCommand::from_form(id, form)?;
+        self.change_rack(|rack| {
+            let old = rack.commands.iter_mut().find(|row| row.command.id == id);
+            match old {
+                Some(row) => row.command = saved,
+                None => rack.commands.push(CommandRow {
+                    command: saved,
+                    active: Vec::new(),
+                    result: None,
+                }),
+            }
+        });
+        Ok(id)
+    }
+
+    /// A command runs, or waits for another job.
+    pub fn run_command(&self, command: CommandId, job: JobView, waits_for: Option<&str>) {
+        self.change_rack(|rack| {
+            let mut commands = rack.commands.iter_mut();
+            let row = commands.find(|row| row.command.id == command).unwrap();
+            row.active.push(job.id);
+            rack.jobs.push(RackJob {
+                key: JobKey {
+                    agent: None,
+                    id: job.id,
+                },
+                description: row.command.description.clone(),
+                profile: row.command.profile(),
+                queued_at: job.started_at,
+                waits_for: waits_for.map(Into::into),
+                command_id: Some(command),
+                job,
+            });
+        });
+    }
+
+    /// What the queue knows about the job of an agent.
+    pub fn describe_job(
+        &self,
+        agent: u32,
+        id: u32,
+        text: &str,
+        queued: Option<(i64, Option<&str>)>,
+    ) {
+        let agent = agent_id(agent);
+        let id = JobId::new(id).unwrap();
+        let view = self.view();
+        let mut jobs = view.agent(agent).unwrap().jobs.iter();
+        let job = jobs.find(|job| job.id == id).unwrap().clone();
+        self.change_rack(|rack| {
+            rack.jobs.push(RackJob {
+                key: JobKey {
+                    agent: Some(agent),
+                    id,
+                },
+                job,
+                description: text.into(),
+                profile: JobProfile::default(),
+                queued_at: queued.map(|(at, _)| at),
+                waits_for: queued.and_then(|(_, name)| name).map(Into::into),
+                command_id: None,
+            });
+        });
+    }
+
+    pub fn set_user_output(&self, job: u32, text: &str) {
+        let mut state = lock(&self.state);
+        let job = JobId::new(job).unwrap();
+        let revision = state.user_outputs.get(&job).map_or(0, |old| old.revision) + 1;
+        let output = JobOutput {
+            text: text.into(),
+            truncated: false,
+            revision,
+        };
+        state.user_outputs.insert(job, output);
+    }
+
+    pub fn set_utilization(&self, view: UtilizationView) {
+        lock(&self.state).utilization = Arc::new(view);
+    }
+
+    pub fn scans(&self) -> usize {
+        lock(&self.state).scans
+    }
+
+    pub fn set_history(&self, history: Result<Option<History>, String>) {
+        lock(&self.state).history = Some(history);
+    }
+
+    pub fn set_push_plan(&self, plan: Result<PushPlan, String>) {
+        lock(&self.state).push_plan = Some(plan);
+    }
+
+    pub fn set_commit_files(&self, commit: &str, files: Vec<ChangedFile>) {
+        lock(&self.state).commit_files.insert(commit.into(), files);
+    }
+
+    pub fn set_github(&self, github: Result<GitHub, String>) {
+        lock(&self.state).github = Some(github);
+    }
+
+    pub fn github_requests(&self) -> usize {
+        lock(&self.state).github_requests
+    }
+
+    pub fn take_syncs(&self) -> Vec<(String, RemoteBranch)> {
+        std::mem::take(&mut lock(&self.state).syncs)
+    }
+
+    pub fn take_pushes(&self) -> Vec<PushPlan> {
+        std::mem::take(&mut lock(&self.state).pushes)
     }
 
     /// Change the to-dos, as a tool of an agent does.
@@ -947,9 +1115,10 @@ impl FakeFloor {
     }
 }
 
-fn answered<T>(answer: T) -> Receiver<T> {
+/// An answer that is there at once.
+fn answer<T>(result: Result<T, String>) -> Receiver<Result<T, String>> {
     let (sender, receiver) = channel();
-    let _ = sender.send(answer);
+    sender.send(result).unwrap();
     receiver
 }
 
@@ -1143,43 +1312,85 @@ impl FloorApi for FakeFloor {
         (known != Some(output.revision)).then_some(output)
     }
 
-    fn rack_commands(&self) -> Result<Vec<office_core::rack::CommandRow>, String> {
-        Ok(Vec::new())
+    fn rack_commands(&self) -> Result<Vec<CommandRow>, String> {
+        let state = lock(&self.state);
+        match &state.rack.problem {
+            Some(problem) => Err(problem.clone()),
+            None => Ok(state.rack.commands.clone()),
+        }
     }
-    fn rack_jobs(&self) -> Vec<office_core::rack::RackJob> {
-        Vec::new()
+
+    fn rack_jobs(&self) -> Vec<RackJob> {
+        lock(&self.state).rack.jobs.clone()
     }
+
     fn save_command(
         &self,
-        _: Option<office_core::ids::CommandId>,
-        _: office_core::rack::CommandForm,
-    ) -> std::sync::mpsc::Receiver<Result<office_core::ids::CommandId, String>> {
-        unimplemented!("command form belongs to the Server Rack fixture")
+        command: Option<CommandId>,
+        form: CommandForm,
+    ) -> Receiver<Result<CommandId, String>> {
+        let error = lock(&self.state).error.take();
+        answer(error.map_or_else(|| self.save_form_of_command(command, form), Err))
     }
-    fn delete_command(
-        &self,
-        _: office_core::ids::CommandId,
-    ) -> std::sync::mpsc::Receiver<Result<(), String>> {
-        unimplemented!("Server Rack command fixture")
+
+    fn delete_command(&self, command: CommandId) -> Receiver<Result<(), String>> {
+        let mut state = lock(&self.state);
+        state.rack_calls.push(RackCall::Delete(command));
+        if let Some(error) = state.error.take() {
+            return answer(Err(error));
+        }
+        state.rack.commands.retain(|row| row.command.id != command);
+        answer(Ok(()))
     }
-    fn start_command(
-        &self,
-        _: office_core::ids::CommandId,
-    ) -> std::sync::mpsc::Receiver<Result<JobId, String>> {
-        unimplemented!("Server Rack command fixture")
+
+    fn start_command(&self, command: CommandId) -> Receiver<Result<JobId, String>> {
+        let mut state = lock(&self.state);
+        state.rack_calls.push(RackCall::Start(command));
+        if let Some(error) = state.error.take() {
+            return answer(Err(error));
+        }
+        let mut commands = state.rack.commands.iter();
+        let row = commands.find(|row| row.command.id == command).unwrap();
+        let job = JobView {
+            id: JobId::new(100 + command.get()).unwrap(),
+            state: JobState::Running,
+            argv: row.command.command.clone(),
+            error: None,
+            exit_code: None,
+            started_at: Some(NOON),
+            ended_at: None,
+            duration_ms: Some(0),
+            output_revision: 0,
+        };
+        drop(state);
+        let id = job.id;
+        self.run_command(command, job, None);
+        answer(Ok(id))
     }
-    fn rack_stop(&self, _: office_core::rack::JobKey) -> Result<office_core::job::JobView, String> {
+
+    fn rack_stop(&self, key: JobKey) -> Result<JobView, String> {
+        let mut state = lock(&self.state);
+        state.rack_calls.push(RackCall::Stop(key));
+        if let Some(error) = state.error.take() {
+            return Err(error);
+        }
+        let mut jobs = state.rack.jobs.iter_mut();
+        let entry = jobs.find(|entry| entry.key == key).ok_or("Unknown job.")?;
+        entry.job.state = JobState::Cancelling;
+        Ok(entry.job.clone())
+    }
+
+    fn rack_delete(&self, _: JobKey) -> Result<(), String> {
         Err("Unknown job.".into())
     }
-    fn rack_delete(&self, _: office_core::rack::JobKey) -> Result<(), String> {
-        Err("Unknown job.".into())
-    }
-    fn rack_output(
-        &self,
-        _: office_core::rack::JobKey,
-        _: Option<u64>,
-    ) -> Option<office_core::job::JobOutput> {
-        None
+
+    fn rack_output(&self, key: JobKey, known: Option<u64>) -> Option<JobOutput> {
+        assert_eq!(
+            key.agent, None,
+            "the window reads the jobs of agents with `job_output`"
+        );
+        let output = lock(&self.state).user_outputs.get(&key.id).cloned()?;
+        (known != Some(output.revision)).then_some(output)
     }
 
     fn job_log(&self, _: AgentId, _: JobId) -> Option<PathBuf> {
@@ -1187,33 +1398,49 @@ impl FloorApi for FakeFloor {
     }
 
     fn utilization(&self) -> Arc<UtilizationView> {
-        Arc::default()
+        lock(&self.state).utilization.clone()
     }
 
-    fn scan_disk(&self) {}
-
-    fn history(&self, _: usize) -> Receiver<Result<Option<History>, String>> {
-        answered(Ok(None))
+    fn scan_disk(&self) {
+        lock(&self.state).scans += 1;
     }
 
-    fn commit_files(&self, _: String) -> Receiver<Result<Vec<ChangedFile>, String>> {
-        answered(Ok(Vec::new()))
+    fn history(&self, limit: usize) -> Receiver<Result<Option<History>, String>> {
+        let mut history = lock(&self.state).history.clone().unwrap_or(Ok(None));
+        if let Ok(Some(history)) = &mut history {
+            history.more |= history.commits.len() > limit;
+            history.commits.truncate(limit);
+        }
+        answer(history)
     }
 
-    fn sync(&self, _: String, _: RemoteBranch) -> Receiver<Result<(), String>> {
-        answered(Ok(()))
+    fn commit_files(&self, hash: String) -> Receiver<Result<Vec<ChangedFile>, String>> {
+        let files = lock(&self.state).commit_files.get(&hash).cloned();
+        answer(Ok(files.unwrap_or_default()))
+    }
+
+    fn sync(&self, branch: String, from: RemoteBranch) -> Receiver<Result<(), String>> {
+        let mut state = lock(&self.state);
+        state.syncs.push((branch, from));
+        answer(state.error.take().map_or(Ok(()), Err))
     }
 
     fn push_plan(&self) -> Receiver<Result<PushPlan, String>> {
-        answered(Err("The project is not a Git repository.".into()))
+        let plan = lock(&self.state).push_plan.clone();
+        answer(plan.unwrap_or_else(|| Err("The project is not a Git repository.".into())))
     }
 
-    fn push(&self, _: PushPlan) -> Receiver<Result<(), String>> {
-        answered(Ok(()))
+    fn push(&self, plan: PushPlan) -> Receiver<Result<(), String>> {
+        let mut state = lock(&self.state);
+        state.pushes.push(plan);
+        answer(state.error.take().map_or(Ok(()), Err))
     }
 
     fn github(&self) -> Receiver<Result<GitHub, String>> {
-        answered(Ok(GitHub::Disconnected(GitHubProblem::NoRepository)))
+        let mut state = lock(&self.state);
+        state.github_requests += 1;
+        let nothing = || Ok(GitHub::Disconnected(GitHubProblem::NoRepository));
+        answer(state.github.clone().unwrap_or_else(nothing))
     }
 }
 

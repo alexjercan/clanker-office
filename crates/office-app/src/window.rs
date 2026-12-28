@@ -318,6 +318,9 @@ impl Outside {
         if let Some(path) = app.ui.opened.take() {
             self.desktop.open(&path);
         }
+        if let Some(address) = app.ui.browsed.take() {
+            self.desktop.browse(&address);
+        }
         for problem in self.desktop.problems() {
             app.notice(problem);
         }

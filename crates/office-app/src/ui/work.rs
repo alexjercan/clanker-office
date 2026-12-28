@@ -1,6 +1,6 @@
 //! The work of an agent on its computer: the to-dos, the changed files, and one file with the comments.
 use std::collections::BTreeMap;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::Receiver;
 
 use office_core::api::{FloorView, WorkChange};
 use office_core::ids::{AgentId, CommentId, TodoId};
@@ -17,6 +17,7 @@ use super::clock::TimeFormat;
 use super::computer::Place;
 use super::controls::{ButtonKind, FIELD_PAD, LIST_BAR_SPACE, Scroll};
 use super::editor::{Editor, FIELD_HEIGHT};
+use super::load::{Load, poll};
 use super::microphone::{Field, MIC, Voice};
 use super::todos::{self, take_row};
 use super::{GAP, Ui, columns};
@@ -64,7 +65,6 @@ const SEND_BACK: &str = "Send back";
 const APPROVE: &str = "Approve";
 const QUESTION: &str = "Approve without the new comments?";
 const APPROVED: &str = "APPROVED";
-const NO_ANSWER: &str = "The office stopped the work.";
 const RENAMED: &str = " -> ";
 
 const STAMP_ANGLE: f32 = -8.0;
@@ -124,60 +124,6 @@ pub fn current(view: &FloorView, agent: AgentId) -> Option<&Todo> {
         todos.max_by_key(|(at, _)| *at).map(|(_, todo)| todo)
     };
     open.or_else(approved)
-}
-
-/// A value that another thread reads.
-#[derive(Debug)]
-struct Load<T> {
-    value: Option<Result<T, String>>,
-    waits: Option<Receiver<Result<T, String>>>,
-    /// The time of the last answer.
-    at: f64,
-}
-
-impl<T> Default for Load<T> {
-    fn default() -> Self {
-        Self {
-            value: None,
-            waits: None,
-            at: 0.0,
-        }
-    }
-}
-
-impl<T: PartialEq> Load<T> {
-    fn request(&mut self, waits: Receiver<Result<T, String>>) {
-        self.waits = Some(waits);
-    }
-
-    /// Returns true for an answer.
-    fn poll(&mut self, elapsed: f64) -> bool {
-        let Some(value) = poll(&mut self.waits) else {
-            return false;
-        };
-        self.at = elapsed;
-        self.value = Some(value);
-        true
-    }
-
-    fn get(&self) -> Option<&T> {
-        self.value.as_ref()?.as_ref().ok()
-    }
-
-    fn problem(&self) -> Option<&str> {
-        Some(self.value.as_ref()?.as_ref().err()?.as_str())
-    }
-}
-
-/// The answer of another thread, if it is there.
-fn poll<T>(waits: &mut Option<Receiver<Result<T, String>>>) -> Option<Result<T, String>> {
-    let answer = match waits.as_ref()?.try_recv() {
-        Ok(answer) => answer,
-        Err(TryRecvError::Empty) => return None,
-        Err(TryRecvError::Disconnected) => Err(NO_ANSWER.to_owned()),
-    };
-    *waits = None;
-    Some(answer)
 }
 
 /// The open box for a comment.

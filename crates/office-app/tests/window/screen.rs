@@ -39,7 +39,11 @@ pub const NEW_TODO: (u32, u32) = (75, 38);
 pub const PRINTER: (u32, u32) = (160, 64);
 
 pub const RACK: (u32, u32) = (640, 64);
-pub const STOP_JOB: (u32, u32) = (459, 73);
+pub const STOP_JOB: (u32, u32) = (459, 224);
+pub const ADD_COMMAND: (u32, u32) = (472, 38);
+/// Starts and stops the first command.
+pub const FIRST_COMMAND: (u32, u32) = (476, 73);
+pub const SAVE_COMMAND: (u32, u32) = (804, 421);
 pub const COFFEE_TABLE: (u32, u32) = (672, 368);
 pub const RETRO_TAB: (u32, u32) = (300, 38);
 pub const START_RETRO: (u32, u32) = (775, 77);
@@ -241,6 +245,10 @@ impl Screen {
         let picture = ["-window", &self.window, "-depth", "8", "rgb:-"];
         let bytes = self.run("import", &picture).expect("the window is there");
         bytes.as_chunks().0.to_vec()
+    }
+
+    pub fn pixel(&self, (x, y): (u32, u32)) -> [u8; 3] {
+        self.picture()[y as usize * WIDTH + x as usize]
     }
 
     pub fn paper(&self) -> usize {
