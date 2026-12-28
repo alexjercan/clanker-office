@@ -9,7 +9,7 @@ use office_sim::map::PropKind;
 use office_sim::sim::Place;
 
 use crate::common::{FakeFloor, SettingsCall, agent_id, assistant, floor_id};
-use crate::desktop::{Desktop, ELEVATOR, FLOOR, PROJECT, floor};
+use crate::desktop::{Desktop, FLOOR, PROJECT, floor};
 
 const TABLE: PropKind = PropKind::CoffeeTable;
 const QUESTION: &str = "Quick friendly team retro at the coffee table";
@@ -187,7 +187,7 @@ fn a_retro_goes_on_without_the_user() {
     desktop.open_table("Team Retro");
     assert!(!desktop.shows(TAKEAWAYS) && desktop.offers("Start Retro"));
     desktop.close_table();
-    desktop.click_at(ELEVATOR);
+    desktop.click_at(desktop.prop(&PropKind::Elevator));
     desktop.key(Key::KEY_ESCAPE);
     assert!(prompts(&second).is_empty());
 

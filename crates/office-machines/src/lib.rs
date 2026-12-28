@@ -10,7 +10,7 @@ use std::sync::Arc;
 use office_core::event::Activity;
 use office_core::host::FloorHost;
 use office_core::ids::{AgentId, MachineId};
-use office_core::machine::{Footprint, Inspector, MachineView, Spot, Sprite};
+use office_core::machine::{Bay, Inspector, MachineView, Sprite};
 use serde_json::{Map, Value};
 
 pub mod arguments;
@@ -41,10 +41,8 @@ pub trait OfficeMachine: Send + Sync {
     fn id(&self) -> &MachineId;
     fn name(&self) -> &str;
     fn sprite(&self) -> Sprite;
-    /// The tiles that the machine blocks.
-    fn footprint(&self) -> Footprint;
-    /// Where employees use the machine. The first free spot is best.
-    fn spots(&self) -> Vec<Spot>;
+    /// `None` for the machines at the wall and in the lounge.
+    fn bay(&self) -> Option<Bay>;
     fn inspector(&self) -> Inspector;
     /// Empty while the machine does not run.
     fn tools(&self) -> Arc<Vec<Tool>>;

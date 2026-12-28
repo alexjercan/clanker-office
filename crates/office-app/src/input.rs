@@ -135,6 +135,8 @@ pub struct Input {
     wheel_rest: f32,
     mouse: Point,
     has_moved: bool,
+    /// The window got a place of the mouse. Before that, the place is not real.
+    has_mouse: bool,
     /// The button after the last poll.
     button_down: bool,
     held: Modifiers,
@@ -219,6 +221,7 @@ impl Input {
 
         self.held = poll.modifiers;
         self.has_moved |= self.mouse != poll.mouse;
+        self.has_mouse |= self.has_moved;
         self.mouse = poll.mouse;
         self.button_down = poll.button_down;
         self.wheel += poll.wheel;
@@ -332,6 +335,10 @@ impl Input {
     /// The pointer moved after the last frame.
     pub fn has_moved(&self) -> bool {
         self.has_moved
+    }
+
+    pub const fn has_mouse(&self) -> bool {
+        self.has_mouse
     }
 
     pub fn pressed(&self, key: Key) -> bool {

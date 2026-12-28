@@ -13,7 +13,7 @@ use office_sim::map::PropKind;
 use serde_json::Value;
 
 use crate::common::user;
-use crate::desktop::{CELL, Desktop, ELEVATOR, HELD, PROJECT, alpha, floor};
+use crate::desktop::{CELL, Desktop, HELD, PROJECT, alpha, floor};
 
 /// More rows than each list shows.
 const COUNT: usize = 30;
@@ -216,7 +216,7 @@ fn the_lists_of_the_office() {
         let path = format!("/projects/team-{i:02}");
         desktop.office.add_closed(COUNT as u32 + 1 - i, &path);
     }
-    desktop.click_at(ELEVATOR);
+    desktop.click_at(desktop.prop(&PropKind::Elevator));
     let rows = desktop.items("Recent");
     let (first, last) = (rows[0].to_owned(), rows[rows.len() - 1].to_owned());
     let first = desktop.control("Recent", &first).unwrap();

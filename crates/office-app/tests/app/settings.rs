@@ -10,7 +10,7 @@ use office_core::settings::VoiceSettings;
 use office_sim::map::PropKind;
 
 use crate::common::{FakeFloor, SettingsCall};
-use crate::desktop::{Desktop, FLOOR, PROJECT, WHITEBOARD, alpha, floor};
+use crate::desktop::{Desktop, FLOOR, PROJECT, alpha, floor};
 
 const CLOCK: PropKind = PropKind::Clock;
 const FIVE_HOURS: u64 = 5 * 3600;
@@ -144,7 +144,7 @@ fn a_click_outside_opens_nothing_behind() {
     desktop.click_at(Point::new(432.0, 3.0));
     assert!(desktop.app.clock().is_none() && desktop.app.computer().is_none());
     desktop.open(&CLOCK);
-    desktop.click_at(WHITEBOARD);
+    desktop.click_at(desktop.prop(&PropKind::Whiteboard));
     desktop.click_at(FLOOR);
     assert!(!desktop.has_window());
 }

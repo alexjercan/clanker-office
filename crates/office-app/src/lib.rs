@@ -8,6 +8,7 @@ pub mod listing;
 pub mod machine_sign;
 pub mod mailbox;
 pub mod meetings;
+pub mod pan;
 pub mod preview;
 pub mod render;
 pub mod room;

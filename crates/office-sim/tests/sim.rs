@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{agent, id, machine};
+use common::{agent, bay, floor, id, machine};
 use office_core::agent::{AgentSummary, Away, AwayReason, ProcessState, TurnState};
 use office_core::event::{Activity, AgentEvent};
 use office_core::ids::{MailId, TodoId};
@@ -14,6 +14,8 @@ use office_sim::sim::{
     Badge, ERRAND_LIMIT, Gathering, Leaver, LeaverStage, Place, Sim, Visit, Worker,
 };
 
+/// The room that is like the one of version 1.
+const FRONT_DESK: u32 = 4;
 const FRAMES: u32 = 60;
 const FRAME: f32 = 1.0 / FRAMES as f32;
 
@@ -85,7 +87,7 @@ fn busy(on: bool) -> TurnState {
 
 impl Room {
     fn new(agents: Vec<AgentSummary>) -> Self {
-        let mut sim = Sim::new(RoomMap::office(&[]));
+        let mut sim = Sim::new(RoomMap::office(floor(FRONT_DESK), &[]));
         sim.sync(&agents);
         Self { sim, agents }
     }
@@ -852,21 +854,29 @@ fn the_first_agents_are_already_in_the_room() {
 fn a_sleeping_employee_lies_on_the_sofa_and_wakes_for_work() {
     let mut room = Room::full();
     room.run(1.0);
-    let sofa = room.sim.map().spots(Zone::Sofa).len();
-    for number in 21..=24 {
+    let seats = room.sim.map().spots(Zone::Sofa).len();
+    for number in 21..=27 {
         room.edit(number).process = ProcessState::Sleeping;
     }
-    room.run(10.0);
-    // There are three seats. The next one stays at its place in the lounge.
-    for number in 21..=23 {
+    room.run(15.0);
+    // There are six seats. The next one stays at its place in the lounge.
+    for number in 21..=26 {
         assert!(room.at(number, Place::Sofa) && room.worker(number).is_on_sofa());
-        assert_eq!(room.worker(number).facing, Facing::Down);
     }
-    assert!(sofa == 3 && room.at(24, Place::Lounge));
-    let mut seats: Vec<i32> = (21..=23).map(|number| room.worker(number).tile.x).collect();
-    seats.sort_unstable();
-    assert_eq!(seats, [24, 25, 26]);
-    for number in 21..=24 {
+    assert!(seats == 6 && room.at(27, Place::Lounge));
+    // The sofa at the coffee table is used first, and then the one that shows its back.
+    let on = |facing| {
+        let workers = (21..=26).map(|number| room.worker(number));
+        let mut seats: Vec<i32> = workers
+            .filter(|worker| worker.facing == facing)
+            .map(|worker| worker.tile.x)
+            .collect();
+        seats.sort_unstable();
+        seats
+    };
+    assert_eq!(on(Facing::Down), [24, 25, 26]);
+    assert_eq!(on(Facing::Up), [21, 22, 23]);
+    for number in 21..=27 {
         assert_eq!(room.worker(number).badge(), Some(Badge::Sleep));
     }
 
@@ -877,7 +887,7 @@ fn a_sleeping_employee_lies_on_the_sofa_and_wakes_for_work() {
     assert_eq!(room.worker(21).badge(), Some(Badge::Speech));
     assert!(!room.worker(21).is_on_sofa());
     room.run(20.0);
-    assert!(room.at(24, Place::Sofa) && room.at(21, Place::Desk));
+    assert!(room.at(27, Place::Sofa) && room.at(21, Place::Desk));
     // A process that starts without a turn does not sleep.
     room.edit(22).process = ProcessState::Running;
     room.frame();
@@ -889,6 +899,40 @@ fn a_sleeping_employee_lies_on_the_sofa_and_wakes_for_work() {
     late.process = ProcessState::Sleeping;
     let room = Room::new(vec![late]);
     assert!(room.worker(1).is_on_sofa() && !room.sim.is_moving());
+}
+
+/// On all floors, a full room sleeps, has a break, and works. Nobody shares a tile.
+#[test]
+fn nobody_shares_a_place_on_any_floor() {
+    for number in 1..=5 {
+        let mut room = Room::full();
+        room.sim = Sim::new(RoomMap::office(floor(number), &[]));
+        room.run(1.0);
+        let alone = |room: &Room| {
+            // Somebody can stand before a sofa where another one sleeps.
+            let areas = room.sim.workers().map(Worker::area);
+            let mut areas: Vec<_> = areas.map(|area| (area.x, area.y)).collect();
+            areas.sort_unstable();
+            areas.dedup();
+            assert!(room.sim.workers().all(|worker| worker.arrived));
+            assert_eq!(areas.len(), DESKS, "floor {number}");
+        };
+        for agent in 21..=24 {
+            room.edit(agent).process = ProcessState::Sleeping;
+        }
+        room.run(20.0);
+        alone(&room);
+        room.sim.gather(Gathering::Break);
+        room.run(14.0);
+        alone(&room);
+        for agent in 21..=28 {
+            room.edit(agent).process = ProcessState::Running;
+            room.turn(agent, true);
+        }
+        room.run(45.0);
+        alone(&room);
+        assert!((21..=28).all(|agent| room.at(agent, Place::Desk)));
+    }
 }
 
 #[test]
@@ -982,7 +1026,8 @@ fn a_ticket_tool_leads_to_the_first_bay() {
         .iter()
         .map(OfficeMachine::view)
         .collect();
-    room.sim.set_map(RoomMap::office(&machines));
+    room.sim
+        .set_map(RoomMap::office(floor(FRONT_DESK), &machines));
     let tickets = Activity::Machine {
         machine: office_machines::builtin::id::TICKETS.parse().unwrap(),
         tool: office_machines::builtin::TICKET_LIST.into(),
@@ -1011,7 +1056,8 @@ fn an_agent_reads_its_ticket_at_the_machine() {
         .iter()
         .map(OfficeMachine::view)
         .collect();
-    room.sim.set_map(RoomMap::office(&machines));
+    room.sim
+        .set_map(RoomMap::office(floor(FRONT_DESK), &machines));
     room.event(21, ticket);
     room.event(21, todo());
     room.frame();
@@ -1038,7 +1084,8 @@ fn an_agent_brings_its_letters_to_the_mailbox() {
         .iter()
         .map(OfficeMachine::view)
         .collect();
-    room.sim.set_map(RoomMap::office(&machines));
+    room.sim
+        .set_map(RoomMap::office(floor(FRONT_DESK), &machines));
     // Two mails and another message in the first one are one visit.
     for number in [1, 2, 1] {
         room.event(21, send(number));
@@ -1075,8 +1122,9 @@ fn an_agent_brings_its_letters_to_the_mailbox() {
 #[test]
 fn a_tool_of_an_external_machine_leads_to_its_bay() {
     let mut room = Room::full();
-    let machines = [machine("radar", 2), machine("tests", 27)];
-    room.sim.set_map(RoomMap::office(&machines));
+    let machines = [machine("radar", bay(3)), machine("tests", bay(6))];
+    room.sim
+        .set_map(RoomMap::office(floor(FRONT_DESK), &machines));
     let call = |name: &str| Activity::Machine {
         machine: name.parse().unwrap(),
         tool: "run".into(),
@@ -1092,14 +1140,15 @@ fn a_tool_of_an_external_machine_leads_to_its_bay() {
     room.expect(21, Place::Machine(radar), 20.0);
     room.expect(22, Place::Machine(radar), 5.0);
     assert_eq!(room.worker(21).facing, Facing::Down);
-    assert!(room.worker(21).tile.y == 13 && [2, 3].contains(&room.worker(21).tile.x));
+    assert!(room.worker(21).tile.y == 13 && [1, 2].contains(&room.worker(21).tile.x));
     assert_ne!(room.worker(21).tile, room.worker(22).tile);
     room.expect(23, Place::Machine(radar), 10.0);
     room.expect(24, Place::Lounge, 20.0);
     room.event(24, call("tests"));
     room.expect(24, Place::Machine(tests), 20.0);
     // The machine goes away during the visit.
-    room.sim.set_map(RoomMap::office(&machines[..1]));
+    room.sim
+        .set_map(RoomMap::office(floor(FRONT_DESK), &machines[..1]));
     room.frame();
     assert!(room.worker(24).errands.is_empty());
     room.expect(24, Place::Lounge, 20.0);
@@ -1148,7 +1197,7 @@ fn the_same_calls_have_the_same_result() {
 
 #[test]
 fn desks_have_their_index() {
-    let map = RoomMap::office(&[]);
+    let map = RoomMap::office(floor(FRONT_DESK), &[]);
     for (index, seat) in map.spots(Zone::Desks).iter().enumerate() {
         let desk = agent(1, index as u8 + 1).desk;
         assert_eq!((desk_index(desk), map.seat(desk)), (index, *seat));

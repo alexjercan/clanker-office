@@ -7,10 +7,11 @@ use office_core::api::{AgentForm, Command, FloorApi, SettingsApi};
 use office_core::harness::{AgentConfig, Harness, Thinking};
 use office_core::ids::QuestionId;
 use office_core::question::{Answer, Question, QuestionItem};
+use office_sim::map::{PropKind, RoomMap};
 use serde_json::{Value, json};
 
-use crate::common::{FakeFloor, agent_id, assistant, user};
-use crate::desktop::{Desktop, FLOOR, HELD, WHITEBOARD, alpha, floor, prompt};
+use crate::common::{FakeFloor, agent_id, assistant, floor_id, user};
+use crate::desktop::{Desktop, FLOOR, HELD, alpha, floor, prompt};
 
 const PLAIN: Modifiers = Modifiers {
     shift: false,
@@ -36,13 +37,16 @@ const DIGITS: [[Key; 2]; 8] = [
 const OUTSIDE: Point = Point { x: 40.0, y: 300.0 };
 
 fn desk_point(desk: u8) -> Point {
-    let index = f32::from(desk - 1);
-    let (column, row) = (index % 4.0, (index / 4.0).floor());
-    Point::new(80.0 + 160.0 * column, 145.0 + 128.0 * row)
+    let map = RoomMap::office(floor_id(1), &[]);
+    let kind = PropKind::Desk(Desk::new(desk).unwrap());
+    let area = map.props().iter().find(|prop| prop.kind == kind);
+    let area = area.unwrap().sprite;
+    // Below the plate with the name.
+    Point::new((area.x + area.width / 2) as f32, (area.y + 49) as f32)
 }
 
 impl Desktop {
-    fn desk(&self) -> Option<u8> {
+    pub fn desk(&self) -> Option<u8> {
         self.app.computer().map(|computer| computer.desk().get())
     }
 
@@ -607,7 +611,7 @@ fn a_window_gets_the_keys_of_the_room() {
     desktop.key(Key::KEY_TWO);
     assert_eq!(desktop.desk(), Some(1));
     desktop.key(Key::KEY_ESCAPE);
-    desktop.point(WHITEBOARD);
+    desktop.point(desktop.prop(&PropKind::Whiteboard));
     desktop.sees(&["To-dos"]);
     desktop.open_desk(2);
     // The window covers the room, so there is no tooltip.

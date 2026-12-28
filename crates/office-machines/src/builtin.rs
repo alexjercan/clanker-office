@@ -7,9 +7,7 @@ use office_core::event::Activity;
 use office_core::host::{FloorHost, MailDraft, MailTarget, PresentKind, TicketResult, WorkAction};
 use office_core::ids::{AgentId, CommentId, FileId, JobId, MachineId, MailId, TicketId, TodoId};
 use office_core::job::{ARGUMENT_LIMIT, DEFAULT_TIMEOUT_SECONDS, JobView, MAX_TIMEOUT_SECONDS};
-use office_core::machine::{
-    Bay, Facing, Footprint, Inspector, MachineStatus, MachineTool, MachineView, Spot, Sprite,
-};
+use office_core::machine::{Bay, Inspector, MachineStatus, MachineTool, MachineView, Sprite};
 use office_core::mail::{MailError, Topic, key as mail};
 use office_core::printer::{FileError, FileView, key as file};
 use office_core::rack::{AgentJobRequest, JobLoad, JobProfile, check_description};
@@ -426,8 +424,7 @@ pub struct Builtin {
     name: &'static str,
     sprite: Sprite,
     inspector: Inspector,
-    footprint: Footprint,
-    spots: &'static [Spot],
+    bay: Option<Bay>,
     tools: Arc<Vec<Tool>>,
     /// `None`: the floor sends a better one.
     activity: fn(String) -> Option<Activity>,
@@ -462,20 +459,13 @@ fn tools(specs: &[ToolSpec]) -> Arc<Vec<Tool>> {
 
 /// All fixed machines, in the order of their tools in `tools/list`.
 pub fn machines() -> [Builtin; id::ALL.len()] {
-    use Facing::{Down, Left, Right, Up};
     [
         Builtin {
             id: builtin_id(id::PRINTER),
             name: "Printer",
             sprite: Sprite::Printer,
             inspector: Inspector::Printer,
-            footprint: Footprint {
-                x: 21,
-                y: 2,
-                width: 2,
-                height: 1,
-            },
-            spots: const { &[Spot::new(21, 3, Up), Spot::new(22, 3, Up)] },
+            bay: None,
             tools: tools(PRINTER_TOOLS),
             activity: |tool| {
                 Some(if matches!(tool.as_str(), PRINTER_LIST | PRINTER_GET) {
@@ -495,13 +485,7 @@ pub fn machines() -> [Builtin; id::ALL.len()] {
             name: "Server rack",
             sprite: Sprite::ServerRack,
             inspector: Inspector::ServerRack,
-            footprint: Footprint {
-                x: 27,
-                y: 2,
-                width: 2,
-                height: 1,
-            },
-            spots: const { &[Spot::new(27, 3, Up), Spot::new(28, 3, Up)] },
+            bay: None,
             tools: tools(SERVER_TOOLS),
             activity: |tool| Some(Activity::Background { tool }),
             run: run_server,
@@ -511,20 +495,7 @@ pub fn machines() -> [Builtin; id::ALL.len()] {
             name: "Whiteboard",
             sprite: Sprite::Whiteboard,
             inspector: Inspector::Whiteboard,
-            footprint: Footprint {
-                x: 8,
-                y: 0,
-                width: 4,
-                height: 2,
-            },
-            spots: const {
-                &[
-                    Spot::new(9, 2, Up),
-                    Spot::new(10, 2, Up),
-                    Spot::new(8, 2, Up),
-                    Spot::new(11, 2, Up),
-                ]
-            },
+            bay: None,
             tools: tools(&[WHITEBOARD_TOOLS, WORK_TOOLS].concat()),
             activity: |tool| match tool.as_str() {
                 WORK_SUBMIT | WORK_APPROVE => None,
@@ -537,8 +508,7 @@ pub fn machines() -> [Builtin; id::ALL.len()] {
             name: "Tickets",
             sprite: Sprite::Tickets,
             inspector: Inspector::Tickets,
-            footprint: Bay::TICKETS.footprint(),
-            spots: const { &Bay::TICKETS.spots() },
+            bay: Some(Bay::TICKETS),
             tools: tools(TICKET_TOOLS),
             activity: |tool| match tool.as_str() {
                 // The plan is on the whiteboard.
@@ -557,8 +527,7 @@ pub fn machines() -> [Builtin; id::ALL.len()] {
             name: "Mail",
             sprite: Sprite::Mail,
             inspector: Inspector::Mail,
-            footprint: Bay::MAIL.footprint(),
-            spots: const { &Bay::MAIL.spots() },
+            bay: Some(Bay::MAIL),
             tools: tools(MAIL_TOOLS),
             activity: |tool| match tool.as_str() {
                 // The floor knows the subject.
@@ -575,24 +544,7 @@ pub fn machines() -> [Builtin; id::ALL.len()] {
             name: "Coffee table",
             sprite: Sprite::CoffeeTable,
             inspector: Inspector::CoffeeTable,
-            footprint: Footprint {
-                x: 25,
-                y: 8,
-                width: 2,
-                height: 1,
-            },
-            spots: const {
-                &[
-                    Spot::new(25, 7, Down),
-                    Spot::new(26, 9, Up),
-                    Spot::new(24, 8, Right),
-                    Spot::new(27, 8, Left),
-                    Spot::new(26, 7, Down),
-                    Spot::new(25, 9, Up),
-                    Spot::new(24, 9, Right),
-                    Spot::new(27, 9, Left),
-                ]
-            },
+            bay: None,
             tools: tools(&[]),
             // The user starts a round at the coffee table. It has no tools, so there are no calls.
             activity: |name| Some(Activity::WorkTool { name }),
@@ -618,12 +570,8 @@ impl OfficeMachine for Builtin {
         self.sprite.clone()
     }
 
-    fn footprint(&self) -> Footprint {
-        self.footprint
-    }
-
-    fn spots(&self) -> Vec<Spot> {
-        self.spots.to_vec()
+    fn bay(&self) -> Option<Bay> {
+        self.bay
     }
 
     fn inspector(&self) -> Inspector {
@@ -661,8 +609,7 @@ impl OfficeMachine for Builtin {
             id: self.id.clone(),
             name: self.name.to_owned(),
             sprite: self.sprite(),
-            footprint: self.footprint,
-            spots: self.spots(),
+            bay: self.bay,
             inspector: self.inspector,
             status: MachineStatus::Ready,
             tools: self

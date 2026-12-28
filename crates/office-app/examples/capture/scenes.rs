@@ -8,7 +8,7 @@ use office_app::input::Key;
 use office_app::ui::clock::Phases;
 use office_core::agent::{Avatar, Away, AwayReason, ProcessState, TurnState};
 use office_core::harness::{AgentConfig, Harness};
-use office_core::ids::{JobId, QuestionId};
+use office_core::ids::{FloorId, JobId, QuestionId};
 use office_core::job::{JobState, JobView};
 use office_core::machine::Facing::{self, Down, Left, Right, Up};
 use office_core::machine::{Bay, MachinesView, Skin, Sprite};
@@ -19,8 +19,8 @@ use serde_json::json;
 use tempfile::TempDir;
 
 use crate::common::{
-    FakeFloor, FakeOffice, FakeSettings, TEST_MODEL, agent, agent_id, assistant, machine, todos,
-    user,
+    FakeFloor, FakeOffice, FakeSettings, TEST_MODEL, agent, agent_id, assistant, floor_id, machine,
+    todos, user,
 };
 
 /// What an employee does.
@@ -136,6 +136,8 @@ pub enum Step {
 pub struct Stage {
     pub name: &'static str,
     pub floor: Arc<FakeFloor>,
+    /// The floor with the room of the scene in version 2.
+    pub room: FloorId,
     pub settings: Arc<FakeSettings>,
     pub size: (i32, i32),
     /// Days since the start of 1970.
@@ -173,6 +175,7 @@ impl Stage {
             name,
             office: FakeOffice::new(std::slice::from_ref(&floor)),
             floor,
+            room: floor_id(FRONT_DESK),
             start_folder: PathBuf::from("/project"),
             opens: None,
             is_start: false,
@@ -191,6 +194,14 @@ impl Stage {
             is_window: false,
             stands: None,
         }
+    }
+
+    /// The floor with this number, in its own room.
+    pub fn on_floor(&mut self, number: u32) {
+        self.floor = FakeFloor::new(number, "/project");
+        self.floor.set_sounds(false);
+        self.office = FakeOffice::new(std::slice::from_ref(&self.floor));
+        self.room = floor_id(number);
     }
 
     /// The Unix time that the clock of the scene shows.
@@ -679,6 +690,9 @@ pub const SCENES: &[Scene] = &[
 ];
 
 /// Scenes for the parts that only version 2 has. They have no reference picture.
+/// Its room is the most like the one of version 1.
+const FRONT_DESK: u32 = 4;
+
 pub const NEW_SCENES: &[Scene] = &[
     scene(
         "v2-bays",

@@ -34,7 +34,7 @@ impl Sign<'_> {
         };
         let rise = (self.age / RISE_SECONDS).clamp(0.0, 1.0) * RISE;
         let alpha = ((END - self.age) / FADE).clamp(0.0, 1.0) as f32;
-        let mut area = machine.sprite.pixels();
+        let mut area = machine.sprite;
         area.y -= rise as i32;
         let anchor = Rect::from(view.screen(area));
         let block = ui.paper_block();

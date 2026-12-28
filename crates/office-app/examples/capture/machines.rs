@@ -9,12 +9,12 @@ use serde_json::{Value, json};
 
 use crate::common::{agent_id, machine};
 use crate::dialogs::{approval, toaster_approval};
+use crate::plan::machine_point;
 use crate::scenes::{Scene, Stage, Stand, Step, lounge, scene};
 
 const ADA: u32 = 1;
 const BOB: u32 = 2;
 /// Tiles in pixels.
-const TILE: f32 = 32.0;
 const TAB: &str = "Tab";
 
 /// The machines show JSON like this.
@@ -76,9 +76,7 @@ fn install(stage: &mut Stage, machine: MachineView) {
 }
 
 fn open(stage: &mut Stage) {
-    let place = Bay::all().next().unwrap().footprint();
-    let middle = |tile: u8| (f32::from(tile) + 0.5) * TILE;
-    stage.open_prop((middle(place.x), middle(place.y)));
+    stage.open_prop(machine_point(Bay::TICKETS));
 }
 
 fn idle(stage: &mut Stage) {

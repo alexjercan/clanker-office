@@ -3,10 +3,8 @@
 
 use office_core::agent::{AgentSummary, Avatar, Desk, ProcessState, TurnState};
 use office_core::harness::{AgentConfig, ContextUsage, Harness, Thinking};
-use office_core::ids::AgentId;
-use office_core::machine::{
-    Facing, Footprint, Inspector, MachineStatus, MachineView, Skin, Spot, Sprite,
-};
+use office_core::ids::{AgentId, FloorId};
+use office_core::machine::{Bay, Inspector, MachineStatus, MachineView, Skin, Sprite};
 
 pub fn id(id: u32) -> AgentId {
     AgentId::new(id).unwrap()
@@ -38,22 +36,22 @@ pub fn agent(number: u32, desk: u8) -> AgentSummary {
     }
 }
 
+/// The number of a floor. The floors 1 to 5 have all rooms.
+pub fn floor(number: u32) -> FloorId {
+    FloorId::new(number).unwrap()
+}
+
+pub fn bay(number: u8) -> Bay {
+    Bay::try_from(number).unwrap()
+}
+
 /// An external machine in a bay.
-pub fn machine(name: &str, x: u8) -> MachineView {
+pub fn machine(name: &str, bay: Bay) -> MachineView {
     MachineView {
         id: name.parse().unwrap(),
         name: name.to_owned(),
         sprite: Sprite::Skin(Skin::Radar),
-        footprint: Footprint {
-            x,
-            y: 14,
-            width: 2,
-            height: 1,
-        },
-        spots: vec![
-            Spot::new(x, 13, Facing::Down),
-            Spot::new(x + 1, 13, Facing::Down),
-        ],
+        bay: Some(bay),
         inspector: Inspector::Generic,
         status: MachineStatus::Ready,
         tools: Vec::new(),

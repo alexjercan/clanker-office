@@ -18,9 +18,9 @@ use crate::tickets::{self, LEFT_BUTTON, PANE, RIGHT_BUTTON, TRY_AGAIN, changes, 
 use crate::world::*;
 
 /// The lower part, as for the tickets.
-const MAILBOX: (u32, u32) = (256, 466);
+const MAILBOX: (u32, u32) = (928, 82);
 /// The mailbox in the room.
-const BOX: ((usize, usize), (usize, usize)) = ((224, 395), (70, 75));
+const BOX: ((usize, usize), (usize, usize)) = ((896, 20), (64, 85));
 /// The second row of the list of tickets.
 const SECOND_TICKET: (u32, u32) = (250, 100);
 const REPLY_FIELD: (u32, u32) = (650, 200);

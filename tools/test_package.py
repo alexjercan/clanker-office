@@ -30,7 +30,7 @@ MANIFEST = Path(__file__).resolve().parent.parent / "extension/manifest.chromium
 SLOW_CLICK = 0.1
 TITLE = "^workspace - Office$"
 # Places in the window with its first size.
-DESK_3 = (400, 145)
+DESK_3 = (112, 241)
 FORM_NAME = (300, 118)
 FORM_HIRE = (804, 449)
 COMPOSER = (400, 440)

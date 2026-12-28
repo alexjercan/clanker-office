@@ -236,31 +236,53 @@ capabilities natively from day one:
 
 ---
 
-## 3. Pluggable Machines & Tightened 30x16 Room Layout
+## 3. Pluggable Machines & Room Layouts
 
-### 3.1 Tightened 30x16 Floor Plan (Exact Tile Coordinates)
+### 3.1 Five Floor Layouts
 
-Keeping the native **30x16 tile grid** (32x32 px tiles, 960x512 native
-resolution) while tightening vertical spacing opens a full 6-bay machine row
-along the bottom of the room:
+All rooms keep the native **30x16 tile grid** (32x32 px tiles, 960x512 native
+resolution) with the wall in the rows 0 and 1. There are five rooms, and the
+floors use them in turn: the room of floor `n` is `(n - 1) % 5`. So floor 6 has
+the same room as floor 1.
 
-| Zone / Prop | Baseline (C v1) | Target (Rust v2) |
-| --- | --- | --- |
-| Top wall (`y = 0..1`) | Clock `(13,0)`, 4 Windows, Whiteboard `(8..11,0..1)`, Door `(15..16,0..1)` | Clock `(13,0)`, 4 Windows, Whiteboard `(8..11,0..1)`, **Elevator** `(15..16,0..1)` |
-| Top floor fixtures (`y = 2`) | Plant `(0,2)`, Printer `(21..22,2)`, Server Rack `(27..28,2)` | Same permanent core fixtures: Plant `(0,2)`, Printer `(21..22,2)`, Server Rack `(27..28,2)` |
-| Desk Row 1 (Desks 1-4) | `y = 5` (chairs `y = 6`), `x = 1, 6, 11, 16` | **`y = 4`** (chairs `y = 5`), `x = 1, 6, 11, 16` |
-| Mid aisle | `y = 7..8` | `y = 6` (walkable corridor between rows) |
-| Desk Row 2 (Desks 5-8) | `y = 10` (chairs `y = 11`), `x = 1, 6, 11, 16` | **`y = 8`** (chairs `y = 9`), `x = 1, 6, 11, 16` |
-| Lounge & Coffee Table | Sofa/Water/Lamp `y = 7`, Coffee Table `(25..26,10)`, coffee spots `y = 9..11`, lounge spots `y = 8..12` | Water `(22,5)`, Sofa `(24..26,5)`, Lamp `(28,5)`, Coffee Table `(25..26,8)`; coffee spots `y = 7..9` (`(25,7),(26,9),(24,8),(27,8),(26,7),(25,9),(24,9),(27,9)`); 8 lounge spots `y = 6..10` (`(22,6),(23,8),(28,8),(25,10),(26,6),(24,6),(28,6),(27,10)`) |
-| Lower corridor | `y = 12..13` | **`y = 11..12`** (2-tile walkable corridor across full width) |
-| Bottom corners | Lamp `(0,14)`, Plants `(20,14)` and `(29,14)` | Keep Lamp `(0,14)` and Plant `(29,14)`; remove `(20,14)` plant to clear Bay 5 |
-| **6 Bottom Machine Bays** | None | **6 bays at `y = 14`** (2-tile-wide sprites `y = 13..14`, blocking base `y = 14`), left tiles **`x = 2, 7, 12, 17, 22, 27`**. `y = 13` remains walkable as the standing row: each bay's two interaction spots are **`(x, 13)` and `(x+1, 13)` facing `OFFICE_DOWN`** (y-sorting draws the bay's lower console row in front of the employee's feet). |
+| Floor | Room | Desks | Elevator | Tickets and Mail | Printer, rack, Git station | TV and kitchen |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Studio | 2 columns x 4 rows on the left | `x = 14` | Top right | Printer top left, the others at the top | Break room on the right |
+| 2 | Plaza | 4 on the left, 4 on the right | `x = 14` | Alcove at the bottom left, with the Git station | Alcove at the bottom right | Lounge in the middle, kitchen below it |
+| 3 | Reception | 4 columns x 2 rows on the left | `x = 2` | Counter beside the elevator | Room on the right | Top right |
+| 4 | Front Desk | 4 columns x 2 rows on the left | `x = 15` | Counter at the bottom | Printer and rack at the top, Git station at the bottom | Bottom right |
+| 5 | Alcoves | 4 columns x 2 rows on the left | `x = 13` | Alcove at the bottom left | Printer and rack at the top, Git station in the middle alcove | TV at the bottom right, kitchen at the top right |
 
-Bay 1 (`x = 2`) always has the built-in Tickets machine (see 3.4), and Bay 2 (`x = 7`)
-the built-in Mail machine (see 3.6). Bays 3 to 6 are for the machines of the project.
+Each room has 8 desks, 4 windows, a whiteboard, a clock, an elevator, a printer,
+a server rack, a Git station, a TV with a console, a coffee table, a sofa or
+beanbags at the TV, a kitchenette with a fridge, a water dispenser, a snack
+machine, a dartboard, pictures, and 6 bays. The exact tiles are only in
+`crates/office-sim/src/plan.rs`. The tests in `crates/office-sim/tests/map.rs`
+check each room with each group of own machines: no two bases overlap, each spot
+can be reached from the elevator, and an employee at its spot closes no way.
 
-Unused bays on a floor render as clean open floor. Rug rectangles shift up to
-match the new lounge (`x = 22..28, y = 6..10`) and desk rows.
+**Bays.** Bay 1 always has the built-in Tickets machine (see 3.4), and Bay 2 the
+built-in Mail machine (see 3.6). Bays 3 to 6 are for the machines of the project.
+The room gives each bay its place. A bay is 2 tiles wide and has 2 spots:
+
+- **Front:** the employees stand below the machine and look up.
+- **Behind:** they stand above it and look down. The lower part of the machine
+  covers their feet.
+
+A free bay can have furniture (a bookshelf, plants, beanbags). It goes away when a
+machine uses the bay.
+
+**Shared tiles.** Only the seats of a sofa and the places at the coffee table can
+have the same tile. The simulation does not give a tile to an employee if another
+one claimed it.
+
+**Small windows.** A window that is smaller than 960x512 shows a part of the room
+at scale 1, first the center. The room slides while the mouse is less than 48
+pixels from an edge of the window that hides something, and stops at the edge of
+the room. It does not move behind a window or a bubble. Each floor keeps its
+place.
+
+**TV and Git station.** The user can click them. The agents do not use them.
 
 ### 3.2 `OfficeMachine` Module Architecture
 
@@ -269,11 +291,10 @@ interactive machine implements one unified `OfficeMachine` contract:
 
 1. **Identity, Visuals & Interaction Spots:** Unique `machine_id`, display
    name, sprite (built-in pixel-art asset, generic machine skin such as
-   terminal/radar/cabinet, or project-local PNG), footprint, and its own
-   declared `spots()` (tile coordinates + facing direction). Built-in core
-   fixtures (Whiteboard, Printer, Server Rack, Coffee Table) declare their own
-   top-wall/lounge spots; the Tickets machine, the Mail machine and the external machines use the
-   `(x, 13)` / `(x+1, 13)` `OFFICE_DOWN` spots of their bay.
+   terminal/radar/cabinet, or project-local PNG), and its `bay()`. The core
+   fixtures (Whiteboard, Printer, Server Rack, Coffee Table) have no bay. The
+   room of the floor has the place and the spots of each bay and each fixture
+   (see 3.1).
 2. **Per-Floor Scoped MCP Tools & Namespacing:**
    - Built-in machines keep their exact v1 tool names (`todo_create`,
      `attach_files`, `background_start`, etc.) so the v1 `tools/list` parity
@@ -292,7 +313,7 @@ interactive machine implements one unified `OfficeMachine` contract:
      also surfaces a non-blocking banner offering to restart/resume active
      agents on that floor so they pick up the updated toolset.
 3. **Room Activity Hook:** Whenever an agent invokes a machine's tool, the
-   simulation routes that employee to one of that machine's declared spots and
+   simulation routes that employee to one of the spots of that machine and
    displays its tool icon/activity.
 4. **Inspector UI Window:** Clicking the machine opens either:
    - A **built-in rich module window** (Whiteboard, Printer, Server Rack,
@@ -628,6 +649,6 @@ prompt, and without the lock of the floor.
 | 1 | Default idle sleep timeout | `10 minutes` (overridable via `OFFICE_IDLE_SLEEP_SECS` for tests) |
 | 2 | Maximum simultaneous live floors | Soft limit of `8` live floors (oldest fully-sleeping floor unloads cleanly if exceeded) |
 | 3 | Hire, `/new`, and config edits on a sleeping floor | Start/wake the agent immediately as in v1 |
-| 4 | Built-in Printer & Server Rack placement | Permanent core fixtures at `y = 2`; Bay 1 has the built-in Tickets machine, Bay 2 the built-in Mail machine, and Bays 3 to 6 (`y = 14`) are for optional per-floor machines |
+| 4 | Built-in Printer & Server Rack placement | Permanent core fixtures of each room; Bay 1 has the built-in Tickets machine, Bay 2 the built-in Mail machine, and Bays 3 to 6 are for optional per-floor machines |
 | 5 | CLI crash recovery | Keep manual Return-to-retry (matches v1) unless user enables auto-retry |
 | 6 | Restart persistence for queued messages / jobs | Defer to post-v2.0 unless trivial in `office-core` |

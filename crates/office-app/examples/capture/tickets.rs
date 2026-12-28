@@ -19,12 +19,12 @@ use tempfile::TempDir;
 
 use crate::common::{Task, agent_id, todos};
 use crate::computer::themes;
+use crate::plan::machine_point;
 use crate::scenes::{Pose, Scene, Stage, Stand, Step, at, lounge, scene, seat};
 
 pub const ADA: u32 = 1;
 pub const BOB: u32 = 2;
 pub const CLEO: u32 = 3;
-const TILE: f32 = 32.0;
 pub const MINUTE: i64 = 60;
 pub const NOON: i64 = 12 * 60 * MINUTE;
 const TICKET: &str = "Ticket";
@@ -164,9 +164,7 @@ impl Stage {
     }
 
     pub fn open_tickets(&mut self) {
-        let place = Bay::TICKETS.footprint();
-        let middle = |tile: u8| (f32::from(tile) + 0.5) * TILE;
-        self.open_prop((middle(place.x), middle(place.y)));
+        self.open_prop(machine_point(Bay::TICKETS));
     }
 }
 
@@ -491,10 +489,8 @@ fn quiet(stage: &mut Stage) {
 
 fn hover(stage: &mut Stage) {
     tickets(stage);
-    let place = Bay::TICKETS.footprint();
-    let middle = |tile: u8| (f32::from(tile) + 0.5) * TILE;
-    stage.is_window = true;
-    stage.move_to(middle(place.x), middle(place.y));
+    let (x, y) = machine_point(Bay::TICKETS);
+    stage.move_to(x, y);
 }
 
 fn reads(stage: &mut Stage) {

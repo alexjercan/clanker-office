@@ -6,10 +6,12 @@ use office_core::machine::{Bay, Facing, Sprite};
 use office_core::theme::Rgba;
 use office_sim::light::{Light, hour_angle, light_at, minute_angle};
 use office_sim::map::{
-    Area, COLUMNS, DESKS, HEIGHT, Prop, PropKind, ROWS, TILE, View, WALL_ROWS, WIDTH, Zone,
-    desk_index, direction_index, spot_tile,
+    Area, Beanbag, COLUMNS, Counter, Cupboard, DESKS, HEIGHT, Panel, Picture as WallPicture, Prop,
+    PropKind, ROWS, SofaSide, TILE, View, WALL_ROWS, WIDTH, Zone, desk_index, direction_index,
+    spot_tile,
 };
-use office_sim::sim::{Badge, Leaver, LeaverStage, Place, Sim, Worker};
+use office_sim::plan::Rug;
+use office_sim::sim::{Badge, Leaver, LeaverStage, Place, SEATED_RISE, Sim, Worker};
 
 use crate::assets::Sheet;
 use crate::mailbox::MailLook;
@@ -21,6 +23,8 @@ use crate::ui::{Ui, columns};
 const EMPLOYEE_FRAMES: i32 = 4;
 const TYPE_FRAME_RATE: i32 = 6;
 const PROP_FRAME_RATE: i32 = 3;
+/// The charts and the lamps of a screen change slowly.
+const SCREEN_FRAME_RATE: i32 = 1;
 const WALK_FRAME_RATE: i32 = 8;
 const IDLE_FRAME_RATE: i32 = 2;
 const TALK_FRAME_RATE: i32 = 5;
@@ -237,6 +241,12 @@ impl Room<'_> {
         Self::step(seconds, PROP_FRAME_RATE, offset, frames)
     }
 
+    fn screen_frame(&self, frames: i32) -> i32 {
+        let clock = &self.ui.clock;
+        let seconds = clock.elapsed + clock.phases.props;
+        Self::step(seconds, SCREEN_FRAME_RATE, 0, frames)
+    }
+
     /// Draw a part of a sheet at a position in room pixels.
     fn part(&mut self, sheet: Sheet, source: Rect, x: i32, y: i32, tint: Color) {
         let area = Area::new(x, y, source.width as i32, source.height as i32);
@@ -278,11 +288,17 @@ impl Room<'_> {
                 self.sprite(Sheet::Room, tile as i32, x * TILE, y * TILE);
             }
         }
-        let map = self.sim.map();
-        for rug in map.work_rugs {
-            self.rug(Sheet::RugWork, rug);
+        let sim = self.sim;
+        for (rug, area) in &sim.map().rugs {
+            let sheet = match rug {
+                Rug::Work => Sheet::RugWork,
+                Rug::Lounge => Sheet::RugLounge,
+                Rug::Mail => Sheet::RugMail,
+                Rug::Machines => Sheet::RugMachines,
+                Rug::Kitchen => Sheet::RugKitchen,
+            };
+            self.rug(sheet, *area);
         }
-        self.rug(Sheet::RugLounge, map.lounge_rug);
     }
 
     fn rug(&mut self, sheet: Sheet, area: Area) {
@@ -321,7 +337,7 @@ impl Room<'_> {
                 continue;
             }
             // Center the pool of light on the foot of the lamp.
-            let foot = prop.base.unwrap_or(prop.sprite).pixels();
+            let foot = prop.foot();
             let x = foot.x + (TILE - info.width) / 2;
             let y = foot.y + (TILE - info.height) / 2;
             self.tinted(Sheet::Light, 0, x, y, tint);
@@ -347,7 +363,7 @@ impl Room<'_> {
     }
 
     fn prop(&mut self, prop: &Prop, light: &Light) {
-        let Area { x, y, .. } = prop.sprite.pixels();
+        let Area { x, y, .. } = prop.sprite;
         let sim = self.sim;
         let (sheet, frame) = match &prop.kind {
             PropKind::Window => {
@@ -386,7 +402,7 @@ impl Room<'_> {
                     0
                 };
                 self.sprite(Sheet::Desk, frame, x, y);
-                let base = prop.base.unwrap_or(prop.sprite).pixels();
+                let base = prop.foot();
                 let at = (base.x + DESK_NUMBER.0, base.y + DESK_NUMBER.1);
                 self.sprite(Sheet::DeskNumbers, number - 1, at.0, at.1);
                 return;
@@ -396,7 +412,7 @@ impl Room<'_> {
                 let machine = machines.iter().find(|machine| machine.id == *id);
                 let sheet = match machine.map(|machine| &machine.sprite) {
                     Some(Sprite::Picture(path)) => {
-                        let target = self.view.screen(prop.sprite.pixels()).into();
+                        let target = self.view.screen(prop.sprite).into();
                         self.ui.canvas.commands.push(Draw::Image {
                             picture: Picture::File(path.clone()),
                             source: Rect::default(),
@@ -439,7 +455,48 @@ impl Room<'_> {
             }
             PropKind::Elevator => (Sheet::Elevator, i32::from(sim.elevator.frame())),
             PropKind::Whiteboard => (Sheet::Whiteboard, 0),
-            PropKind::Sofa => (Sheet::Sofa, 0),
+            PropKind::Tv => {
+                let sheet = if prop.sprite.width == Sheet::TvWide.info().width {
+                    Sheet::TvWide
+                } else {
+                    Sheet::Tv
+                };
+                (sheet, self.screen_frame(sheet.info().frames))
+            }
+            PropKind::GitStation => {
+                let frames = Sheet::GitStation.info().frames;
+                (Sheet::GitStation, self.screen_frame(frames))
+            }
+            PropKind::Fridge => (Sheet::Fridge, 0),
+            PropKind::Kitchenette(Cupboard::Wall) => (Sheet::Kitchenette, 0),
+            PropKind::Kitchenette(Cupboard::None) => (Sheet::Kitchenette, 1),
+            PropKind::SnackMachine => (Sheet::SnackMachine, 0),
+            PropKind::Table => (Sheet::SmallTable, 0),
+            PropKind::Sofa(SofaSide::Front) => (Sheet::Sofa, 0),
+            PropKind::Sofa(SofaSide::Back) => {
+                if prop.sprite.width == Sheet::SofaBackWide.info().width {
+                    (Sheet::SofaBackWide, 0)
+                } else {
+                    (Sheet::SofaBack, 0)
+                }
+            }
+            PropKind::Beanbag(Beanbag::Blue) => (Sheet::Beanbag, 0),
+            PropKind::Beanbag(Beanbag::Yellow) => (Sheet::Beanbag, 1),
+            PropKind::Counter(Counter::Trays) => (Sheet::Counter, 0),
+            PropKind::Counter(Counter::Bell) => (Sheet::Counter, 1),
+            PropKind::Bookshelf => (Sheet::Bookshelf, 0),
+            PropKind::Planter => (Sheet::Planter, 0),
+            PropKind::Dartboard => (Sheet::Dartboard, 0),
+            PropKind::Picture(picture) => match picture {
+                WallPicture::Planet => (Sheet::Picture, 0),
+                WallPicture::Mountain => (Sheet::Picture, 1),
+                WallPicture::Cat => (Sheet::Picture, 2),
+                WallPicture::Rocket => (Sheet::Picture, 3),
+                WallPicture::Shelf => (Sheet::Pictures, 0),
+            },
+            PropKind::Partition(Panel::Left) => (Sheet::Partition, 0),
+            PropKind::Partition(Panel::Middle) => (Sheet::Partition, 1),
+            PropKind::Partition(Panel::Right) => (Sheet::Partition, 2),
             PropKind::CoffeeTable => (Sheet::CoffeeTable, 0),
             PropKind::Plant => (Sheet::Plant, 0),
         };
@@ -519,7 +576,7 @@ impl Room<'_> {
         let Some(part) = self.mails.letter else {
             return;
         };
-        let Area { x, y, .. } = prop.sprite.pixels();
+        let Area { x, y, .. } = prop.sprite;
         let info = Sheet::Letter.info();
         let height = (((1.0 - part) * info.height as f32).round() as i32).max(1);
         let source = Rect::at(0, 0, info.width, height);
@@ -660,8 +717,7 @@ impl Room<'_> {
 
     /// The place of an employee in the order of drawing.
     fn depth(&self, worker: &Worker, feet: i32) -> (i32, Layer) {
-        let prop = self.sim.map().prop_at(worker.tile);
-        let at_machine = prop.is_some_and(|prop| matches!(prop.kind, PropKind::Machine(..)));
+        let at_machine = self.sim.map().is_behind_machine(worker.tile);
         let layer = if at_machine && !worker.is_walking() {
             Layer::AtMachine
         } else {
@@ -686,13 +742,18 @@ impl Room<'_> {
         let mut items = Vec::new();
         for prop in sim.map().props() {
             if let PropKind::Machine(_, bay) = &prop.kind {
+                let bottom = prop.sprite.bottom();
                 if *bay == Bay::MAIL {
-                    let bottom = prop.sprite.bottom() * TILE - 1;
-                    items.push(((bottom, Layer::Fixed), Item::Letter(prop)));
+                    items.push(((bottom - 1, Layer::Fixed), Item::Letter(prop)));
                 }
-                items.extend((0..prop.sprite.height).map(|row| {
-                    let bottom = (prop.sprite.y + row + 1) * TILE;
-                    let layer = if row + 1 < prop.sprite.height {
+                if !sim.map().is_used_from_behind(*bay) {
+                    items.push(((bottom, Layer::Fixed), Item::Prop(prop)));
+                    continue;
+                }
+                let rows = prop.sprite.height / TILE;
+                items.extend((0..rows).map(|row| {
+                    let bottom = prop.sprite.y + (row + 1) * TILE;
+                    let layer = if row + 1 < rows {
                         Layer::MachineTop
                     } else {
                         Layer::Fixed
@@ -700,7 +761,7 @@ impl Room<'_> {
                     ((bottom, layer), Item::MachineRow(prop, row))
                 }));
             } else {
-                let bottom = prop.sprite.bottom() * TILE;
+                let bottom = prop.sprite.bottom();
                 items.push(((bottom, Layer::Fixed), Item::Prop(prop)));
             }
         }
@@ -724,7 +785,7 @@ impl Room<'_> {
             match item {
                 Item::Prop(prop) => self.prop(prop, light),
                 Item::MachineRow(prop, row) => {
-                    let mut area = prop.sprite.pixels();
+                    let mut area = prop.sprite;
                     area.y += row * TILE;
                     area.height = TILE;
                     self.ui.canvas.begin_clip(self.view.screen(area).into());
@@ -741,7 +802,7 @@ impl Room<'_> {
 
     /// The light of one prop: its glow, and the parts that shine and so keep their full color.
     fn lamps(&self, prop: &Prop, strength: Color, lamps: &mut Vec<Lamp>) {
-        let Area { x, y, .. } = prop.sprite.pixels();
+        let Area { x, y, .. } = prop.sprite;
         let glow = |sheet, x, y| Lamp::Glow {
             sheet,
             x,
@@ -765,6 +826,13 @@ impl Room<'_> {
                 lamps.push(shape(x + 7, y + 9, 18, 16, strength));
             }
             PropKind::ServerRack => lamps.push(glow(Sheet::GlowRack, x + 32, y + 40)),
+            PropKind::Tv => {
+                let width = prop.sprite.width;
+                lamps.push(glow(Sheet::GlowScreen, x + width / 2, y + 40));
+                lamps.push(shape(x + 7, y + 11, width - 14, 39, WHITE));
+            }
+            PropKind::GitStation => lamps.push(shape(x + 10, y + 9, 44, 25, WHITE)),
+            PropKind::SnackMachine => lamps.push(shape(x + 6, y + 11, 16, 30, WHITE)),
             PropKind::Desk(desk) => {
                 let worker = self.sim.at_desk(desk_index(desk));
                 if worker.is_some_and(Worker::is_seated) {
@@ -802,7 +870,7 @@ impl Room<'_> {
         let Some(elevator) = props.iter().find(|prop| prop.kind == PropKind::Elevator) else {
             return;
         };
-        let at = elevator.sprite.pixels();
+        let at = elevator.sprite;
         let digits = self.floor.floor.to_string();
         let digits = digits.bytes().filter(u8::is_ascii_digit);
         let mut glyphs = vec![FLOOR_LETTER];
@@ -835,13 +903,27 @@ impl Room<'_> {
         }
         let widest = rows.iter().map(|(text, _)| columns(text)).max();
         let columns = widest.unwrap_or(0).min(limit);
-        let area = self.view.screen(desk.sprite.pixels());
+        let area = self.view.screen(desk.sprite);
         let ui = &mut *self.ui;
         let pad = PLATE_PAD + ui.border;
         let width = columns * ui.cell + 2 * pad;
         let height = rows.len() as i32 * ui.line + 2 * ui.border;
         let x = (area.x as f32 + (area.width - width) as f32 / 2.0) as i32;
+        // The desks can be close to each other. Do not cover the employee at the desk above.
+        let seats = self.sim.map().spots(Zone::Desks).iter().map(|seat| {
+            let feet = spot_tile(*seat).step(Facing::Down);
+            Area::tile(feet).pixels()
+        });
+        let above = seats
+            .filter(|feet| {
+                feet.x >= desk.sprite.x
+                    && feet.x < desk.sprite.x + desk.sprite.width
+                    && feet.y <= desk.sprite.y
+            })
+            .map(|feet| self.view.screen(feet).y - SEATED_RISE * self.view.scale)
+            .max();
         let y = area.y + PLATE_DROP * self.view.scale - height;
+        let y = above.map_or(y, |above| y.max(above));
         let plate = Rect::at(x, y, width, height);
         ui.panel(plate, theme.border);
         for (i, (text, color)) in (0..).zip(&rows) {
@@ -933,7 +1015,7 @@ impl Room<'_> {
                 self.hierarchy(worker);
                 worker.area()
             }
-            Target::Prop(prop) => prop.sprite.pixels(),
+            Target::Prop(prop) => prop.sprite,
         };
         let color = HIGHLIGHT.fade(HIGHLIGHT_ALPHA);
         let area = self.view.screen(area).into();
@@ -955,11 +1037,13 @@ impl Room<'_> {
             return Some(Target::Prop(sign.clone()));
         }
         let room = self.view.point(mouse.x, mouse.y);
-        if let Some(worker) = room.and_then(|(x, y)| self.sim.worker_at(x, y)) {
+        let (x, y) = room?;
+        if let Some(worker) = self.sim.worker_at(x, y) {
             return Some(Target::Worker(Box::new(worker.clone())));
         }
-        let tile = self.view.tile(mouse.x, mouse.y)?;
-        let prop = self.sim.map().prop_at(tile)?;
-        Some(Target::Prop(prop.clone()))
+        let prop = self.sim.map().prop_at(x, y)?;
+        // A wall is not a thing to use.
+        let is_wall = matches!(prop.kind, PropKind::Partition(_));
+        (!is_wall).then(|| Target::Prop(prop.clone()))
     }
 }

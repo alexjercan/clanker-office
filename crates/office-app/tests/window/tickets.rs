@@ -102,7 +102,7 @@ fn a_ticket_of_the_user_gets_done() {
     let connections = connections(&world, Harness::Claude);
     let hold = world.path("fake/hold");
     fs::write(&hold, "").unwrap();
-    let machine = ((64, 370), (300, 110));
+    let machine = ((660, 20), (300, 110));
     open(&screen);
     screen.save("tickets-empty");
     create(&screen, "Dark mode", "The page is *white*");

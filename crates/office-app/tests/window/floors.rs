@@ -14,8 +14,9 @@ fn an_agent_works_while_the_user_is_on_another_floor() {
     let mut world = World::new();
     fs::create_dir(world.path("home")).unwrap();
     let (alpha, beta) = (world.project(), world.add_project("beta"));
-    prepare(&world, &beta, false);
+    // The first one gets the room of floor 1.
     prepare(&world, &alpha, true);
+    prepare(&world, &beta, false);
     world.shutdown();
     let mut screen = Screen::new();
     let _app = start(&world, &screen);

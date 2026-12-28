@@ -231,7 +231,7 @@ impl Machines {
     pub fn view(&self) -> MachinesView {
         let externals = self.externals();
         let mut external: Vec<_> = externals.machines.iter().map(|m| m.view()).collect();
-        external.sort_by_key(|machine| machine.footprint.x);
+        external.sort_by_key(|machine| machine.bay);
         MachinesView {
             machines: self
                 .fixed

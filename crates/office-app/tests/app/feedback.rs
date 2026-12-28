@@ -3,9 +3,10 @@
 use office_app::input::{Event, Key, Modifiers};
 use office_app::ui::canvas::Rect;
 use office_core::api::{FloorApi, SettingsApi};
+use office_sim::map::PropKind;
 
 use crate::common::{FakeFloor, SettingsCall};
-use crate::desktop::{Desktop, ELEVATOR, FLOOR, FRAME, PROJECT, WHITEBOARD, alpha, floor};
+use crate::desktop::{Desktop, FLOOR, FRAME, PROJECT, alpha, floor};
 use crate::printer::{Files, TO_PRINTER, VIEW_IMAGE};
 use crate::tickets::{image, office};
 
@@ -129,7 +130,7 @@ fn the_windows_behind_a_report_get_no_input() {
     assert!(desktop.app.computer().is_none());
 
     // A window of the room.
-    desktop.click_at(WHITEBOARD);
+    desktop.click_at(desktop.prop(&PropKind::Whiteboard));
     assert!(desktop.has_window());
     desktop.report();
     desktop.key(Key::KEY_ESCAPE);
@@ -245,7 +246,7 @@ fn a_report_needs_an_open_floor() {
     assert!(!desktop.app.ui.wants_shot && !desktop.reports());
     desktop.app.open(PROJECT.as_ref());
     desktop.frame();
-    desktop.click_at(ELEVATOR);
+    desktop.click_at(desktop.prop(&PropKind::Elevator));
     assert!(desktop.app.directory().is_some());
     desktop.key(F10);
     assert!(!desktop.reports());

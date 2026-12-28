@@ -43,14 +43,14 @@ fn props(stage: &mut Stage) {
 
 /// All are behind the machines. Cleo uses one, and Gus thinks at one.
 const MACHINES: &[Stand] = &[
-    walk(1, 84, 448, Left),
+    walk(1, 136, 448, Left),
     Stand(2, Pose::Brings, 236, 448, Right),
     at(3, Pose::Bay(3, 0)),
-    walk(4, 420, 448, Right),
-    Stand(5, Pose::Carry, 556, 448, Left),
-    Stand(6, Pose::HandsIn(1), 716, 448, Left),
-    walk(THINKS, 864, 448, Down),
-    walk(8, 918, 448, Left),
+    walk(4, 330, 448, Right),
+    Stand(5, Pose::Carry, 424, 448, Left),
+    Stand(6, Pose::HandsIn(1), 480, 448, Left),
+    walk(THINKS, 512, 448, Down),
+    walk(8, 586, 448, Left),
 ];
 /// Behind a desk, the water, the sofa and a lamp, and in front of the printer, the rack and the table.
 const PROPS: &[Stand] = &[
@@ -61,7 +61,7 @@ const PROPS: &[Stand] = &[
     walk(5, 890, 160, Right),
     walk(6, 684, 104, Up),
     walk(7, 880, 104, Up),
-    Stand(8, Pose::Carry, 820, 360, Up),
+    Stand(8, Pose::Carry, 800, 360, Up),
 ];
 
 pub const DEPTH_SCENES: &[Scene] = themes! {

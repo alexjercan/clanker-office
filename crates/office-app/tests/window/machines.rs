@@ -266,8 +266,9 @@ fn new_tools_offer_a_restart_and_stay_on_their_floor() {
     let mut world = World::new();
     fs::create_dir(world.path("home")).unwrap();
     let (project, beta) = (world.project(), world.add_project("beta"));
-    prepare(&world, &beta, true);
+    // The first one gets the room of floor 1.
     prepare_team(&world, &project, &[form("Boss", Harness::Claude, None)]);
+    prepare(&world, &beta, true);
     world.shutdown();
     add_machine(&project, MACHINE_SOURCE, json!({}));
     let (mut screen, mut app) = open(&world, &project);

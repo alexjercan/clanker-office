@@ -18,6 +18,7 @@ use office_sim::sim::{Gathering, Sim};
 
 use crate::input::Key;
 use crate::mailbox::{MailLook, Mailbox};
+use crate::pan::Pan;
 use crate::room::{Nameplates, Room, Target};
 use crate::start::{Decision, Opening};
 use crate::ticket_printer::{Look, TicketPrinter};
@@ -42,6 +43,8 @@ const TITLE: &str = "Office";
 
 /// A live project.
 struct Floor {
+    /// The part of the room that a small window shows.
+    pan: Pan,
     api: Arc<dyn FloorApi>,
     view: Arc<FloorView>,
     sim: Sim,
@@ -80,7 +83,8 @@ impl Floor {
             },
         );
         Self {
-            sim: Sim::new(RoomMap::office(&view.machines.machines)),
+            pan: Pan::default(),
+            sim: Sim::new(RoomMap::office(view.floor, &view.machines.machines)),
             view,
             api,
             cues: RoomCues::default(),
@@ -118,7 +122,8 @@ impl Floor {
         let mut cues = Vec::new();
         let view = self.api.view();
         if !Arc::ptr_eq(&view.machines, &self.view.machines) {
-            self.sim.set_map(RoomMap::office(&view.machines.machines));
+            self.sim
+                .set_map(RoomMap::office(view.floor, &view.machines.machines));
         }
         self.view = view;
         self.sim
@@ -419,11 +424,18 @@ impl App {
             floor.sim.is_moving()
                 || floor.tickets.is_moving()
                 || floor.mailbox.is_moving()
+                || floor.pan.is_moving
                 || floor.bubble.is_some()
                 || floor.has_window()
         }) || self.has_start_window()
             // The next frame ends the recording of a closed window.
             || self.ui.microphone.is_active()
+    }
+
+    /// A small window shows another part of the room.
+    pub fn is_sliding(&self) -> bool {
+        let floor = self.active.and_then(|active| self.floors.get(&active));
+        floor.is_some_and(|floor| floor.pan.is_moving)
     }
 
     /// Go to a live floor at once. The windows of the old floor close.
@@ -594,7 +606,8 @@ impl App {
     }
 
     fn draw_floor(&mut self, floor: &mut Floor, seconds: f32) -> Tooltip {
-        let view = View::fit(self.ui.width, self.ui.height);
+        let is_free = !self.has_start_window() && !floor.has_window() && floor.bubble.is_none();
+        let view = floor.pan.update(&self.ui, is_free);
         let tickets = floor.tickets.look(&floor.view, self.ui.clock.elapsed);
         let mails = floor.mailbox.look(self.ui.clock.elapsed);
         floor.plates = Room {
@@ -855,7 +868,23 @@ impl App {
                     // The same click must not use a control of the window.
                     self.ui.accept = false;
                 }
-                PropKind::Sofa | PropKind::Plant | PropKind::Lamp | PropKind::Window => {}
+                // Their windows come with the next change.
+                PropKind::Tv | PropKind::GitStation => {}
+                PropKind::Fridge
+                | PropKind::Kitchenette(_)
+                | PropKind::SnackMachine
+                | PropKind::Table
+                | PropKind::Sofa(_)
+                | PropKind::Beanbag(_)
+                | PropKind::Counter(_)
+                | PropKind::Bookshelf
+                | PropKind::Planter
+                | PropKind::Plant
+                | PropKind::Lamp
+                | PropKind::Window
+                | PropKind::Dartboard
+                | PropKind::Picture(_)
+                | PropKind::Partition(_) => {}
             }
         }
         tooltip

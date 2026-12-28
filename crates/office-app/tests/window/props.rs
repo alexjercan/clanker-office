@@ -105,10 +105,11 @@ fn a_retro_goes_on_while_the_user_is_on_another_floor() {
     let mut world = World::new();
     fs::create_dir(world.path("home")).unwrap();
     let (alpha, beta) = (world.project(), world.add_project("beta"));
-    prepare(&world, &beta, false);
+    // The first one gets the room of floor 1.
     let boss = form("Boss", Harness::Claude, None);
     let ada = form("Ada", Harness::Copilot, Some(AgentId::new(1).unwrap()));
     prepare_team(&world, &alpha, &[boss, ada]);
+    prepare(&world, &beta, false);
     world.shutdown();
     fs::write(world.path("fake/hold"), "").unwrap();
     let mut screen = Screen::new();

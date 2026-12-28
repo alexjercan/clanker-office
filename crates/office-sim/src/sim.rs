@@ -42,9 +42,7 @@ const TOAST_FADE_SECONDS: f32 = 0.8;
 /// After a stall, go on from the same place. Nobody jumps across the room.
 pub const STEP_LIMIT: f32 = 0.1;
 /// A seated employee moves up to reach the keyboard, in room pixels.
-const SEATED_RISE: i32 = 10;
-/// An employee on the sofa is above the tile in front of it, in room pixels.
-const SOFA_RISE: i32 = 34;
+pub const SEATED_RISE: i32 = 10;
 /// So far down that the console of a machine covers only the feet.
 const MACHINE_DROP: i32 = 6;
 pub const ERRAND_LIMIT: usize = 4;
@@ -172,8 +170,10 @@ pub struct Worker {
     pub errands: Vec<Errand>,
     /// Seconds in the lounge until the next look at a running job.
     check_pause: f32,
-    /// The claimed seat of the sofa.
+    /// The claimed seat on a sofa or on a beanbag.
     pub sofa: Option<usize>,
+    /// How far the employee is above its tile on this seat, in room pixels.
+    pub seat_rise: i32,
     /// A new employee brings its things. It does nothing else until they are on the desk.
     pub carrying_box: bool,
     /// Seconds to unpack. Not zero only while the box stands on the desk.
@@ -195,6 +195,7 @@ impl Worker {
             errands: Vec::new(),
             check_pause: CHECK_PAUSE_SECONDS,
             sofa: None,
+            seat_rise: 0,
             carrying_box: false,
             unpack_left: 0.0,
             toast: Toast::default(),
@@ -315,7 +316,7 @@ impl Worker {
         let rise = if self.is_seated() {
             SEATED_RISE
         } else if self.is_on_sofa() {
-            SOFA_RISE
+            self.seat_rise
         } else if self.is_behind_machine() {
             -MACHINE_DROP
         } else {
@@ -333,9 +334,12 @@ impl Worker {
     pub fn feet(&self) -> i32 {
         if self.is_seated() {
             (self.tile.y + 1) * TILE
-        } else if self.is_on_sofa() {
+        } else if self.is_on_sofa() && self.facing == Facing::Down {
             // In front of the sofa, and behind an employee that stands before it.
             self.tile.y * TILE + 1
+        } else if self.is_on_sofa() {
+            // Behind the back of a sofa, or on a beanbag.
+            (self.tile.y + 1) * TILE
         } else {
             self.area().bottom()
         }
@@ -744,7 +748,7 @@ impl Sim {
             && let Some(seat) = self.free_seat()
         {
             let spot = self.map.spots(Zone::Sofa)[seat];
-            worker.sofa = Some(seat);
+            self.take_seat(&mut worker, seat);
             worker.tile = spot_tile(spot);
             worker.facing = spot.facing;
             worker.place = Place::Sofa;
@@ -1018,21 +1022,33 @@ impl Sim {
         }
     }
 
-    fn free_seat(&self) -> Option<usize> {
-        let seats = self.map.spots(Zone::Sofa).len();
-        (0..seats).find(|seat| self.workers().all(|other| other.sofa != Some(*seat)))
+    /// The tile that a worker claimed for its errand or for its sleep. The seats of a sofa that shows its
+    /// back are on the same tiles as places at the coffee table.
+    fn claimed_tile(&self, worker: &Worker) -> Option<Tile> {
+        let errand = worker.errands.first();
+        let place = errand.and_then(|errand| Some((errand.place.zone()?, errand.spot?)));
+        let seat = worker.sofa.map(|seat| (Zone::Sofa, seat));
+        let (zone, index) = place.or(seat)?;
+        self.map.spots(zone).get(index).copied().map(spot_tile)
     }
 
-    fn claim_spot(&self, place: Place) -> Option<usize> {
-        let spots = self.map.spots(place.zone()?).len();
-        (0..spots).find(|spot| {
-            self.workers().all(|other| {
-                other
-                    .errands
-                    .first()
-                    .is_none_or(|errand| errand.place != place || errand.spot != Some(*spot))
-            })
+    /// The first spot of a zone that nobody else claimed.
+    fn free_spot(&self, zone: Zone) -> Option<usize> {
+        let mut spots = self.map.spots(zone).iter();
+        spots.position(|spot| {
+            let tile = Some(spot_tile(*spot));
+            self.workers()
+                .all(|other| other.is_away() || self.claimed_tile(other) != tile)
         })
+    }
+
+    fn free_seat(&self) -> Option<usize> {
+        self.free_spot(Zone::Sofa)
+    }
+
+    fn take_seat(&self, worker: &mut Worker, seat: usize) {
+        worker.sofa = Some(seat);
+        worker.seat_rise = self.map.seats()[seat].rise;
     }
 
     fn choose_place(&self, worker: &mut Worker, mut seconds: f32) {
@@ -1044,7 +1060,7 @@ impl Sim {
             if !self.errand_over(worker, &errand) {
                 let visits_agent = errand.place == Place::Agent;
                 if !visits_agent && errand.spot.is_none() {
-                    errand.spot = self.claim_spot(errand.place);
+                    errand.spot = errand.place.zone().and_then(|zone| self.free_spot(zone));
                 }
                 let (place, waits) = (errand.place, !visits_agent && errand.spot.is_none());
                 worker.errands[0] = errand;
@@ -1070,8 +1086,10 @@ impl Sim {
         }
         if !worker.is_sleeping() {
             worker.sofa = None;
-        } else if worker.sofa.is_none() {
-            worker.sofa = self.free_seat();
+        } else if worker.sofa.is_none()
+            && let Some(seat) = self.free_seat()
+        {
+            self.take_seat(worker, seat);
         }
         worker.set_place(if worker.desk_left > 0.0 {
             Place::Desk

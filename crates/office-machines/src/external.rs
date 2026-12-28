@@ -9,8 +9,8 @@ use std::time::Instant;
 use office_core::event::Activity;
 use office_core::ids::{AgentId, MachineId};
 use office_core::machine::{
-    Footprint, Inspector, MachineApproval, MachineCall, MachineStatus, MachineTool, MachineView,
-    SecretVariable, Spot, Sprite,
+    Bay, Inspector, MachineApproval, MachineCall, MachineStatus, MachineTool, MachineView,
+    SecretVariable, Sprite,
 };
 use office_core::text::{one_line, truncate};
 use office_core::time::now;
@@ -509,12 +509,8 @@ impl OfficeMachine for External {
         self.shared.config.sprite.clone()
     }
 
-    fn footprint(&self) -> Footprint {
-        self.shared.config.bay.footprint()
-    }
-
-    fn spots(&self) -> Vec<Spot> {
-        self.shared.config.bay.spots().to_vec()
+    fn bay(&self) -> Option<Bay> {
+        Some(self.shared.config.bay)
     }
 
     fn inspector(&self) -> Inspector {
@@ -552,8 +548,7 @@ impl OfficeMachine for External {
             id: self.id().clone(),
             name: self.name().to_owned(),
             sprite: self.sprite(),
-            footprint: self.footprint(),
-            spots: self.spots(),
+            bay: self.bay(),
             inspector: self.inspector(),
             status: state.status.clone(),
             tools: state

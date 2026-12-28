@@ -13,6 +13,7 @@ mod depth;
 mod dialogs;
 mod directory;
 mod feedback;
+mod floors;
 mod machines;
 mod mails;
 mod phases;
@@ -43,6 +44,7 @@ use office_app::ui::{Screen, text_size};
 use office_app::window::{Shown, shoot};
 use office_core::agent::Desk;
 use office_core::api::FloorApi;
+use office_core::ids::FloorId;
 use office_core::machine::{Bay, Facing, MachineView};
 use office_core::resources::Resources;
 use office_core::theme::Themes;
@@ -63,6 +65,7 @@ use crate::depth::DEPTH_SCENES;
 use crate::dialogs::DIALOG_SCENES;
 use crate::directory::{DIRECTORY_SCENES, FIRST_START};
 use crate::feedback::FEEDBACK_SCENES;
+use crate::floors::FLOOR_SCENES;
 use crate::machines::MACHINE_SCENES;
 use crate::mails::{MAIL_ROOMS, MAIL_SCENES};
 use crate::plan::{first_plan, second_row};
@@ -108,10 +111,11 @@ impl Layout {
         }
     }
 
-    fn map(self, machines: &[MachineView]) -> RoomMap {
+    /// The room of version 1, or the one of a floor.
+    fn map(self, room: FloorId, machines: &[MachineView]) -> RoomMap {
         match self {
-            Self::First => RoomMap::new(&first_plan(), machines),
-            Self::Second => RoomMap::office(machines),
+            Self::First => RoomMap::new(first_plan(), machines),
+            Self::Second => RoomMap::office(room, machines),
         }
     }
 }
@@ -266,7 +270,11 @@ impl<'a> Shot<'a> {
                 worker.errands[0].spot = Some(index);
                 worker
             }
-            Pose::Sofa => at_spot(Zone::Sofa, desk, Place::Sofa),
+            Pose::Sofa => {
+                let mut worker = at_spot(Zone::Sofa, desk, Place::Sofa);
+                worker.seat_rise = map.seats()[desk].rise;
+                worker
+            }
             Pose::Bay(number, spot) => {
                 let bay = Bay::try_from(number).expect("the bay exists");
                 let mut worker = at_spot(Zone::Bay(bay), spot, Place::Machine(bay));
@@ -352,7 +360,7 @@ impl<'a> Shot<'a> {
     }
 
     fn map(&self, layout: Layout) -> RoomMap {
-        layout.map(&self.stage.floor.view().machines.machines)
+        layout.map(self.stage.room, &self.stage.floor.view().machines.machines)
     }
 
     fn stands(&self) -> &'static [Stand] {
@@ -383,15 +391,14 @@ impl<'a> Shot<'a> {
                 return Point::new(x + (moved.x - area.x) as f32, y + (moved.y - area.y) as f32);
             }
         }
-        let tile = Tile::new(x as i32 / TILE, y as i32 / TILE);
-        let Some(prop) = old.prop_at(tile) else {
+        let Some(prop) = old.prop_at(x, y) else {
             return Point::new(x, y);
         };
         let moved = new.props().iter().find(|other| other.kind == prop.kind);
         let moved = moved.expect("version 2 has all furniture of version 1");
         Point::new(
-            x + ((moved.sprite.x - prop.sprite.x) * TILE) as f32,
-            y + ((moved.sprite.y - prop.sprite.y) * TILE) as f32,
+            x + (moved.sprite.x - prop.sprite.x) as f32,
+            y + (moved.sprite.y - prop.sprite.y) as f32,
         )
     }
 
@@ -758,6 +765,7 @@ fn all_scenes() -> impl Iterator<Item = &'static Scene> {
         .chain(FEEDBACK_SCENES)
         .chain(WORK_SCENES)
         .chain(DEPTH_SCENES)
+        .chain(FLOOR_SCENES)
         .chain(TAG_SCENES)
         .chain(FORM_SCENES)
 }
@@ -812,6 +820,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .chain(FEEDBACK_SCENES)
             .chain(WORK_SCENES)
             .chain(DEPTH_SCENES)
+            .chain(FLOOR_SCENES)
             .chain(TAG_SCENES)
             .chain(FORM_SCENES);
         if new_scenes.any(|new| new.name == scene.name) {

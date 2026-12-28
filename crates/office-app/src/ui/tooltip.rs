@@ -8,7 +8,7 @@ use office_core::machine::{Bay, MachineStatus};
 use office_core::theme::ThemeColors;
 use office_core::ticket::TicketHandler;
 use office_core::todo::TodoStatus;
-use office_sim::map::PropKind;
+use office_sim::map::{Picture, PropKind};
 use office_sim::sim::{Sim, Worker};
 
 use super::canvas::{Color, Point, Rect};
@@ -122,14 +122,28 @@ pub fn prop_name(kind: &PropKind) -> &'static str {
         PropKind::Whiteboard => "Whiteboard",
         PropKind::ServerRack => "Server rack",
         PropKind::Printer => "Printer",
+        PropKind::Tv => "TV",
+        PropKind::GitStation => "Git & GitHub",
         PropKind::WaterDispenser => "Water dispenser",
+        PropKind::Fridge => "Fridge",
+        PropKind::Kitchenette(_) => "Kitchenette",
+        PropKind::SnackMachine => "Snack machine",
+        PropKind::Table => "Table",
         PropKind::Elevator => "Elevator",
-        PropKind::Sofa => "Sofa",
+        PropKind::Sofa(_) => "Sofa",
+        PropKind::Beanbag(_) => "Beanbag",
         PropKind::CoffeeTable => "Coffee table",
+        PropKind::Counter(_) => "Counter",
+        PropKind::Bookshelf => "Bookshelf",
+        PropKind::Planter => "Planter",
         PropKind::Plant => "Plant",
         PropKind::Lamp => "Lamp",
         PropKind::Window => "Window",
         PropKind::Clock => "Clock",
+        PropKind::Dartboard => "Dartboard",
+        PropKind::Picture(Picture::Shelf) => "Pictures",
+        PropKind::Picture(_) => "Picture",
+        PropKind::Partition(_) => "Wall",
         PropKind::Machine(..) => "Machine",
     }
 }

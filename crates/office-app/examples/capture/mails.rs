@@ -9,6 +9,7 @@ use office_core::ticket::{NewAttachment, TicketSource};
 
 use crate::common::agent_id;
 use crate::computer::themes;
+use crate::plan::machine_point;
 use crate::scenes::{Pose, Scene, Stage, Stand, Step, at, lounge, scene, seat};
 use crate::tickets::{
     ADA, BOB, CLEO, EXPORT, FONT, FOOTER, MINUTE, NOON, TEAM, bytes, picture, planned_tickets,
@@ -45,7 +46,6 @@ const FILTER: &str = "Filter";
 const CHOICE: &str = "Choice";
 /// The to-do "Use them on the page".
 const COLORS: u32 = 23;
-const TILE: f32 = 32.0;
 const INK: [u8; 3] = [0x2a, 0x2a, 0x3c];
 const RED: [u8; 3] = [0xc4, 0x4a, 0x4a];
 const GREEN: [u8; 3] = [0x3f, 0x9a, 0x5a];
@@ -114,9 +114,7 @@ impl Stage {
 }
 
 fn mailbox() -> (f32, f32) {
-    let place = Bay::MAIL.footprint();
-    let middle = |tile: u8| (f32::from(tile) + 0.5) * TILE;
-    (middle(place.x), middle(place.y))
+    machine_point(Bay::MAIL)
 }
 
 /// The mails of a morning, on top of the tickets.
@@ -580,7 +578,6 @@ fn room_many(stage: &mut Stage) {
 
 fn room_hover(stage: &mut Stage) {
     room(stage, 3);
-    stage.is_window = true;
     stage.pointer = Some(mailbox());
 }
 

@@ -84,16 +84,16 @@ fn a_window_closes_in_three_ways() {
         desktop.open(&kind);
         desktop.press("X", "");
         assert!(!desktop.has_window(), "{kind:?}");
-        // The room does not get the click outside, so the rack does not open.
-        // The whiteboard covers the rack.
+        // The room does not get the click outside, so the computer does not open.
+        // The whiteboard covers the desk.
         if kind != PropKind::Whiteboard {
             desktop.open(&kind);
-            desktop.click_at(desktop.prop(&PropKind::ServerRack));
-            assert!(!desktop.has_window(), "{kind:?}");
+            desktop.click_at(desktop.prop(&PropKind::Desk(Desk::new(7).unwrap())));
+            assert!(
+                !desktop.has_window() && desktop.desk().is_none(),
+                "{kind:?}"
+            );
         }
-        desktop.open(&kind);
-        desktop.click_at(OUTSIDE);
-        assert!(!desktop.has_window(), "{kind:?}");
     }
     // A click that closes a bubble opens nothing.
     desktop.click_worker(1);

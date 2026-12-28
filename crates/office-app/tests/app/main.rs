@@ -28,18 +28,18 @@ use std::sync::Arc;
 use office_app::assets::Sheet;
 use office_app::input::Key;
 use office_app::ui::canvas::{Draw, Picture, Point};
-use office_core::agent::{Away, AwayReason, ProcessState, TurnState};
+use office_core::agent::{Away, AwayReason, Desk, ProcessState, TurnState};
 use office_core::api::{Command, FloorApi};
 use office_core::event::Activity;
 use office_core::ids::QuestionId;
 use office_core::machine::{Bay, MachinesView, Skin, Sprite};
 use office_core::question::{Answer, Question, QuestionItem};
 use office_core::todo::TodoStatus;
-use office_sim::map::spot_tile;
+use office_sim::map::{Prop, PropKind, Zone, spot_tile};
 use office_sim::sim::{Errand, Place, Visit, Worker};
 
 use common::{agent_id, assistant, floor_id, machine, todos, user};
-use desktop::{Desktop, ELEVATOR, FLOOR, FRAME, HELD, WHITEBOARD, alpha, floor, prompt, reply};
+use desktop::{Desktop, FLOOR, FRAME, HELD, PROJECT, alpha, floor, prompt, reply};
 
 #[test]
 fn two_live_floors_with_equal_agents_do_not_mix() {
@@ -79,7 +79,7 @@ fn two_live_floors_with_equal_agents_do_not_mix() {
     assert!(!desktop.shows("Boss") && desktop.app.bubble().is_none());
     assert_eq!(desktop.app.title(), "beta - Office");
     desktop.wait(1.0);
-    desktop.point(ELEVATOR);
+    desktop.point(desktop.prop(&PropKind::Elevator));
     desktop.sees(&["Elevator - F2 | Switch floor"]);
     desktop.click_worker(1);
     desktop.sees(&["I am on floor two"]);
@@ -314,13 +314,13 @@ fn tooltips_tell_the_state_of_the_room() {
         agent.summary.reporting_to = Some(agent_id(1));
     });
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
-    desktop.point(WHITEBOARD);
+    desktop.point(desktop.prop(&PropKind::Whiteboard));
     desktop.sees(&["To-dos", "The board is empty"]);
-    desktop.point(ELEVATOR);
+    desktop.point(desktop.prop(&PropKind::Elevator));
     desktop.sees(&["Elevator - F1 | Switch floor"]);
-    desktop.point(Point::new(890.0, 70.0));
+    desktop.point(desktop.prop(&PropKind::ServerRack));
     desktop.sees(&["No jobs"]);
-    desktop.point(Point::new(560.0, 270.0));
+    desktop.point(desktop.prop(&PropKind::Desk(Desk::new(8).unwrap())));
     desktop.sees(&["Desk 8", "Free"]);
     let area = desktop.worker(1, 2).area();
     desktop.point(Point::new((area.x + 16) as f32, (area.y + 20) as f32));
@@ -336,7 +336,7 @@ fn tooltips_tell_the_state_of_the_room() {
     );
     let list = Arc::new(todos(&tasks));
     floor.change(|view| view.todos = list);
-    desktop.point(WHITEBOARD);
+    desktop.point(desktop.prop(&PropKind::Whiteboard));
     desktop.sees(&[
         "To-dos: 0 of 15 done",
         "#1 In progress: Boss, Paint the wall",
@@ -344,6 +344,68 @@ fn tooltips_tell_the_state_of_the_room() {
     ]);
     desktop.point(Point::new(80.0, 145.0));
     desktop.sees(&["Desk 1: Boss", "Works on #1 Paint the wall"]);
+}
+
+#[test]
+fn each_thing_of_each_room_has_a_name() {
+    for number in 1..=5 {
+        let mut desktop = Desktop::new(&[floor(number, PROJECT, &["Boss"])]);
+        let map = desktop.app.sim_mut().unwrap().map().clone();
+        // A place where the prop is in front of the others.
+        let place = |prop: &Prop| {
+            let area = prop.sprite;
+            (area.y..area.bottom())
+                .flat_map(|y| (area.x..area.x + area.width).map(move |x| (x as f32, y as f32)))
+                .find(|(x, y)| map.prop_at(*x, *y) == Some(prop))
+        };
+        for prop in map.props() {
+            let name = match prop.kind {
+                PropKind::Tv => "TV",
+                PropKind::GitStation => "Git & GitHub",
+                PropKind::Fridge => "Fridge",
+                PropKind::Kitchenette(_) => "Kitchenette",
+                PropKind::SnackMachine => "Snack machine",
+                PropKind::Table => "Table",
+                PropKind::Sofa(_) => "Sofa",
+                PropKind::Beanbag(_) => "Beanbag",
+                PropKind::Counter(_) => "Counter",
+                PropKind::Bookshelf => "Bookshelf",
+                PropKind::Planter => "Planter",
+                PropKind::Dartboard => "Dartboard",
+                PropKind::Picture(_) => "Picture",
+                PropKind::Partition(_) => {
+                    if let Some((x, y)) = place(prop) {
+                        desktop.point(Point::new(x, y));
+                        assert!(!desktop.shows("Wall"), "floor {number}");
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            let (x, y) = place(prop).unwrap_or_else(|| panic!("floor {number}: {prop:?}"));
+            desktop.point(Point::new(x, y));
+            desktop.sees(&[name]);
+        }
+    }
+}
+
+/// In the first room, one desk is close to the next one.
+#[test]
+fn a_name_does_not_cover_the_employee_at_the_desk_above() {
+    let names = ["Ada", "Bob", "Cleo", "Dan", "Eve", "Finn", "Gus", "Hana"];
+    let floor = floor(1, PROJECT, &names);
+    for number in 1..=8 {
+        floor.change_agent(number, |agent| agent.summary.turn = TurnState::Active);
+    }
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.wait(30.0);
+    for (above, name) in (1..).zip(&names[2..]) {
+        let employee = desktop.worker(1, above);
+        assert!(employee.arrived && employee.place == Place::Desk);
+        let feet = employee.area().bottom() as f32;
+        let text = desktop.find(name).unwrap();
+        assert!(text.y >= feet, "{name}: {text:?} {feet}");
+    }
 }
 
 #[test]
@@ -390,7 +452,8 @@ fn a_quiet_office_needs_no_fast_frames() {
 #[test]
 fn an_employee_is_between_the_two_rows_of_a_machine() {
     let floor = alpha();
-    let bay = Bay::all().next().unwrap();
+    // The employees stand behind this one.
+    let bay = Bay::try_from(5).unwrap();
     let sprite = Sprite::Skin(Skin::Terminal);
     floor.change(|view| {
         view.machines = Arc::new(MachinesView {
@@ -401,7 +464,7 @@ fn an_employee_is_between_the_two_rows_of_a_machine() {
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
     let sim = desktop.app.sim_mut().unwrap();
     let info = sim.worker(agent_id(1)).unwrap().info.clone();
-    let spot = bay.spots()[1];
+    let spot = sim.map().spots(Zone::Bay(bay))[1];
     let tile = spot_tile(spot);
     let mut worker = Worker::standing(info, tile, spot.facing, Place::Machine(bay));
     worker.arrived = true;
@@ -435,7 +498,7 @@ fn an_employee_is_between_the_two_rows_of_a_machine() {
     let (upper, lower) = (rows[0], rows[1]);
     assert_eq!(rows.len(), 2);
     assert!(upper.0 < employee.unwrap() && employee.unwrap() < lower.0);
-    assert_eq!((upper.1, lower.1), (416.0, 448.0));
+    assert_eq!((upper.1, lower.1), (384.0, 416.0));
     // The console covers only the feet.
     assert_eq!(area.bottom() - lower.1 as i32, 6);
 }

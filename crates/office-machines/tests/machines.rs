@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use office_core::ids::MachineId;
-use office_core::machine::{MachineStatus, MachineView};
+use office_core::machine::{Bay, MachineStatus, MachineView};
 use office_core::state::{Folders, StateFolder};
 use office_harnesses::environment::Environment;
 use office_machines::builtin;
@@ -216,7 +216,10 @@ async fn nothing_starts_without_an_approval() {
     })));
     let view = office.status(MachineStatus::NeedsApproval).await;
     let approval = view.approval.unwrap();
-    assert_eq!((view.name.as_str(), view.footprint.x), ("Test runner", 12));
+    assert_eq!(
+        (view.name.as_str(), view.bay),
+        ("Test runner", Bay::try_from(3).ok())
+    );
     assert_eq!(
         (approval.command.as_str(), &approval.args, &approval.env),
         (

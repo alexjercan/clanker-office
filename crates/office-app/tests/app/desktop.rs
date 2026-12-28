@@ -14,7 +14,7 @@ use office_core::event::Activity;
 use office_core::resources::Resources;
 use office_core::theme::Themes;
 use office_sim::cues::Cue;
-use office_sim::map::{PropKind, TILE};
+use office_sim::map::PropKind;
 use office_sim::sim::Worker;
 
 use crate::common::{FakeFloor, FakeOffice, FakeSettings, agent, agent_id, floor_id};
@@ -28,10 +28,8 @@ pub const HELD: Modifiers = Modifiers {
     alt: false,
     logo: false,
 };
-/// A place of the room without a prop.
-pub const FLOOR: Point = Point { x: 400.0, y: 420.0 };
-pub const WHITEBOARD: Point = Point { x: 320.0, y: 32.0 };
-pub const ELEVATOR: Point = Point { x: 512.0, y: 32.0 };
+/// A place without a prop in the room of floor 1.
+pub const FLOOR: Point = Point { x: 368.0, y: 176.0 };
 
 pub struct Desktop {
     pub app: App,
@@ -209,10 +207,9 @@ impl Desktop {
         let map = self.app.sim(self.app.active().unwrap()).unwrap().map();
         let mut props = map.props().iter();
         let area = props.find(|prop| prop.kind == *kind).unwrap().sprite;
-        let tile = TILE as f32;
         Point::new(
-            (area.x as f32 + area.width as f32 / 2.0) * tile,
-            (area.y as f32 + area.height as f32 / 2.0) * tile,
+            area.x as f32 + area.width as f32 / 2.0,
+            area.y as f32 + area.height as f32 / 2.0,
         )
     }
 

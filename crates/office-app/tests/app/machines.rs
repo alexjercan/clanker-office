@@ -86,9 +86,7 @@ fn changes(floor: &FakeFloor) -> Vec<MachineChange> {
 }
 
 fn open(floor: &Arc<FakeFloor>, machine: MachineView) -> Desktop {
-    let mut bays = Bay::all();
-    let bay = bays.find(|bay| bay.footprint() == machine.footprint);
-    let kind = PropKind::Machine(machine.id.clone(), bay.unwrap());
+    let kind = PropKind::Machine(machine.id.clone(), machine.bay.unwrap());
     install(floor, machine);
     let mut desktop = Desktop::new(std::slice::from_ref(floor));
     desktop.open(&kind);

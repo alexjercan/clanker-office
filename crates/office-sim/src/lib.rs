@@ -7,4 +7,5 @@ pub mod elevator;
 pub mod light;
 pub mod map;
 mod path;
+pub mod plan;
 pub mod sim;

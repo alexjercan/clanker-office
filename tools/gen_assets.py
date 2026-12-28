@@ -971,6 +971,462 @@ def coffee_table():
     return c
 
 
+def tv(frame):
+    c = Canvas(96, 64)
+    c.rounded(4, 8, 88, 46, DARK)
+    c.rect(5, 9, 86, 1, STEEL_DARK)
+    c.rect(7, 11, 82, 39, (24, 34, 58))
+    for y in (20, 29, 38):
+        c.rect(9, y, 78, 1, (38, 52, 82))
+    heights = ((9, 15, 12, 22, 18, 27, 20), (11, 14, 16, 20, 21, 25, 23))[frame]
+    for i, h in enumerate(heights):
+        color = (CYAN, BLUE_LIGHT, GREEN_LIGHT, YELLOW)[i % 4]
+        c.rect(11 + i * 7, 47 - h, 5, h, color)
+        c.rect(11 + i * 7, 47 - h, 5, 1, shade(color, 30))
+    c.ellipse(65, 15, 20, 20, STEEL_DARK)
+    c.ellipse(65, 15, 20, 20, GREEN)
+    for y in range(15, 25):
+        for x in range(75, 85):
+            if c.get(x, y)[:3] == GREEN:
+                c.dot(x, y, YELLOW)
+    c.ellipse(70, 20, 10, 10, (24, 34, 58))
+    c.rect(64, 40, 22, 2, BLUE_LIGHT)
+    c.rect(64, 44, 14 + frame * 4, 2, RED_LIGHT)
+    c.dot(86, 52, GREEN_LIGHT)
+    c.outline()
+    return c
+
+
+def console():
+    """A low cabinet with a game console and two controllers. One row high."""
+    c = Canvas(96, 32)
+    c.rounded(3, 9, 90, 19, WOOD)
+    c.rect(4, 9, 88, 3, WOOD_LIGHT)
+    c.rect(4, 12, 88, 1, WOOD_DARK)
+    for x in (7, 63):
+        c.rect(x, 15, 26, 10, WOOD_LIGHT)
+        c.rect(x + 11, 17, 4, 1, WOOD_DARK)
+    c.rect(36, 15, 24, 10, DARKER)
+    c.rounded(38, 18, 20, 6, DARK)
+    c.rect(40, 20, 5, 1, STEEL_DARK)
+    c.dot(55, 20, GREEN_LIGHT)
+    c.rounded(12, 0, 5, 11, WHITE)
+    c.rounded(17, 1, 3, 10, DARKER)
+    c.rounded(20, 0, 5, 11, WHITE)
+    c.rect(18, 2, 1, 7, BLUE_LIGHT)
+    for x, color in ((66, WHITE), (79, DARK)):
+        c.rounded(x, 5, 10, 4, color)
+        c.rect(x, 7, 3, 3, color)
+        c.rect(x + 7, 7, 3, 3, color)
+        c.dot(x + 2, 6, BLUE)
+        c.dot(x + 7, 6, RED)
+    c.outline()
+    c.under(2, 23, 92, 8)
+    return c
+
+
+def git_station(frame):
+    """A wide screen with the branches, on a console with a merge lever and a cat on top."""
+    c = Canvas(64, 64)
+    body, light, dark = (112, 84, 164), (150, 122, 204), (76, 56, 118)
+    c.rounded(8, 7, 48, 30, DARK)
+    c.rect(10, 9, 44, 25, (22, 26, 44))
+    c.rect(13, 28, 38, 2, GREEN_LIGHT)
+    for i in range(5):
+        c.rect(18 + i, 27 - i * 2, 2, 2, YELLOW)
+    c.rect(23, 18, 14, 2, YELLOW)
+    for i in range(5):
+        c.rect(37 + i, 19 + i * 2, 2, 2, YELLOW)
+    c.rect(28, 12, 20, 2, BLUE_LIGHT)
+    for i in range(3):
+        c.rect(25 + i, 16 - i * 2, 2, 2, BLUE_LIGHT)
+    for x, y, color in ((13, 27, GREEN_LIGHT), (30, 27, GREEN_LIGHT), (45, 27, GREEN_LIGHT), (26, 17, YELLOW), (34, 17, YELLOW), (34, 11, BLUE_LIGHT), (46, 11, BLUE_LIGHT)):
+        c.rounded(x, y, 4, 4, WHITE)
+        c.rect(x + 1, y + 1, 2, 2, color)
+    # The cat on the screen.
+    c.rounded(38, 1, 12, 7, DARKER)
+    c.rect(38, 0, 3, 2, DARKER)
+    c.rect(47, 0, 3, 2, DARKER)
+    c.dot(41, 4, WHITE)
+    c.dot(46, 4, WHITE)
+    c.rounded(6, 37, 52, 23, body)
+    c.rect(7, 37, 50, 2, light)
+    c.rect(6, 41, 52, 1, dark)
+    c.rect(55, 42, 2, 16, dark)
+    c.rect(12, 44, 24, 12, DARK)
+    for i, color in enumerate((GREEN_LIGHT, GREEN_LIGHT, YELLOW if frame else RED_LIGHT)):
+        c.rounded(14, 45 + i * 4, 3, 3, color)
+        c.rect(19, 46 + i * 4, 13 - i * 3, 1, STEEL)
+    c.rect(41, 44, 11, 12, dark)
+    c.rect(46, 46, 2, 7, STEEL_LIGHT)
+    c.rounded(44, 44, 6, 4, RED)
+    c.outline()
+    c.under(5, 54, 54, 10)
+    return c
+
+
+def sofa_back():
+    c = Canvas(96, 64)
+    base = (206, 96, 92)
+    for x in (3, 83):
+        c.rounded(x, 24, 10, 34, shade(base, 8))
+        c.rect(x + 2, 25, 6, 1, shade(base, 38))
+    c.rounded(8, 28, 80, 28, shade(base, -14))
+    c.rect(9, 28, 78, 4, shade(base, 14))
+    c.rect(9, 32, 78, 1, shade(base, -50))
+    c.rect(47, 34, 1, 18, shade(base, -44))
+    c.rect(9, 52, 78, 5, shade(base, -44))
+    c.rounded(20, 23, 13, 7, YELLOW)
+    c.outline()
+    c.under(2, 54, 92, 9)
+    return c
+
+
+def counter(kind):
+    """The desk between the ticket machine and the mailbox. Its front has the height of theirs."""
+    c = Canvas(64, 64)
+    c.rect(0, 37, 64, 23, WOOD)
+    c.rect(0, 35, 64, 6, WOOD_LIGHT)
+    c.rect(0, 35, 64, 1, shade(WOOD_LIGHT, 28))
+    c.rect(0, 41, 64, 1, WOOD_DARK)
+    for x in (3, 34):
+        c.rect(x, 44, 27, 13, WOOD_LIGHT)
+        c.rect(x, 56, 27, 1, WOOD_DARK)
+        c.rect(x + 11, 49, 5, 2, WOOD_DARK)
+    c.rect(0, 58, 64, 2, WOOD_DARK)
+    if kind == 'trays':
+        for x, color, light in ((5, RED, RED_LIGHT), (35, BLUE, BLUE_LIGHT)):
+            for y in (30, 23):
+                c.rect(x, y, 24, 7, STEEL_DARK)
+                c.rect(x + 1, y + 1, 22, 4, WHITE)
+                c.rect(x + 3, y + 2, 13, 1, STEEL)
+                c.rect(x, y + 5, 24, 2, color)
+                c.rect(x, y + 5, 24, 1, light)
+    else:
+        c.rounded(6, 30, 12, 6, YELLOW_DARK)
+        c.rect(8, 30, 8, 1, YELLOW_LIGHT)
+        c.rect(11, 28, 2, 2, STEEL_LIGHT)
+        c.rect(27, 24, 14, 12, YELLOW)
+        c.rect(27, 24, 14, 1, YELLOW_LIGHT)
+        c.rect(27, 24, 6, 2, YELLOW_DARK)
+        c.rect(30, 28, 8, 3, PAPER)
+        c.rect(49, 30, 8, 6, (196, 100, 70))
+        c.ellipse(46, 20, 14, 12, GREEN)
+        c.ellipse(49, 18, 6, 9, GREEN_LIGHT)
+    c.outline()
+    c.under(0, 55, 64, 8)
+    return c
+
+
+def bookshelf():
+    c = Canvas(64, 64)
+    c.rounded(4, 14, 56, 45, WOOD)
+    c.rect(5, 14, 54, 2, WOOD_LIGHT)
+    colors = (RED, BLUE, GREEN, YELLOW, (112, 84, 164), CYAN, WHITE, BLUE_LIGHT)
+    for row, y in enumerate((18, 32, 46)):
+        c.rect(7, y, 50, 11, shade(WOOD_DARK, -24))
+        x = 8
+        for i in range(12):
+            if (i + row * 5) % 7 == 5:
+                x += 4
+                continue
+            w, h = 3 + (i * 7 + row) % 2, 8 + (i * 5 + row) % 3
+            if x + w > 56:
+                break
+            color = colors[(i * 3 + row * 2) % 8]
+            c.rect(x, y + 11 - h, w, h, color)
+            c.rect(x, y + 13 - h, w, 1, shade(color, -40))
+            x += w
+    c.rounded(12, 5, 10, 10, STEEL_LIGHT)
+    c.rect(14, 7, 6, 5, BLUE)
+    c.rect(42, 9, 9, 6, (196, 100, 70))
+    c.ellipse(39, 2, 15, 9, GREEN)
+    c.outline()
+    c.under(3, 55, 58, 8)
+    return c
+
+
+def planter():
+    c = Canvas(64, 64)
+    for i, x in enumerate((3, 14, 26, 37, 47)):
+        y = 24 + (i * 5) % 7
+        c.ellipse(x, y, 14, 24, (GREEN, GREEN_DARK)[i % 2])
+        c.rect(x + 6, y + 4, 1, 15, GREEN_LIGHT)
+    c.rounded(3, 42, 58, 17, WHITE)
+    c.rect(4, 43, 56, 2, shade(WHITE, 8))
+    c.rect(4, 54, 56, 4, STEEL_LIGHT)
+    c.rect(4, 42, 56, 1, STEEL)
+    c.outline()
+    c.under(2, 54, 60, 9)
+    return c
+
+
+def beanbag(color):
+    c = Canvas(32, 32)
+    c.ellipse(4, 8, 24, 21, color)
+    c.ellipse(8, 9, 16, 9, shade(color, 24))
+    c.rect(9, 25, 14, 1, shade(color, -30))
+    c.outline()
+    c.under(2, 23, 28, 8)
+    return c
+
+
+def kitchenette(cupboard):
+    """A break counter with a sink, a coffee machine and mugs, and a cupboard on the wall above it."""
+    c = Canvas(96, 64)
+    front = (238, 228, 206)
+    edge = (196, 180, 150)
+    if cupboard:
+        c.rounded(30, 0, 62, 14, front)
+        c.rect(31, 13, 60, 1, edge)
+        for x in (50, 71):
+            c.rect(x, 1, 1, 12, edge)
+        for x in (46, 53, 74):
+            c.rect(x, 9, 2, 2, STEEL_DARK)
+    c.rect(1, 37, 94, 22, front)
+    c.rect(0, 33, 96, 5, WOOD_LIGHT)
+    c.rect(0, 33, 96, 1, shade(WOOD_LIGHT, 28))
+    c.rect(0, 38, 96, 1, WOOD_DARK)
+    for x in (4, 27, 50, 73):
+        c.rect(x, 41, 19, 14, shade(front, 8))
+        c.rect(x, 54, 19, 1, edge)
+        c.rect(x + 18, 41, 1, 14, edge)
+        c.rect(x + 7, 43, 5, 2, STEEL_DARK)
+    c.rect(1, 57, 94, 2, STEEL_DARK)
+    c.rounded(8, 14, 20, 20, DARK)
+    c.rect(9, 14, 18, 2, STEEL_DARK)
+    c.rect(11, 18, 14, 4, RED)
+    c.dot(23, 19, GREEN_LIGHT)
+    c.dot(21, 19, YELLOW)
+    c.rect(11, 23, 14, 9, DARKER)
+    c.rect(16, 23, 4, 3, STEEL)
+    c.rect(15, 27, 6, 5, WHITE)
+    c.rect(16, 27, 4, 1, WOOD_DARK)
+    c.rect(10, 32, 16, 1, STEEL)
+    for x, color in ((34, RED), (41, BLUE), (48, YELLOW)):
+        c.rect(x, 28, 5, 5, color)
+        c.rect(x + 5, 29, 1, 3, color)
+        c.rect(x, 28, 5, 1, shade(color, 30))
+    c.rect(60, 33, 20, 3, STEEL_DARK)
+    c.rect(61, 34, 18, 1, DARK)
+    c.rect(69, 24, 2, 9, STEEL_LIGHT)
+    c.rect(69, 24, 7, 2, STEEL_LIGHT)
+    c.rect(74, 26, 2, 3, STEEL_LIGHT)
+    c.rect(85, 27, 7, 6, (196, 100, 70))
+    c.ellipse(83, 19, 11, 10, GREEN)
+    c.ellipse(86, 18, 5, 7, GREEN_LIGHT)
+    c.outline()
+    c.under(0, 55, 96, 8)
+    return c
+
+
+def fridge():
+    c = Canvas(32, 64)
+    body = (120, 188, 196)
+    c.rounded(4, 8, 25, 51, body)
+    c.rect(5, 8, 23, 2, shade(body, 40))
+    c.rect(5, 10, 2, 47, shade(body, 24))
+    c.rect(27, 10, 1, 48, shade(body, -34))
+    c.rect(4, 25, 25, 1, shade(body, -60))
+    c.rect(8, 17, 2, 6, WHITE)
+    c.rect(8, 29, 2, 10, WHITE)
+    c.rect(15, 14, 6, 6, YELLOW)
+    c.rect(16, 16, 4, 1, YELLOW_DARK)
+    c.rect(17, 32, 7, 8, PAPER)
+    c.rect(18, 34, 5, 1, STEEL)
+    c.rect(18, 36, 4, 1, STEEL)
+    c.dot(20, 31, RED)
+    c.rect(6, 57, 21, 2, STEEL_DARK)
+    c.outline()
+    c.under(3, 55, 26, 8)
+    return c
+
+
+def small_table():
+    c = Canvas(32, 32)
+    c.rect(14, 15, 4, 12, STEEL_DARK)
+    c.rounded(9, 25, 14, 3, STEEL_DARK)
+    c.ellipse(2, 5, 28, 14, WOOD_DARK)
+    c.ellipse(2, 3, 28, 14, WOOD_LIGHT)
+    c.ellipse(5, 4, 20, 8, shade(WOOD_LIGHT, 16))
+    c.rect(9, 5, 5, 5, WHITE)
+    c.rect(10, 5, 3, 1, WOOD_DARK)
+    c.ellipse(17, 7, 8, 5, WHITE)
+    c.rect(19, 7, 4, 2, YELLOW_DARK)
+    c.outline()
+    c.under(5, 23, 22, 8)
+    return c
+
+
+def snack_machine():
+    c = Canvas(32, 64)
+    body = (196, 78, 96)
+    c.rounded(3, 6, 27, 53, body)
+    c.rect(4, 6, 25, 2, shade(body, 36))
+    c.rect(28, 8, 1, 50, shade(body, -40))
+    c.rect(6, 11, 16, 30, (30, 38, 60))
+    for r, y in enumerate((13, 20, 27, 34)):
+        c.rect(6, y + 5, 16, 1, STEEL_DARK)
+        for i in range(4):
+            c.rect(7 + i * 4, y, 2, 5, (YELLOW, GREEN_LIGHT, BLUE_LIGHT, WHITE, RED_LIGHT)[(i + r * 2) % 5])
+    c.rect(24, 14, 3, 4, CYAN)
+    c.rect(24, 20, 3, 6, DARK)
+    c.rect(6, 46, 16, 7, DARKER)
+    c.rect(6, 46, 16, 1, STEEL_DARK)
+    c.rect(4, 57, 25, 2, STEEL_DARK)
+    c.outline()
+    c.under(2, 55, 28, 8)
+    return c
+
+
+def pictures():
+    """Three framed pictures: a planet, mountains and the office cat."""
+    c = Canvas(128, 64)
+    for x, y, w, h in ((3, 12, 34, 38), (44, 8, 40, 32), (91, 12, 34, 38)):
+        c.rect(x, y, w, h, WOOD_DARK)
+        c.rect(x, y, w, 1, WOOD_LIGHT)
+        c.rect(x + 2, y + 2, w - 4, h - 4, WHITE)
+    c.rect(8, 17, 24, 28, (34, 34, 70))
+    for x, y in ((10, 20), (28, 22), (13, 40), (26, 41), (21, 19), (30, 34)):
+        c.dot(x, y, WHITE)
+    c.ellipse(13, 24, 14, 14, (226, 128, 92))
+    c.ellipse(15, 25, 8, 7, (246, 170, 112))
+    c.rect(10, 31, 20, 2, YELLOW)
+    c.rect(49, 13, 30, 22, BLUE_LIGHT)
+    c.ellipse(69, 15, 6, 6, YELLOW)
+    for i in range(14):
+        c.rect(62 - i, 19 + i, 1 + i * 2, 1, (112, 124, 160) if i > 3 else WHITE)
+    for i in range(8):
+        c.rect(72 - i, 25 + i, 1 + i * 2, 1, (92, 104, 142))
+    c.rect(49, 32, 30, 3, GREEN)
+    c.rect(96, 17, 24, 28, (240, 196, 120))
+    c.ellipse(101, 27, 14, 13, DARK)
+    c.rect(102, 24, 3, 6, DARK)
+    c.rect(111, 24, 3, 6, DARK)
+    c.rect(100, 38, 16, 7, DARK)
+    c.rect(105, 32, 2, 2, GREEN_LIGHT)
+    c.rect(110, 32, 2, 2, GREEN_LIGHT)
+    c.rect(108, 35, 1, 1, RED_LIGHT)
+    # A small shelf below the picture in the middle.
+    c.rect(46, 52, 36, 3, WOOD)
+    c.rect(46, 52, 36, 1, WOOD_LIGHT)
+    for x, h, color in ((49, 7, RED), (52, 8, BLUE), (55, 6, YELLOW)):
+        c.rect(x, 52 - h, 3, h, color)
+    c.rect(70, 47, 7, 5, (196, 100, 70))
+    c.ellipse(68, 42, 11, 7, GREEN)
+    c.outline()
+    return c
+
+
+def picture(kind):
+    """One small framed picture, for a wall place of one tile."""
+    c = Canvas(32, 64)
+    c.rect(3, 17, 26, 27, WOOD_DARK)
+    c.rect(3, 17, 26, 1, WOOD_LIGHT)
+    c.rect(5, 19, 22, 23, WHITE)
+    if kind == 'planet':
+        c.rect(7, 21, 18, 19, (34, 34, 70))
+        c.ellipse(11, 25, 10, 10, (226, 128, 92))
+        c.ellipse(12, 26, 6, 5, (246, 170, 112))
+        c.rect(8, 30, 16, 1, YELLOW)
+        for x, y in ((8, 22), (22, 23), (10, 38), (21, 37)):
+            c.dot(x, y, WHITE)
+    elif kind == 'mountain':
+        c.rect(7, 21, 18, 19, BLUE_LIGHT)
+        c.ellipse(19, 22, 4, 4, YELLOW)
+        for i in range(11):
+            c.rect(14 - min(i, 7), 26 + i, 1 + min(i, 7) + i, 1, (112, 124, 160) if i > 2 else WHITE)
+        c.rect(7, 37, 18, 3, GREEN)
+    elif kind == 'cat':
+        c.rect(7, 21, 18, 19, (240, 196, 120))
+        c.ellipse(11, 26, 10, 9, DARK)
+        c.rect(11, 24, 2, 4, DARK)
+        c.rect(19, 24, 2, 4, DARK)
+        c.rect(10, 34, 12, 6, DARK)
+        c.dot(14, 30, GREEN_LIGHT)
+        c.dot(18, 30, GREEN_LIGHT)
+    else:
+        c.rect(7, 21, 18, 19, (52, 104, 120))
+        c.rect(14, 24, 4, 10, WHITE)
+        c.rect(15, 22, 2, 2, RED)
+        c.rect(15, 27, 2, 2, BLUE)
+        c.rect(12, 31, 2, 4, RED)
+        c.rect(18, 31, 2, 4, RED)
+        c.rect(15, 34, 2, 4, YELLOW)
+    c.outline()
+    return c
+
+
+def dartboard():
+    c = Canvas(32, 32)
+    c.ellipse(3, 3, 26, 26, DARKER)
+    c.ellipse(6, 6, 20, 20, PAPER)
+    c.ellipse(8, 8, 16, 16, GREEN)
+    c.ellipse(10, 10, 12, 12, PAPER)
+    c.ellipse(13, 13, 6, 6, RED)
+    c.rect(20, 10, 5, 1, STEEL_LIGHT)
+    c.rect(24, 8, 3, 2, BLUE)
+    c.outline()
+    return c
+
+
+def partition(kind):
+    """An inside wall, two tiles high: the top edge, then the same panels as the back wall."""
+    c = Canvas(32, 64)
+    paint = (204, 214, 214)
+    c.rect(0, 6, 32, 58, paint)
+    c.rect(0, 6, 32, 8, DARK)
+    c.rect(0, 7, 32, 2, STEEL_DARK)
+    c.rect(0, 14, 32, 2, STEEL)
+    c.rect(0, 16, 32, 1, shade(paint, -28))
+    for x in (0, 16):
+        c.rect(x, 17, 1, 28, shade(paint, -10))
+    c.rect(0, 44, 32, 2, WHITE)
+    c.rect(0, 46, 32, 18, (128, 148, 164))
+    c.rect(0, 46, 32, 1, (92, 110, 130))
+    for x in (0, 16):
+        c.rect(x, 47, 1, 11, (108, 128, 146))
+    c.rect(0, 58, 32, 5, (84, 92, 112))
+    c.rect(0, 58, 32, 1, (116, 126, 146))
+    c.rect(0, 63, 32, 1, OUTLINE)
+    c.rect(0, 5, 32, 1, OUTLINE)
+    if kind == 'left':
+        c.rect(0, 5, 1, 59, OUTLINE)
+        c.rect(1, 6, 4, 57, STEEL_DARK)
+        c.rect(1, 6, 1, 57, STEEL)
+    if kind == 'right':
+        c.rect(31, 5, 1, 59, OUTLINE)
+        c.rect(27, 6, 4, 57, STEEL_DARK)
+        c.rect(27, 6, 1, 57, STEEL)
+    return c
+
+
+def widen(c, *cuts):
+    """The same furniture one tile wider: repeats the column at each cut."""
+    wide = Canvas(c.width + TILE, c.height)
+    step = TILE // len(cuts)
+    to = 0
+    for x in range(c.width):
+        for _ in range(1 + step * (x in cuts)):
+            for y in range(c.height):
+                color = c.get(x, y)
+                if color[3]:
+                    wide.dot(to, y, color)
+            to += 1
+    return wide
+
+
+def tv_set(frame, *cuts):
+    """The TV on the wall and the cabinet below it. The cuts make both one tile wider."""
+    parts = tv(frame), console()
+    if cuts:
+        parts = widen(parts[0], cuts[0]), widen(parts[1], *cuts[1:])
+    c = Canvas(parts[0].width, 3 * TILE)
+    c.paste(parts[0], 0, 0)
+    c.paste(parts[1], 0, 2 * TILE)
+    return c
+
+
 def box():
     """An open carton with the things of a fired employee. It stands on the lower edge of the image."""
     c = Canvas(TILE, TILE)
@@ -1261,6 +1717,26 @@ def assets():
         "glow_rack.png": glow(90, 80, (90, 220, 170), (0.12, 0.20, 0.30)),
         "sofa.png": sofa(),
         "coffee_table.png": coffee_table(),
+        "rug_mail.png": rug((126, 160, 130), (184, 206, 170)),
+        "rug_machines.png": rug((128, 126, 150), (178, 176, 196)),
+        "rug_kitchen.png": rug((214, 196, 158), (240, 228, 198)),
+        "tv.png": sheet([tv_set(frame) for frame in range(2)]),
+        "tv_wide.png": sheet([tv_set(frame, 62, 34, 61) for frame in range(2)]),
+        "git_station.png": sheet([git_station(frame) for frame in range(2)]),
+        "sofa_back.png": sofa_back(),
+        "sofa_back_wide.png": widen(sofa_back(), 45, 50),
+        "counter.png": sheet([counter(kind) for kind in ("trays", "bell")]),
+        "bookshelf.png": bookshelf(),
+        "planter.png": planter(),
+        "beanbag.png": sheet([beanbag(color) for color in (BLUE, YELLOW_DARK)]),
+        "kitchenette.png": sheet([kitchenette(cupboard) for cupboard in (True, False)]),
+        "fridge.png": fridge(),
+        "small_table.png": small_table(),
+        "snack_machine.png": snack_machine(),
+        "pictures.png": pictures(),
+        "picture.png": sheet([picture(kind) for kind in ("planet", "mountain", "cat", "rocket")]),
+        "dartboard.png": dartboard(),
+        "partition.png": sheet([partition(kind) for kind in ("left", "middle", "right")]),
         "box.png": box(),
         "tool_icons.png": tool_icons(),
         "file_icons.png": file_icons(),

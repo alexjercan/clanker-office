@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{agent, id};
+use common::{agent, floor, id};
 use office_core::agent::{Away, AwayReason, ProcessState, TurnState};
 use office_core::event::{Activity, AgentEvent};
 use office_core::ids::TodoId;
@@ -114,7 +114,7 @@ struct Room {
 impl Room {
     fn new() -> Self {
         Self {
-            sim: Sim::new(RoomMap::office(&[])),
+            sim: Sim::new(RoomMap::office(floor(1), &[])),
             cues: RoomCues::default(),
             now: 1000 * TICK,
         }

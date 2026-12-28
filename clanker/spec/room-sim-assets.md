@@ -11,6 +11,9 @@ clock inputs, and event order with the Rust renderer.
 Sources: `modules/office/office_map.{h,c}`, `modules/office/office.c`,
 `src/ui.h`.
 
+The tiles in this chapter are the room of version 1. Version 2 has five rooms, see
+[v2-architecture.md](v2-architecture.md#31-five-floor-layouts).
+
 The native room is 960 x 512 pixels, or 30 x 16 tiles of 32 x 32.
 Coordinates are zero-based, with x right and y down. With window width W and
 usable height H, use `s = max(1, min(W / 960, H / 512))` with integer
@@ -88,8 +91,8 @@ A packing position is one tile right of the employee's seat.
    sprite uses its rendered y plus 32 as the sort key. A seated sprite uses
    the seat tile bottom, then draws its chair over the body. Each chair
    starts 2 pixels above its seat tile. A desk number starts at its base
-   origin plus `(10,9)`. New in v2: a machine in a bay is drawn in two rows.
-   An employee that stands at the machine is between them. One that walks
+   origin plus `(10,9)`. New in v2: a machine that employees use from
+   behind is drawn in two rows. An employee that stands at the machine is between them. One that walks
    past on the same tile is behind both.
 3. Multiply the room by the light layer. Draw nameplates and mouse highlights
    at full brightness, then badges, short popups, and UI panels. Draw the
@@ -107,7 +110,8 @@ Room texture sampling is nearest neighbor. The regular nameplate is one
 text row up to 16 columns. The Away plate is three rows up to 24 columns
 and shows `<name>: Away`, the reason, and the return instruction or time.
 Both plates are centered on the desk sprite, with the bottom at sprite top
-plus `6*s`. Horizontal padding is `4 + border` on each side.
+plus `6*s`. New in v2: a plate is not higher than the feet of the employee at
+the desk above. Horizontal padding is `4 + border` on each side.
 
 ## Pixel-art assets
 
@@ -123,6 +127,9 @@ no gap or margin. Dimensions are width x height.
 | `room.png` | 128 x 32 | 32 x 32 | 4 | Floor, alternate floor, upper wall, lower wall |
 | `rug_work.png` | 96 x 96 | 32 x 32 | 9 | 3 x 3 slices in row-major order. Blue work rug |
 | `rug_lounge.png` | 96 x 96 | 32 x 32 | 9 | 3 x 3 slices in row-major order. Rust lounge rug |
+| `rug_mail.png` | 96 x 96 | 32 x 32 | 9 | New in v2.1. Slices as above. Green rug for the tickets and the mail |
+| `rug_machines.png` | 96 x 96 | 32 x 32 | 9 | New in v2.1. Slices as above. Purple rug for machines |
+| `rug_kitchen.png` | 96 x 96 | 32 x 32 | 9 | New in v2.1. Slices as above. Sand rug of the kitchen |
 | `light.png` | 96 x 96 | 96 x 96 | 1 | Lamp pool, translucent bands |
 | `glow_lamp.png` | 300 x 260 | 300 x 260 | 1 | Lamp glow |
 | `glow_screen.png` | 112 x 84 | 112 x 84 | 1 | Cool screen glow |
@@ -148,9 +155,26 @@ no gap or margin. Dimensions are width x height.
 | `water_dispenser.png` | 64 x 64 | 32 x 64 | 2 | Two bubble patterns |
 | `door.png` | 64 x 64 | 64 x 64 | 1 | Door |
 | `sofa.png` | 96 x 64 | 96 x 64 | 1 | Sofa |
+| `sofa_back.png` | 96 x 64 | 96 x 64 | 1 | New in v2.1. Sofa before a TV, from behind |
+| `sofa_back_wide.png` | 128 x 64 | 128 x 64 | 1 | New in v2.1. The same, 4 tiles wide |
+| `tv.png` | 192 x 96 | 96 x 96 | 2 | New in v2.1. TV on the wall, with its cabinet and a console. Two charts |
+| `tv_wide.png` | 256 x 96 | 128 x 96 | 2 | New in v2.1. The same, 4 tiles wide |
+| `git_station.png` | 128 x 64 | 64 x 64 | 2 | New in v2.1. Git station. Two graphs |
+| `beanbag.png` | 64 x 32 | 32 x 32 | 2 | New in v2.1. Blue, yellow |
+| `small_table.png` | 32 x 32 | 32 x 32 | 1 | New in v2.1. Table of the kitchen |
 | `coffee_table.png` | 64 x 32 | 64 x 32 | 1 | Coffee table |
 | `plant.png` | 32 x 64 | 32 x 64 | 1 | Plant |
 | `lamp.png` | 64 x 64 | 32 x 64 | 2 | Off, on |
+| `fridge.png` | 32 x 64 | 32 x 64 | 1 | New in v2.1. Fridge |
+| `kitchenette.png` | 192 x 64 | 96 x 64 | 2 | New in v2.1. Kitchenette with, without cupboards on the wall |
+| `snack_machine.png` | 32 x 64 | 32 x 64 | 1 | New in v2.1. Snack machine |
+| `counter.png` | 128 x 64 | 64 x 64 | 2 | New in v2.1. Counter with trays, with a bell |
+| `bookshelf.png` | 64 x 64 | 64 x 64 | 1 | New in v2.1. Bookshelf |
+| `planter.png` | 64 x 64 | 64 x 64 | 1 | New in v2.1. Planter |
+| `dartboard.png` | 32 x 32 | 32 x 32 | 1 | New in v2.1. Dartboard |
+| `picture.png` | 128 x 64 | 32 x 64 | 4 | New in v2.1. Planet, mountain, cat, rocket |
+| `pictures.png` | 128 x 64 | 128 x 64 | 1 | New in v2.1. Three pictures and a small shelf |
+| `partition.png` | 96 x 64 | 32 x 64 | 3 | New in v2.1. Wall in the room: left end, middle, right end |
 | `window.png` | 256 x 64 | 64 x 64 | 4 | Morning, day, evening, night |
 | `clock.png` | 32 x 32 | 32 x 32 | 1 | Analog clock face without hands |
 | `employee_1.png` | 128 x 416 | 32 x 32 | 52 | 4 columns x 13 rows. Walk, idle, talk, and type, as below |

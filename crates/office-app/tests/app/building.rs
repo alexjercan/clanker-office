@@ -12,9 +12,10 @@ use office_core::machine::{
     Skin, Sprite,
 };
 use office_core::question::{Question, QuestionItem};
+use office_sim::map::PropKind;
 
 use crate::common::{FakeFloor, machine};
-use crate::desktop::{Desktop, ELEVATOR, FLOOR, PROJECT, alpha, floor};
+use crate::desktop::{Desktop, FLOOR, PROJECT, alpha, floor};
 
 const BETA: &str = "/projects/beta";
 const ENTER: &str = "Enter Office \u{2192}";
@@ -32,7 +33,7 @@ fn question(floor: &FakeFloor) {
 
 impl Desktop {
     fn open_door(&mut self) {
-        self.click_at(ELEVATOR);
+        self.click_at(self.prop(&PropKind::Elevator));
         assert!(self.app.directory().is_some());
         self.sees(&["Building Directory - Switch Office"]);
     }
@@ -79,6 +80,59 @@ fn the_elevator_opens_the_directory() {
     assert_eq!(desktop.active_floor(), Some(2));
     assert!(desktop.app.directory().is_none());
     desktop.sees(&["Mira"]);
+}
+
+/// The window hides the elevator of Reception. The room slides to it, and not further.
+#[test]
+fn a_small_window_reaches_the_elevator() {
+    for size in [(640, 512), (640, 360)] {
+        let reception = floor(3, BETA, &["Mira"]);
+        let mut desktop = Desktop::new(&[reception, alpha()]);
+        desktop.office.set_folder(PROJECT, &[]);
+        desktop.office.set_folder(BETA, &[]);
+        desktop.size = size;
+        // The mouse is in the middle, so the center of the room stays.
+        let middle = Point::new(size.0 as f32 / 2.0, size.1 as f32 / 2.0);
+        desktop.point(middle);
+        desktop.wait(1.0);
+        assert!(!desktop.app.is_sliding());
+        let elevator = desktop.prop(&PropKind::Elevator);
+        assert!(elevator.x < 160.0, "the window hides it");
+        desktop.point(Point::new(4.0, 4.0));
+        assert!(desktop.app.is_sliding());
+        desktop.wait(1.0);
+        assert!(!desktop.app.is_sliding());
+        // Now the corner of the room is in the corner of the window.
+        desktop.click_at(elevator);
+        assert!(desktop.app.directory().is_some(), "{size:?}");
+        desktop.press("Recent", "alpha");
+        desktop.press(ENTER, "");
+        assert_eq!(desktop.active_floor(), Some(1));
+    }
+}
+
+/// The other side of the room, with the Git station of Reception and the Server Rack of Plaza.
+#[test]
+fn a_small_window_reaches_the_right_side_and_a_window_stops_the_room() {
+    let mut desktop = Desktop::new(&[floor(2, BETA, &["Mira"])]);
+    desktop.size = (640, 512);
+    let rack = desktop.prop(&PropKind::ServerRack);
+    assert!(rack.x > 800.0, "the window hides it");
+    desktop.point(Point::new(636.0, 256.0));
+    desktop.wait(1.0);
+    desktop.click_at(Point::new(rack.x - 320.0, rack.y));
+    assert!(desktop.has_window());
+    // The room behind a window does not move.
+    desktop.point(Point::new(4.0, 256.0));
+    desktop.wait(1.0);
+    assert!(!desktop.app.is_sliding());
+    desktop.key(Key::KEY_ESCAPE);
+    assert!(!desktop.has_window());
+    // A room that fits does not move.
+    desktop.size = (960, 512);
+    desktop.point(Point::new(4.0, 4.0));
+    assert!(!desktop.app.is_sliding());
+    desktop.open(&PropKind::ServerRack);
 }
 
 /// The office saves the visit of a live floor. On a busy disk this needs some time, but the room is there.
@@ -522,9 +576,8 @@ fn an_approval_can_wait_or_be_refused() {
     assert!(desktop.app.approval().is_none() && floor.take_commands().is_empty());
 
     // A click on the machine asks again.
-    let bay = Bay::all().next().unwrap().footprint();
-    let tile = |column: u8| f32::from(column) * 32.0 + 16.0;
-    let at = Point::new(tile(bay.x), tile(bay.y));
+    let id = toaster("one", "--last").id;
+    let at = desktop.prop(&PropKind::Machine(id, Bay::TICKETS));
     desktop.click_at(at);
     assert!(desktop.app.approval().is_some());
     desktop.wait(1.0);

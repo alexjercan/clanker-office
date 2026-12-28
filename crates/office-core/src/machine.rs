@@ -7,12 +7,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{AgentId, MachineId};
 
-/// The number of bays along the bottom of the room.
-pub const BAY_COUNT: usize = 6;
-const BAY_COLUMNS: [u8; BAY_COUNT] = [2, 7, 12, 17, 22, 27];
-const BAY_ROW: u8 = 14;
-const BAY_WIDTH: u8 = 2;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Facing {
     Down,
@@ -35,26 +29,19 @@ impl Spot {
     }
 }
 
-/// The tiles that a machine blocks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Footprint {
-    pub x: u8,
-    pub y: u8,
-    pub width: u8,
-    pub height: u8,
-}
-
-/// One of the six places along the bottom of the room. The numbers start at 1.
+/// One of the six places for machines in a room. The numbers start at 1. The layout of the floor says where
+/// each place is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
 pub struct Bay(u8);
 
 impl Bay {
+    pub const COUNT: usize = 6;
     /// The bay of the ticket machine. No external machine can use it.
     pub const TICKETS: Self = Self(1);
 
     pub fn all() -> impl Iterator<Item = Self> {
-        (1..).take(BAY_COUNT).map(Self)
+        (1..).take(Self::COUNT).map(Self)
     }
 
     /// The bay of the mail machine. No external machine can use it.
@@ -68,40 +55,18 @@ impl Bay {
     pub const fn get(self) -> u8 {
         self.0
     }
-
-    pub const fn footprint(self) -> Footprint {
-        Footprint {
-            x: BAY_COLUMNS[self.0 as usize - 1],
-            y: BAY_ROW,
-            width: BAY_WIDTH,
-            height: 1,
-        }
-    }
-
-    pub const fn spots(self) -> [Spot; 2] {
-        let x = BAY_COLUMNS[self.0 as usize - 1];
-        let spots = [
-            Spot::new(x, BAY_ROW - 1, Facing::Down),
-            Spot::new(x + 1, BAY_ROW - 1, Facing::Down),
-        ];
-        // An employee at the left place covers the number of the machine.
-        if self.0 == Self::TICKETS.0 || self.0 == Self::MAIL.0 {
-            [spots[1], spots[0]]
-        } else {
-            spots
-        }
-    }
 }
 
 impl TryFrom<u8> for Bay {
     type Error = String;
 
     fn try_from(number: u8) -> Result<Self, String> {
-        if (1..=BAY_COUNT).contains(&usize::from(number)) {
+        if (1..=Self::COUNT).contains(&usize::from(number)) {
             Ok(Self(number))
         } else {
             Err(format!(
-                "Bay {number} does not exist. Use 1 to {BAY_COUNT}."
+                "Bay {number} does not exist. Use 1 to {}.",
+                Self::COUNT
             ))
         }
     }
@@ -247,8 +212,8 @@ pub struct MachineView {
     pub id: MachineId,
     pub name: String,
     pub sprite: Sprite,
-    pub footprint: Footprint,
-    pub spots: Vec<Spot>,
+    /// The fixed machines at the wall and in the lounge have none.
+    pub bay: Option<Bay>,
     pub inspector: Inspector,
     pub status: MachineStatus,
     pub tools: Vec<MachineTool>,
@@ -261,7 +226,7 @@ pub struct MachineView {
 /// All machines of a floor.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MachinesView {
-    /// The fixed machines first, then the external machines from left to right.
+    /// The fixed machines first, then the external machines in the order of their bays.
     pub machines: Vec<MachineView>,
     /// Why the machine file of the project is not usable.
     pub problem: Option<String>,
@@ -272,16 +237,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bays_stand_along_the_bottom_wall() {
-        let bays: Vec<Bay> = Bay::all().collect();
-        assert_eq!(bays.len(), BAY_COUNT);
-        assert_eq!(bays[4].footprint().x, 22);
+    fn there_are_six_bays() {
+        assert_eq!(Bay::all().count(), Bay::COUNT);
         assert_eq!(
-            bays[5].spots(),
-            [
-                Spot::new(27, 13, Facing::Down),
-                Spot::new(28, 13, Facing::Down)
-            ]
+            Bay::external().map(Bay::get).collect::<Vec<_>>(),
+            [3, 4, 5, 6]
         );
         assert_eq!(
             Bay::try_from(7).unwrap_err(),

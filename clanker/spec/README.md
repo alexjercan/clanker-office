@@ -29,8 +29,7 @@ preserves the exact look, feel, and workflows while natively supporting
 4. **[Rust v2 Architecture Addendum](v2-architecture.md)**:
    Repository and Nix (`flake-parts` + `rust-flake`) requirements, crate
    structure, Multi-Floor Live Offices + Pixel-Art Elevator + Auto-Sleep
-   (`Zzz`), and the tightened 30x16 room layout with 6 bottom-row Pluggable
-   Machine bays.
+   (`Zzz`), and the five 30x16 room layouts with 6 Pluggable Machine bays each.
 5. **[Worker Implementation Prompt](prompt.txt)**:
    Copy-pasteable prompt for launching a Claude Opus worker to implement Rust
    v2 end-to-end with a mandatory Xvfb screenshot visual-parity verification
