@@ -775,7 +775,9 @@ A leading `~/` in a program or argument expands to the user's home directory.
 
 Commands run after the floor state is saved. Each floor has one worker with a
 bounded queue and a 30-second timeout for each command. Events can be dropped if
-the queue fills. Hook output goes to the null device. To send a command's result
+the queue fills. When a command ends, also with exit code 0, or times out, Office
+stops its whole process group, so a hook cannot leave background processes (`&`)
+running. Hook output goes to the null device. To send a command's result
 elsewhere, configure the command to write it.
 
 The stdin JSON has `event`, `origin`, `project`, `at` (Unix seconds), and

@@ -2,7 +2,8 @@
 """Send a bug report from a game to Clanker Office. It becomes a ticket.
 
 This is a small example for game developers. It needs only Python 3. The office of the
-project must be open in the app. The protocol is in clanker/spec/backend-and-mcp.md, 2.10.
+project must be open in the app. The protocol is in clanker/spec/backend-and-mcp.md, 2.10
+and 2.12.
 
 Without --attach, it sends a small picture and a log that it makes itself.
 """
@@ -23,6 +24,7 @@ import uuid
 import zlib
 
 
+TITLE_MAX = 256         # Bytes in UTF-8.
 FILE_MAX = 8 << 20      # Bytes. The app closes the connection if a frame is much larger.
 CONNECT_TIME = 5        # Seconds.
 ANSWER_TIME = 30        # Seconds. The app writes the ticket to the disk before it answers.
@@ -41,7 +43,7 @@ class Connection:
     def __init__(self, state_dir):
         # The app writes a new port and a new token at each start, so read them each time.
         # The token is a secret. Do not print it.
-        address = json.loads((state_dir / "browser.json").read_text(encoding="utf-8"))
+        address = json.loads((state_dir / "bridge.json").read_text(encoding="utf-8"))
         self.port = address["port"]
         self.socket = socket.create_connection(("127.0.0.1", self.port), CONNECT_TIME)
         self.socket.settimeout(ANSWER_TIME)
@@ -110,6 +112,18 @@ def read_files(paths):
     return files
 
 
+def title_of(prompt):
+    """The first line, without control characters and at most TITLE_MAX long."""
+    line = re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", prompt.splitlines()[0])
+    return line.encode("utf-8")[:TITLE_MAX].decode("utf-8", "ignore").strip()
+
+
+def body_of(prompt, files):
+    """The text, and then a link to each picture. The ticket shows the picture there."""
+    links = [f"![{name}](attachment:{name})" for name, _ in files if name.endswith(".png")]
+    return "\n\n".join([prompt, *links])
+
+
 def record(connection, seconds):
     """Record with the microphone of the app until the time is over or Ctrl-C. Return the text."""
     is_stopped = False
@@ -118,7 +132,7 @@ def record(connection, seconds):
         nonlocal is_stopped
         is_stopped = True
 
-    connection.send({"type": "voice"})
+    connection.send({"type": "voice.start"})
     print(f"Speak now. The recording ends after {seconds:g} s or with Ctrl-C.")
     end = time.monotonic() + seconds
     old_handler = signal.signal(signal.SIGINT, stop)
@@ -128,7 +142,7 @@ def record(connection, seconds):
         while True:
             if is_recording and (is_stopped or time.monotonic() >= end):
                 # The rest of the text still comes. A second Ctrl-C ends the program.
-                connection.send({"type": "voice_stop"})
+                connection.send({"type": "voice.stop"})
                 signal.signal(signal.SIGINT, old_handler)
                 is_recording = False
                 print("The recording ended. Waiting for the rest of the text.")
@@ -150,12 +164,12 @@ def record(connection, seconds):
 def send_report(connection, report, files):
     """Send the report and its files, and return the `status` message."""
     nonce = report["nonce"]
-    connection.send({"type": "report", **report, "files": [name for name, _ in files]})
+    connection.send({"type": "ticket.create", **report, "files": [name for name, _ in files]})
     print(f"Sent the report {nonce} for {report['path']}")
     # One message for each name, in the same order as in the report.
     for name, data in files:
         text = base64.b64encode(data).decode("ascii")
-        connection.send({"type": "file", "nonce": nonce, "name": name, "data": text})
+        connection.send({"type": "ticket.file", "nonce": nonce, "name": name, "data": text})
         print(f"Sent {name} ({len(data)} bytes)")
     while True:
         message = connection.receive()
@@ -169,7 +183,7 @@ def parse_arguments():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--state-dir", type=Path, metavar="PATH",
-                        help="folder with browser.json (default: the state folder of the app)")
+                        help="folder with bridge.json (default: the state folder of the app)")
     parser.add_argument("--project", type=Path, default=Path.cwd(), metavar="PATH",
                         help="project folder of the office (default: the current folder)")
     parser.add_argument("--game", default="Demo Game 0.1", metavar="NAME",
@@ -196,15 +210,21 @@ def run(args):
         prompt = "\n".join(text for text in (prompt, spoken) if text)
         if not prompt:
             raise ReportError("No text was heard, so no report was sent.")
+    prompt = SAMPLE_PROMPT if prompt is None else prompt.strip()
+    if not prompt:
+        raise ReportError("The report has no text.")
+    fields = [["Game", args.game]]
+    if args.scene is not None:
+        fields.append(["Scene", args.scene])
     report = {
         "nonce": str(args.nonce),
         # The app compares the complete path, without links, with the paths of its offices.
         "path": str(args.project.resolve()),
-        "prompt": SAMPLE_PROMPT if prompt is None else prompt,
-        "game": args.game,
+        "source": "Game",
+        "title": title_of(prompt),
+        "body": body_of(prompt, files),
+        "fields": fields,
     }
-    if args.scene is not None:
-        report["scene"] = args.scene
     status = send_report(connection, report, files)
     print(f"Received {json.dumps(status)}")
     if status["status"] == "created":
