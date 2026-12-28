@@ -23,7 +23,9 @@ a task says something else, stop and ask the user. Do not choose one yourself.
 - Reference chips in mail, chat, and tickets show a hover preview card. No other floating previews for now.
 - The feeling is an office and a game, not a tool for Git. Say "Work", "Ready for review", "Approve",
   "Send back...". Never "worktree", "merge", "commit" or "rebase". The branch name can be there, small.
-- For a new window, first show the user a mock (HTML and pictures). Build it after the approval.
+- For a genuinely new window or unfamiliar look, first show the user a mock (HTML and pictures) and
+  build it after approval. For small dialogs built from existing controls, the team lead may skip
+  the mock and go straight to implementation with 3-theme captures.
 - After each step, show pictures of the real app.
 
 ## Tickets, mail, printer
@@ -50,6 +52,10 @@ a task says something else, stop and ask the user. Do not choose one yourself.
   update in the topic's mail chain with `needs_answer: false`). Always ask the user for approval
   first on big architecture changes, saved-format/breaking changes, new windows/looks, or anything
   that breaks the currently running version. Engineers never bring work into the project themselves.
+- Team lead autonomy and throughput: make routine operational decisions directly without waiting for
+  the user (task ordering, starting independent work in parallel in separate work copies, skipping
+  mocks for simple standard-control UI, and balancing reviews across idle teammates like Clank
+  alongside Robert while keeping at most one `tools/check.sh` running at a time).
 - The tool `sprout` is not used.
 
 ## Code
