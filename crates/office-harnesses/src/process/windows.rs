@@ -3,6 +3,7 @@
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
+use std::sync::Arc;
 
 use tokio::process::{Child, Command};
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
@@ -18,13 +19,15 @@ use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
 };
 
+use crate::usage::Family;
+
 /// The exit code of a process after the end of its job. It is the code of Ctrl+C.
 const STOP_CODE: u32 = 0xc000_013a;
 const RESUME_FAILED: u32 = u32::MAX;
 
 /// The system ends all processes of the job when this handle closes, also after a crash of the office.
 #[derive(Debug)]
-pub struct Group(OwnedHandle);
+pub struct Group(Arc<OwnedHandle>);
 
 fn check(result: i32) -> io::Result<()> {
     if result == 0 {
@@ -93,7 +96,7 @@ impl Group {
         // SAFETY: the call has no pointers, and the child keeps its handle open.
         check(unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) })?;
         resume(child.id().unwrap_or_default())?;
-        Ok(Self(job))
+        Ok(Self(Arc::new(job)))
     }
 
     /// The end of the input is the only request that a process without a console gets.
@@ -103,6 +106,11 @@ impl Group {
         // The only possible error is a job without processes.
         // SAFETY: the job stays open during the call.
         let _ = unsafe { TerminateJobObject(self.0.as_raw_handle(), STOP_CODE) };
+    }
+
+    #[allow(clippy::unnecessary_wraps, reason = "Unix can fail here")]
+    pub fn family(&self) -> Option<Family> {
+        Some(Family::new(&self.0))
     }
 
     /// The handle of a job never means another job.

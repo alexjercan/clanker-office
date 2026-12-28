@@ -29,6 +29,7 @@ use office_core::machine::MachinesView;
 use office_core::mail::{MailAuthor, MailForm, MailList};
 use office_core::printer::{FileData, FileError, FileOwner, FileView, NewFile, PrinterView};
 use office_core::question::QuestionItem;
+use office_core::repository::{GitHub, GitHubOverview, History, PushPlan, RemoteBranch};
 use office_core::resources::Resources;
 use office_core::resume::ResumeFile;
 use office_core::settings::FloorSettings;
@@ -42,6 +43,7 @@ use office_core::todo::{
     ATTACHMENT_LIMIT, TodoChange, TodoError, TodoFields, TodoForm, TodoTarget, TodoTree,
 };
 use office_core::transcript::TranscriptView;
+use office_core::utilization::{ProcessOwner, UtilizationView};
 use office_core::work::{ChangePart, Changes, FileChange, FileLines, FileMode, WorkSource};
 use office_harnesses::environment::Environment;
 use office_harnesses::fork;
@@ -62,6 +64,7 @@ use crate::saver::Saver;
 use crate::state::{Effect, ProbeKey, SideRequest, StartRequest, State};
 use crate::store::Opened;
 use crate::text;
+use crate::utilization::{Sampler, Utilization};
 
 const TICK: Duration = Duration::from_millis(250);
 /// Many events of a fast harness make one step.
@@ -98,6 +101,7 @@ pub(crate) struct Common {
     pub folders: Folders,
     pub resume: ResumeFile,
     pub resume_error: Arc<Mutex<Option<String>>>,
+    pub sampler: Arc<Sampler>,
     pub trust: TrustStore,
     pub resources: Resources,
     pub environment: Environment,
@@ -153,6 +157,10 @@ pub(crate) struct Shared {
     pub works: Mutex<Option<Arc<Copies>>>,
     /// One change of a work at a time. Git runs while it is held, so never take it with the lock of the state.
     pub work_turn: Mutex<()>,
+    pub push_turn: Mutex<()>,
+    /// The last good answer of GitHub and the place that it is about.
+    pub github: Mutex<Option<(String, GitHubOverview)>>,
+    pub utilization: Utilization,
     pub command_turn: Mutex<()>,
     saver: Mutex<Option<JoinHandle<Result<(), String>>>>,
     resume: watch::Sender<ResumeUpdate>,
@@ -231,6 +239,9 @@ impl Shared {
                 tasks: Mutex::default(),
                 works: Mutex::default(),
                 work_turn: Mutex::default(),
+                push_turn: Mutex::default(),
+                github: Mutex::default(),
+                utilization: Utilization::default(),
                 command_turn: Mutex::default(),
                 hook_queue,
                 pushed_todos: Mutex::default(),
@@ -304,6 +315,10 @@ impl Shared {
             self.urgent.notify_one();
         }
         result
+    }
+
+    pub fn arc(&self) -> Option<Arc<Self>> {
+        self.me.upgrade()
     }
 
     pub(crate) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
@@ -382,6 +397,11 @@ impl Shared {
                 reason: error.to_string(),
             })
         });
+        let family = started
+            .as_ref()
+            .ok()
+            .and_then(|started| started.family.clone());
+        let _tracked = self.track(ProcessOwner::Agent(agent), family);
         let events = self.with(|state| state.started(agent, run, started));
         drop(turn);
         let Some(mut events) = events else { return };
@@ -1147,7 +1167,7 @@ impl Shared {
         result
     }
 
-    fn is_closing(&self) -> bool {
+    pub fn is_closing(&self) -> bool {
         self.lock().closing
     }
 
@@ -1181,7 +1201,7 @@ impl Shared {
     }
 
     /// Run work without an answer on another thread.
-    fn work_later(&self, work: impl FnOnce(&Self) + Send + 'static) {
+    pub fn work_later(&self, work: impl FnOnce(&Self) + Send + 'static) {
         let Some(me) = self.me.upgrade() else { return };
         self.spawn(async move {
             let floor = Arc::clone(&me);
@@ -1438,6 +1458,53 @@ impl FloorApi for Shared {
     fn job_log(&self, agent: AgentId, job: JobId) -> Option<PathBuf> {
         self.lock().job_output(agent, job).ok()?;
         Some(self.folder.file(&job_log_file(agent, job)))
+    }
+
+    fn utilization(&self) -> Arc<UtilizationView> {
+        self.utilization_view()
+    }
+
+    fn scan_disk(&self) {
+        self.start_scan();
+    }
+
+    fn history(&self, limit: usize) -> Receiver<Result<Option<History>, String>> {
+        self.answer_later(move |floor| {
+            let history = floor.repository().and_then(|git| git.history(limit));
+            history.map_err(|error| error.to_string())
+        })
+    }
+
+    fn commit_files(&self, hash: String) -> Receiver<Result<Vec<FileChange>, String>> {
+        self.answer_later(move |floor| {
+            let files = floor.repository().and_then(|git| git.files(&hash));
+            files.map_err(|error| error.to_string())
+        })
+    }
+
+    fn sync(&self, branch: String, from: RemoteBranch) -> Receiver<Result<(), String>> {
+        self.answer_later(move |floor| {
+            let result = floor.sync_project(&branch, &from);
+            result.map_err(|error| error.to_string())
+        })
+    }
+
+    fn push_plan(&self) -> Receiver<Result<PushPlan, String>> {
+        self.answer_later(|floor| {
+            let plan = floor.repository().and_then(|git| git.plan_push());
+            plan.map_err(|error| error.to_string())
+        })
+    }
+
+    fn push(&self, plan: PushPlan) -> Receiver<Result<(), String>> {
+        self.answer_later(move |floor| {
+            let result = floor.push_project(&plan);
+            result.map_err(|error| error.to_string())
+        })
+    }
+
+    fn github(&self) -> Receiver<Result<GitHub, String>> {
+        self.answer_later(Self::read_github)
     }
 }
 

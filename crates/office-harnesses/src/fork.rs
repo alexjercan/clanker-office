@@ -123,6 +123,7 @@ pub async fn ask(question: Question, cancelled: impl Future<Output = ()>) -> Ans
         mut session,
         actions,
         mut events,
+        family: _,
     } = match Session::start(question.session) {
         Ok(started) => started,
         Err(error) => return failed(error.into()),

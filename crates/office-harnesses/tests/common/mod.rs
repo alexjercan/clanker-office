@@ -158,6 +158,7 @@ impl Chat {
             session,
             actions,
             events,
+            family: _,
         } = Session::start(options)?;
         Ok(Self {
             session,

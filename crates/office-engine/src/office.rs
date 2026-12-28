@@ -149,6 +149,7 @@ impl Office {
                     folders: folders.clone(),
                     resume: ResumeFile::new(folders.clone()),
                     resume_error: Arc::default(),
+                    sampler: Arc::default(),
                     trust: TrustStore::new(folders.clone()),
                     resources,
                     environment,

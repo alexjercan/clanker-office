@@ -25,6 +25,7 @@ use office_core::models::{Model, ModelCatalog};
 use office_core::printer::{
     FileData, FileError, FileList, FileOwner, NewFile, PrinterView, StoredFile,
 };
+use office_core::repository::{GitHub, GitHubProblem, History, PushPlan, RemoteBranch};
 use office_core::settings::{FloorSettings, VoiceSettings};
 use office_core::state::sha256_hex;
 use office_core::ticket::{
@@ -35,6 +36,7 @@ use office_core::todo::{
     TodoChange, TodoFields, TodoFile, TodoForm, TodoRecord, TodoStatus, TodoTarget, TodoTree,
 };
 use office_core::transcript::{Record, RecordBody, TranscriptView};
+use office_core::utilization::UtilizationView;
 use office_core::work::{
     Approval, ChangePart, Changes, FileChange as ChangedFile, FileLines, FileMode, WorkRecord,
     WorkReply, WorkSource, WorkState, branch_name,
@@ -945,6 +947,12 @@ impl FakeFloor {
     }
 }
 
+fn answered<T>(answer: T) -> Receiver<T> {
+    let (sender, receiver) = channel();
+    let _ = sender.send(answer);
+    receiver
+}
+
 impl FloorApi for FakeFloor {
     fn id(&self) -> FloorId {
         lock(&self.view).floor
@@ -1176,6 +1184,36 @@ impl FloorApi for FakeFloor {
 
     fn job_log(&self, _: AgentId, _: JobId) -> Option<PathBuf> {
         None
+    }
+
+    fn utilization(&self) -> Arc<UtilizationView> {
+        Arc::default()
+    }
+
+    fn scan_disk(&self) {}
+
+    fn history(&self, _: usize) -> Receiver<Result<Option<History>, String>> {
+        answered(Ok(None))
+    }
+
+    fn commit_files(&self, _: String) -> Receiver<Result<Vec<ChangedFile>, String>> {
+        answered(Ok(Vec::new()))
+    }
+
+    fn sync(&self, _: String, _: RemoteBranch) -> Receiver<Result<(), String>> {
+        answered(Ok(()))
+    }
+
+    fn push_plan(&self) -> Receiver<Result<PushPlan, String>> {
+        answered(Err("The project is not a Git repository.".into()))
+    }
+
+    fn push(&self, _: PushPlan) -> Receiver<Result<(), String>> {
+        answered(Ok(()))
+    }
+
+    fn github(&self) -> Receiver<Result<GitHub, String>> {
+        answered(Ok(GitHub::Disconnected(GitHubProblem::NoRepository)))
     }
 }
 

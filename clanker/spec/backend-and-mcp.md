@@ -870,6 +870,32 @@ writes a user message. A supplied `from` identifies an external sender and
 must be a nonblank single line of up to 64 characters. Delivery names that
 sender, for example "CI sent mail #1."
 
+### 2.13 Git, GitHub and utilization (only for the user)
+
+These functions are in `FloorApi` only. No MCP tool, no bridge action and no hook has them.
+
+- **History:** the newest commits of all branches and tags, with parents, names and the mark for
+  commits that the upstream branch does not have. `None` means that the project has no repository.
+- **Sync:** `git pull --ff-only` from the upstream branch that the user sees. It takes no tags,
+  makes no commit and stashes nothing. Different commits and local changes that it would
+  overwrite are errors, and the files stay as they are.
+- **Push:** the user confirms a `PushPlan` with the branch, the commit, the target and the
+  address. If one of them changes before the push, the push does not start. It sends one commit to
+  one existing branch, without tags and without force. Hooks of the user run. After a timeout, the
+  office reads the remote branch before it tells the result.
+- **GitHub:** the program `gh` with the login of the user, only `list` commands. A missing
+  program, a missing login and a remote on another server are states, not errors. After an error
+  of the network, the last good answer stays, with the error.
+- **Addresses:** no text shows the password or the token of an address. It hides the name too, except
+  for SSH, and all after "?" or "#". If it cannot tell where the password ends, it shows only the scheme.
+- **Utilization:** it measures once per second while the window asks for it, and stops 5 seconds
+  after the last request. The project is the sum of the processes of its agents and jobs. All
+  other processes, also the Nix daemon, are only in the numbers of the computer. A number that the
+  system does not give is `None`, for example without a graphics card. The memory of the project on
+  the card is `None` if the driver does not tell it for each process, which is normal on Windows.
+- **Disk:** a scan starts only on request. Links do not count, and a file with more names counts
+  once on Linux.
+
 ## 3. Lifecycle and team mechanics
 
 ### 3.1 Limits

@@ -20,10 +20,12 @@ use crate::mail::{MailForm, MailsView};
 use crate::models::{Model, ModelCatalog};
 use crate::printer::{NewFile, PrinterView};
 use crate::question::{Answer, Question};
+use crate::repository::{GitHub, History, PushPlan, RemoteBranch};
 use crate::settings::{FloorSettings, VoiceSettings};
 use crate::ticket::{TicketForm, TicketHandler, TicketsView};
 use crate::todo::{TodoChange, TodoForm, TodoTarget, TodoTree};
 use crate::transcript::TranscriptView;
+use crate::utilization::UtilizationView;
 use crate::work::{
     ChangePart, Changes, FileChange as ChangedFile, FileLines, FileMode, LinePlace, WorkSource,
 };
@@ -341,6 +343,25 @@ pub trait FloorApi: Send + Sync {
 
     /// The file with the complete output of a job. Read it on another thread, because it can be large.
     fn job_log(&self, agent: AgentId, job: JobId) -> Option<PathBuf>;
+
+    /// The newest numbers. The engine measures only while somebody calls this at least each five seconds.
+    fn utilization(&self) -> Arc<UtilizationView>;
+    /// Measure the disk again. It does nothing during a scan.
+    fn scan_disk(&self);
+
+    // Git and GitHub, only for the user. `FloorHost` must not have these functions.
+    /// The newest commits. `None`: the project is not a Git repository. For older commits, ask with a larger limit.
+    fn history(&self, limit: usize) -> Receiver<Result<Option<History>, String>>;
+    /// The changed files of a commit, compared with its first parent.
+    fn commit_files(&self, hash: String) -> Receiver<Result<Vec<ChangedFile>, String>>;
+    /// Get the new commits of the upstream branch that the user saw. It never makes a commit.
+    fn sync(&self, branch: String, from: RemoteBranch) -> Receiver<Result<(), String>>;
+    /// Read what a push would do now. It does not use the network.
+    fn push_plan(&self) -> Receiver<Result<PushPlan, String>>;
+    /// Do exactly this push. If something changed since the plan, it is an error.
+    fn push(&self, plan: PushPlan) -> Receiver<Result<(), String>>;
+    /// Ask GitHub again.
+    fn github(&self) -> Receiver<Result<GitHub, String>>;
 }
 
 /// A project that the app opens. The user interface keeps it and asks for the state.

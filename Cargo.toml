@@ -31,8 +31,9 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-std", "io-util", "process", "sync", "time", "signal"] }
 windows-sys = "0.61"
 windows-registry = "0.6"
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "param", "process"] }
 getrandom = "0.4"
+nvml-wrapper = "0.13"
 jiff = "0.2"
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 x11rb = "0.13"

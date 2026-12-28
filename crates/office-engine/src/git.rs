@@ -99,11 +99,11 @@ pub(crate) struct Call<'a> {
     time: Duration,
 }
 
-struct Output {
+pub(crate) struct Output {
     /// `None`: a signal ended it.
-    code: Option<i32>,
-    text: Vec<u8>,
-    errors: Vec<u8>,
+    pub code: Option<i32>,
+    pub text: Vec<u8>,
+    pub errors: Vec<u8>,
 }
 
 /// The part of the messages that tells the problem.
@@ -140,6 +140,36 @@ async fn read_all(stream: Option<impl AsyncRead + Unpin>) -> Result<Vec<u8>, Git
         return Err(GitError::Size);
     }
     Ok(data)
+}
+
+/// Run a program to its end and take its output.
+pub(crate) async fn collect(
+    launch: &Launch,
+    folder: &Path,
+    input: Vec<u8>,
+) -> Result<Output, GitError> {
+    let mut process = Process::start(launch, folder, ErrorOutput::Capture)
+        .map_err(|error| GitError::Start(error.to_string()))?;
+    let writer = process.take_input();
+    let write = async move {
+        if let Some(mut writer) = writer {
+            // The program can end before it reads all. Its exit code tells the problem then.
+            let _ = writer.write_all(&input).await;
+        }
+    };
+    let texts = async {
+        tokio::try_join!(
+            read_all(process.take_output()),
+            read_all(process.take_errors())
+        )
+    };
+    let ((), texts) = tokio::join!(write, texts);
+    let (text, errors) = texts?;
+    Ok(Output {
+        code: process.finish().await,
+        text,
+        errors,
+    })
 }
 
 /// The numbers in `git version 2.45.1.windows.1`.
@@ -193,36 +223,6 @@ impl Git {
         };
         call.args(arguments)
     }
-
-    async fn output(
-        &self,
-        launch: Launch,
-        folder: &Path,
-        input: Vec<u8>,
-    ) -> Result<Output, GitError> {
-        let mut process = Process::start(&launch, folder, ErrorOutput::Capture)
-            .map_err(|error| GitError::Start(error.to_string()))?;
-        let writer = process.take_input();
-        let write = async move {
-            if let Some(mut writer) = writer {
-                // Git can end before it reads all. Its exit code tells the problem then.
-                let _ = writer.write_all(&input).await;
-            }
-        };
-        let texts = async {
-            tokio::try_join!(
-                read_all(process.take_output()),
-                read_all(process.take_errors())
-            )
-        };
-        let ((), texts) = tokio::join!(write, texts);
-        let (text, errors) = texts?;
-        Ok(Output {
-            code: process.finish().await,
-            text,
-            errors,
-        })
-    }
 }
 
 impl Call<'_> {
@@ -249,6 +249,11 @@ impl Call<'_> {
         self
     }
 
+    pub fn within(mut self, time: Duration) -> Self {
+        self.time = time;
+        self
+    }
+
     fn run(self) -> Result<Output, GitError> {
         let mut environment = self.git.environment.clone();
         for (name, value) in self.environment {
@@ -259,7 +264,7 @@ impl Call<'_> {
             arguments: self.arguments,
             environment,
         };
-        let output = self.git.output(launch, self.folder, self.input);
+        let output = collect(&launch, self.folder, self.input);
         self.git.runtime.block_on(async {
             let output = tokio::time::timeout(self.time, output).await;
             output.unwrap_or(Err(GitError::Time(self.time)))
@@ -300,6 +305,12 @@ impl Call<'_> {
             Ok(text) => (true, text),
             Err(output) => (false, output.text),
         })
+    }
+
+    /// The complete text of Git after each exit code that is not zero.
+    pub fn problem(self) -> Result<Option<String>, GitError> {
+        let output = self.run()?;
+        Ok((output.code != Some(0)).then(|| problem(&output)))
     }
 
     pub fn done(self) -> Result<(), GitError> {

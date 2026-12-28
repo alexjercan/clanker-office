@@ -16,6 +16,7 @@ use office_core::settings::VoiceSettings;
 use office_harnesses::environment::Environment;
 use office_harnesses::launch::Launch;
 use office_harnesses::process::{ErrorOutput, Process};
+use office_harnesses::usage::Reading;
 use office_harnesses::voice::{
     CHUNK_BYTES, Dictation, MicrophoneError, check_microphone, recorder_unavailable,
 };
@@ -249,4 +250,22 @@ async fn the_microphone_gives_text() {
         other => panic!("{MICROPHONE} is {other}"),
     }
     assert!(!dictation.state().recording);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_family_has_its_children_until_its_end() {
+    let folder = tempfile::tempdir().unwrap();
+    let launch = helper("family", folder.path(), "parent");
+    let process = Process::start(&launch, folder.path(), ErrorOutput::Discard).unwrap();
+    let family = process.family().unwrap();
+    for name in ["parent", "child"] {
+        wait_file(&folder.path().join(name));
+    }
+    let reading = Reading::take();
+    assert!(reading.cpu.is_some_and(|cpu| cpu.total > 0));
+    assert!(reading.memory.is_some_and(|memory| memory.total > 0));
+    let usage = reading.family(&family).unwrap();
+    assert!(usage.processes.len() >= 2 && usage.memory > 0, "{usage:?}");
+    process.stop().await;
+    assert_eq!(Reading::take().family(&family), None);
 }

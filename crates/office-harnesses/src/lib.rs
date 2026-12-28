@@ -12,4 +12,5 @@ pub mod probe;
 pub mod process;
 pub mod protocol;
 pub mod session;
+pub mod usage;
 pub mod voice;

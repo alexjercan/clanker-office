@@ -5,6 +5,8 @@ use std::io;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use tokio::process::{Child, Command};
 
+use crate::usage::Family;
+
 /// `None` after the ID of the group is free for other processes.
 #[derive(Debug)]
 pub struct Group(Option<Pid>);
@@ -35,6 +37,10 @@ impl Group {
 
     pub fn kill(&self) {
         self.signal(Signal::KILL);
+    }
+
+    pub fn family(&self) -> Option<Family> {
+        Family::new(self.0?.as_raw_nonzero().get().cast_unsigned())
     }
 
     /// The first process gives its ID back, so this value must not use it again.

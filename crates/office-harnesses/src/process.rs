@@ -13,6 +13,7 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 
 use self::group::Group;
 use crate::launch::Launch;
+use crate::usage::Family;
 
 /// The time between the request to end and the kill.
 pub const STOP_GRACE: Duration = Duration::from_millis(300);
@@ -82,6 +83,11 @@ impl Process {
         let child = command.spawn()?;
         let group = Group::start(&child)?;
         Ok(Self { child, group })
+    }
+
+    /// For the numbers of the process and its children. `None` if the process ended.
+    pub fn family(&self) -> Option<Family> {
+        self.group.family()
     }
 
     pub fn take_input(&mut self) -> Option<ChildStdin> {

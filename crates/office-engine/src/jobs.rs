@@ -16,6 +16,7 @@ use office_core::job::{
 use office_core::rack::{JobKey, RackJob};
 use office_core::time;
 use office_core::transcript::{RecordBody, ToolState};
+use office_core::utilization::ProcessOwner;
 use office_harnesses::environment::Environment;
 use office_harnesses::launch::Launch;
 use office_harnesses::process::Process;
@@ -797,6 +798,7 @@ async fn run(
     (mut process, output, log): (Process, PipeReader, File),
     mut stop: watch::Receiver<bool>,
 ) {
+    let _tracked = shared.track(ProcessOwner::Job(key), process.family());
     let mut parts = read_output(output);
     let mut sink = Sink {
         shared: &shared,

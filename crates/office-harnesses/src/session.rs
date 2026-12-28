@@ -18,6 +18,7 @@ use crate::process::{EXIT_CHECK, ErrorOutput, Process};
 use crate::protocol::{
     Action, Failure, McpAccess, OpenSession, Protocol, ProtocolOptions, RequestError, SteerId,
 };
+use crate::usage::Family;
 
 /// A tool that is silent this long during work has failed.
 pub const SILENCE_LIMIT: Duration = Duration::from_secs(600);
@@ -138,6 +139,8 @@ pub struct Started {
     pub session: Session,
     pub actions: Vec<Action>,
     pub events: mpsc::Receiver<ProcessEvent>,
+    /// The processes of the harness.
+    pub family: Option<Family>,
 }
 
 impl Session {
@@ -162,6 +165,7 @@ impl Session {
         let (Some(input), Some(output)) = (process.take_input(), process.take_output()) else {
             return Err(failed("the process has no pipes".to_owned()));
         };
+        let family = process.family();
         let (event_sender, events) = mpsc::channel(LINE_QUEUE);
         let (lines, line_receiver) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel::<()>();
@@ -198,6 +202,7 @@ impl Session {
             session,
             actions,
             events,
+            family,
         })
     }
 

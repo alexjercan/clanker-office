@@ -21,11 +21,11 @@ use tokio::runtime::Handle;
 use crate::git::{Call, Git, GitError, parts, path, path_bytes, paths};
 
 /// The folder in the state folder of the floor.
-const FOLDER: &str = "work";
+pub(crate) const FOLDER: &str = "work";
 /// The commits of approved work stay reachable below it.
 const KEPT: &str = "refs/clanker-office";
-const HEADS: &str = "refs/heads/";
-const HEAD: &str = "HEAD";
+pub(crate) const HEADS: &str = "refs/heads/";
+pub(crate) const HEAD: &str = "HEAD";
 const MERGE_HEAD: &str = "MERGE_HEAD";
 /// `git update-ref` makes the reference only if it does not exist.
 const NO_COMMIT: &str = "0000000000000000000000000000000000000000";
@@ -38,7 +38,7 @@ const COMMIT_FORMAT: &str = "--format=%x01%H%x00%ct%x00%s";
 const FILE_MIB: u64 = 16;
 const FILE_LIMIT: u64 = FILE_MIB * 1024 * 1024;
 /// The settings of the user must not change the form of the output.
-const DIFF: [&str; 7] = [
+pub(crate) const DIFF: [&str; 7] = [
     "--no-ext-diff",
     "--no-textconv",
     "--no-color",
@@ -49,7 +49,7 @@ const DIFF: [&str; 7] = [
 ];
 /// The number of equal lines around a change. It makes a patch.
 const LINES: &str = "-U3";
-const LIST: [&str; 4] = ["--raw", "--numstat", "--no-abbrev", "-z"];
+pub(crate) const LIST: [&str; 4] = ["--raw", "--numstat", "--no-abbrev", "-z"];
 /// A merge without the extras that the user can have in the settings.
 const MERGE: [&str; 7] = [
     "merge",
@@ -103,7 +103,7 @@ pub(crate) enum CopyError {
 
 type Result<T> = std::result::Result<T, CopyError>;
 
-fn names(files: &[String]) -> String {
+pub(crate) fn names(files: &[String]) -> String {
     let mut text = files[..files.len().min(NAMES_SHOWN)].join("\n");
     if files.len() > NAMES_SHOWN {
         text.push_str(&format!("\nand {} more", files.len() - NAMES_SHOWN));
@@ -1080,14 +1080,14 @@ fn read_file(path: &Path) -> Result<FileLines> {
 
 /// The output of `git log` or `git diff` with `LIST`.
 #[derive(Debug, Default)]
-struct List {
+pub(crate) struct List {
     /// Files before the first commit.
-    files: Vec<FileChange>,
+    pub files: Vec<FileChange>,
     commits: Vec<ChangeEntry>,
 }
 
 /// Each commit has first all files with their kinds, then all files with their numbers of lines.
-fn parse_list(output: &[u8]) -> List {
+pub(crate) fn parse_list(output: &[u8]) -> List {
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let mut parts = output.split(|byte| *byte == 0);
     let mut list = List::default();
