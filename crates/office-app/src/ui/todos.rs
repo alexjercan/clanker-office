@@ -41,7 +41,7 @@ const DESCRIPTION_ROWS: i32 = 4;
 const CHOICE_SPACE: f32 = 2.0;
 const NOBODY: &str = "Nobody";
 const EMPTY: &str = "The board is empty.";
-const ALL_HIDDEN: &str = "All to-dos are completed.";
+const ALL_HIDDEN: &str = "All to-dos are completed or cancelled.";
 const NO_MATCH: &str = "No to-do has these tags.";
 pub const UNSAVED: &str = "Save or discard your changes first.";
 const DELETED: &str = "Someone deleted this to-do.";
@@ -1012,8 +1012,7 @@ fn rows<'a>(tree: &'a TodoTree, filter: &Filter) -> Vec<Row<'a>> {
         mut siblings: Vec<&'a Todo>,
         filter: &Filter,
     ) {
-        siblings
-            .retain(|todo| !filter.hides_completed || todo.record.status != TodoStatus::Completed);
+        siblings.retain(|todo| !filter.hides_completed || !is_finished(todo.record.status));
         siblings.sort_by_key(|todo| (todo.record.priority, todo.id()));
         for todo in siblings {
             let tags = &todo.record.tags;
@@ -1092,5 +1091,36 @@ mod tests {
         let id = TodoId::new(2).unwrap();
         tree.apply(TodoChange::Update { id, fields }).unwrap();
         assert_eq!(shown(&tree, &["docs"], true), [(4, true)]);
+    }
+
+    #[test]
+    fn completed_and_cancelled_todos_are_hidden_with_their_subtasks() {
+        use TodoStatus::{Blocked, Cancelled, Completed, InProgress, Pending};
+        let mut tree = TodoTree::default();
+        for parent in [None, Some(1), None, Some(3), None, None, None] {
+            todo(&mut tree, parent, TodoPriority::Normal, &[]);
+        }
+        let states = [
+            (1, Completed),
+            (3, Cancelled),
+            (5, Blocked),
+            (6, InProgress),
+        ];
+        for (id, status) in states {
+            let fields = TodoFields {
+                status: Some(status),
+                ..TodoFields::default()
+            };
+            let id = TodoId::new(id).unwrap();
+            tree.apply(TodoChange::Update { id, fields }).unwrap();
+        }
+        // The subtasks are open, and only their parents are finished.
+        for id in [2, 4] {
+            let todo = tree.get(TodoId::new(id).unwrap()).unwrap();
+            assert_eq!(todo.record.status, Pending);
+        }
+        let all = [1, 2, 3, 4, 5, 6, 7].map(|id| (id, true));
+        assert_eq!(shown(&tree, &[], false), all);
+        assert_eq!(shown(&tree, &[], true), [5, 6, 7].map(|id| (id, true)));
     }
 }

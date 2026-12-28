@@ -280,7 +280,7 @@ fn the_filter_changes_only_the_list() {
     assert_eq!(desktop.items("To-do").len(), 4);
     desktop.press("Discard", "");
     desktop.press("Hide completed", "");
-    assert_eq!(desktop.items("To-do"), ["Dropped", "Last one"]);
+    assert_eq!(desktop.items("To-do"), ["Last one"]);
     assert!(desktop.control("Title", "").is_none(), "no hidden form");
 
     desktop.press("To-do", "Last one");
@@ -289,15 +289,13 @@ fn the_filter_changes_only_the_list() {
     assert!(desktop.control("Title", "").is_some());
     desktop.close();
     desktop.open(&PropKind::Whiteboard);
-    assert_eq!(desktop.items("To-do"), ["Dropped", "Last one"]);
+    assert_eq!(desktop.items("To-do"), ["Last one"]);
     assert!(floor.take_commands().is_empty());
     // The row of a finished to-do goes away, but its form stays.
     desktop.press("Mark", "Last one");
-    assert_eq!(desktop.items("To-do"), ["Dropped"]);
+    assert!(desktop.items("To-do").is_empty());
     assert!(desktop.control("Title", "").is_some());
-    desktop.press("Mark", "Dropped");
-    desktop.press("Mark", "Dropped");
-    desktop.sees(&["All to-dos are completed."]);
+    desktop.sees(&["All to-dos are completed or cancelled."]);
     desktop.press("Show completed", "");
     assert_eq!(desktop.items("To-do").len(), 4);
 }

@@ -757,7 +757,7 @@ Hierarchy with all status marks, and the editor.
 | ![whiteboard, warm-amber](screenshots/whiteboard-warm-amber.png) | ![whiteboard, phosphor-green](screenshots/whiteboard-phosphor-green.png) | ![whiteboard, retro-90s](screenshots/whiteboard-retro-90s.png) |
 
 The toolbar has "New to-do" (primary), "Hide completed" or "Show completed", and the
-filter. The list at the left has 60% of the width, or less if the editor needs the space.
+filter. "Hide completed" hides the completed and the cancelled to-dos, with their subtasks. The list at the left has 60% of the width, or less if the editor needs the space.
 
 The filter is a box with "All tags" or the chosen tags. Its list has "All tags" and each tag
 that a to-do has, with `[x]` or `[ ]`. A click on a tag changes the mark, and the list stays
@@ -841,7 +841,7 @@ Pointer over "Yes, delete".
 | --- | --- | --- |
 | ![whiteboard-unsaved, warm-amber](screenshots/whiteboard-unsaved-warm-amber.png) | ![whiteboard-unsaved, phosphor-green](screenshots/whiteboard-unsaved-phosphor-green.png) | ![whiteboard-unsaved, retro-90s](screenshots/whiteboard-unsaved-retro-90s.png) |
 
-Completed to-dos are hidden.
+Completed and cancelled to-dos are hidden.
 
 | Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
 | --- | --- | --- |
@@ -860,8 +860,8 @@ Drag of the list bar.
 | ![whiteboard-scroll, warm-amber](screenshots/whiteboard-scroll-warm-amber.png) | ![whiteboard-scroll, phosphor-green](screenshots/whiteboard-scroll-phosphor-green.png) | ![whiteboard-scroll, retro-90s](screenshots/whiteboard-scroll-retro-90s.png) |
 
 Other texts: "Select a to-do, or add a new one.", "The board is empty.", "All
-to-dos are completed.", "No to-do has these tags.", "Someone deleted this to-do.", "Could not read the
-to-dos.". Tab moves from the title to the tags and the description. Enter in the title saves.
+to-dos are completed or cancelled.", "No to-do has these tags.", "Someone deleted this to-do.", "Could
+not read the to-dos.". Tab moves from the title to the tags and the description. Enter in the title saves.
 
 Empty whiteboard.
 
