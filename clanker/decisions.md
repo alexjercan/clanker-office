@@ -33,6 +33,9 @@ a task says something else, stop and ask the user. Do not choose one yourself.
 - An agent chooses how to ask. A question in the chat stops it. A question by mail does not: the
   agent does other work until the answer comes.
 - One report by mail for each finished ticket and each bigger task, not for single to-dos.
+- Keep all mail for a topic (a ticket or a bigger task: questions, mocks, subtask reviews, approval
+  requests, merge confirmation, and the final report) in one single mail chain using `mail_reply`.
+  Do not open separate mail threads for the same topic.
 - "Needs you", "Done" and "Declined" show the mail that belongs to the ticket.
 - The printer keeps all files of the app. The user attaches a file where they need it, and it goes to the
   printer by itself. A file that nothing uses goes away after 24 hours.
