@@ -10,13 +10,15 @@ use office_core::api::{Command, FloorApi};
 
 use office_core::ids::{JobId, TodoId};
 use office_core::job::{JobState, JobView};
-use office_core::todo::{TodoChange, TodoFields, TodoPriority, TodoRecord, TodoStatus};
+use office_core::todo::{
+    TodoChange, TodoFields, TodoForm, TodoPriority, TodoRecord, TodoStatus, TodoTarget,
+};
 use office_sim::map::PropKind;
 
 use crate::common::{FakeFloor, agent_id, todos};
 use crate::desktop::{Desktop, FLOOR, FRAME, HELD, PROJECT, floor};
 
-const UNSAVED: &str = "Save or discard your changes first.";
+const UNSAVED: &str = "Save or cancel your changes first.";
 
 const DELETE_JOB: &str = "\u{d7} Delete";
 /// Beside each window, but in the room.
@@ -49,6 +51,15 @@ fn status(status: TodoStatus) -> TodoFields {
         status: Some(status),
         ..TodoFields::default()
     }
+}
+
+/// The form had only these changes.
+fn saved(id: TodoId, fields: TodoFields) -> [(TodoTarget, TodoForm); 1] {
+    let form = TodoForm {
+        fields,
+        ..TodoForm::default()
+    };
+    [(TodoTarget::Todo(id), form)]
 }
 
 impl Desktop {
@@ -127,11 +138,12 @@ fn the_user_adds_a_todo_and_a_subtask() {
 
     // A title that is too long is an error. The text stays.
     let long = "x".repeat(300);
+    desktop.press("Edit", "");
     desktop.fill("Title", &long);
     desktop.press("Save", "");
     assert!(desktop.message().contains("256"), "{}", desktop.message());
     assert!(task(&floor, "Buy paint").is_some());
-    desktop.press("Discard", "");
+    desktop.press("Cancel", "");
     assert_eq!(desktop.message(), "");
 }
 
@@ -146,6 +158,7 @@ fn the_form_keeps_unsaved_text() {
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
     desktop.open(&PropKind::Whiteboard);
     desktop.press("To-do", "Buy paint");
+    desktop.press("Edit", "");
     desktop.fill("Title", "Buy blue paint");
     // A change of an agent shows, and does not replace the text of the user.
     update(
@@ -174,14 +187,14 @@ fn the_form_keeps_unsaved_text() {
         title: Some("Buy blue paint".into()),
         ..TodoFields::default()
     };
-    let change = TodoChange::Update { id: id(2), fields };
-    assert_eq!(floor.take_commands(), [Command::Todo(change)]);
-    let saved = task(&floor, "Buy blue paint").unwrap();
-    assert_eq!(saved.status, TodoStatus::InProgress);
-    assert_eq!(saved.description, "Two cans");
+    assert_eq!(floor.take_todo_forms(), saved(id(2), fields));
+    let paint = task(&floor, "Buy blue paint").unwrap();
+    assert_eq!(paint.status, TodoStatus::InProgress);
+    assert_eq!(paint.description, "Two cans");
+    desktop.press("Edit", "");
 
     desktop.fill("Title", "Nothing");
-    desktop.press("Discard", "");
+    desktop.press("Cancel", "");
     desktop.press("Delete...", "");
     assert!(task(&floor, "Buy blue paint").is_some());
 }
@@ -201,6 +214,7 @@ fn the_box_finishes_a_todo_and_opens_it_again() {
 
     // A finished to-do takes no new subtasks. The form keeps the text.
     desktop.press("To-do", "Paint");
+    desktop.press("Edit", "");
     desktop.press("Status", "Completed");
     desktop.press("Save", "");
     desktop.press("Add subtask", "");
@@ -274,27 +288,28 @@ fn the_filter_changes_only_the_list() {
     desktop.open(&PropKind::Whiteboard);
     // The filter does not drop the text of a to-do that it hides.
     desktop.press("To-do", "Shipped");
+    desktop.press("Edit", "");
     desktop.fill("Title", "Shipped today");
     desktop.press("Hide completed", "");
     assert_eq!(desktop.message(), UNSAVED);
     assert_eq!(desktop.items("To-do").len(), 4);
-    desktop.press("Discard", "");
+    desktop.press("Cancel", "");
     desktop.press("Hide completed", "");
     assert_eq!(desktop.items("To-do"), ["Last one"]);
-    assert!(desktop.control("Title", "").is_none(), "no hidden form");
+    assert!(!desktop.offers("Edit"), "no hidden to-do");
 
     desktop.press("To-do", "Last one");
     desktop.press("Show completed", "");
     desktop.press("Hide completed", "");
-    assert!(desktop.control("Title", "").is_some());
+    assert!(desktop.offers("Edit"));
     desktop.close();
     desktop.open(&PropKind::Whiteboard);
     assert_eq!(desktop.items("To-do"), ["Last one"]);
     assert!(floor.take_commands().is_empty());
-    // The row of a finished to-do goes away, but its form stays.
+    // The row of a finished to-do goes away, but its text stays.
     desktop.press("Mark", "Last one");
     assert!(desktop.items("To-do").is_empty());
-    assert!(desktop.control("Title", "").is_some());
+    assert!(desktop.offers("Edit"));
     desktop.sees(&["All to-dos are completed or cancelled."]);
     desktop.press("Show completed", "");
     assert_eq!(desktop.items("To-do").len(), 4);
@@ -350,6 +365,7 @@ fn the_user_filters_by_several_tags() {
 
     // The filter does not hide a form with changes.
     desktop.press("To-do", "Write the manual");
+    desktop.press("Edit", "");
     desktop.fill("Title", "Write the book");
     desktop.press("Filter", "");
     desktop.press("Choice", "docs");
@@ -359,12 +375,12 @@ fn the_user_filters_by_several_tags() {
     let filter = desktop.find("bug, docs").unwrap().center();
     desktop.click_at(filter);
     assert!(desktop.items("Choice").is_empty());
-    desktop.press("Discard", "");
+    desktop.press("Cancel", "");
     desktop.press("Filter", "");
     desktop.press("Choice", "docs");
     desktop.key(Key::KEY_ESCAPE);
     assert_eq!(desktop.items("To-do"), ["Lost click"]);
-    assert!(desktop.control("Title", "").is_none(), "no hidden form");
+    assert!(!desktop.offers("Edit"), "no hidden to-do");
 
     // The user can remove a tag from the filter that no to-do has now.
     update(&floor, id(4), sort(TodoPriority::Urgent, &["ui"]));
@@ -384,6 +400,7 @@ fn the_form_changes_the_priority_and_the_tags() {
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
     desktop.open(&PropKind::Whiteboard);
     desktop.press("To-do", "Lost click");
+    desktop.press("Edit", "");
     desktop.press("Priority", "Low");
     desktop.press("Tags", "");
     desktop.write("Input, engine");
@@ -398,19 +415,18 @@ fn the_form_changes_the_priority_and_the_tags() {
     desktop.key(Key::KEY_BACKSPACE);
     // Save also takes a tag without its end.
     desktop.write("mouse");
-    floor.take_commands();
     desktop.press("Save", "");
     let fields = sort(TodoPriority::Low, &["engine", "input", "mouse"]);
-    let change = TodoChange::Update { id: id(4), fields };
-    assert_eq!(floor.take_commands(), [Command::Todo(change)]);
+    assert_eq!(floor.take_todo_forms(), saved(id(4), fields));
 
     // A wrong tag stays in the field with the reason.
+    desktop.press("Edit", "");
     desktop.press("Tags", "");
     desktop.write("a.b ");
     assert!(desktop.message().starts_with("Invalid tag"));
     desktop.press("Save", "");
     assert!(desktop.message().starts_with("Invalid tag"));
-    assert!(floor.take_commands().is_empty());
+    assert!(floor.take_todo_forms().is_empty());
     // The reason goes away when the text is right again.
     desktop.press("Tags", "");
     desktop.key(Key::KEY_BACKSPACE);
@@ -421,7 +437,7 @@ fn the_form_changes_the_priority_and_the_tags() {
     desktop.write(".b");
     desktop.key(Key::KEY_ENTER);
     assert!(desktop.message().starts_with("Invalid tag"));
-    desktop.press("Discard", "");
+    desktop.press("Cancel", "");
     assert!(!desktop.shows("a.b"));
 }
 
@@ -435,6 +451,7 @@ fn typing_a_tag(floor: &Arc<FakeFloor>) -> Desktop {
     let mut desktop = Desktop::new(std::slice::from_ref(floor));
     desktop.open(&PropKind::Whiteboard);
     desktop.press("To-do", "Release");
+    desktop.press("Edit", "");
     desktop.press("Tags", "");
     desktop
 }
@@ -468,15 +485,13 @@ fn the_field_offers_the_known_tags() {
     desktop.write("do");
     desktop.press("Suggestion", "docs");
     assert_eq!(desktop.items("Remove tag"), ["bug", "docs", "ui-old"]);
-    floor.take_commands();
     desktop.press("Save", "");
     let tags = ["bug", "docs", "ui-old"].map(str::to_owned).to_vec();
     let fields = TodoFields {
         tags: Some(tags),
         ..TodoFields::default()
     };
-    let change = TodoChange::Update { id: id(1), fields };
-    assert_eq!(floor.take_commands(), [Command::Todo(change)]);
+    assert_eq!(floor.take_todo_forms(), saved(id(1), fields));
 }
 
 #[test]
@@ -547,6 +562,7 @@ fn the_list_of_tags_never_covers_the_field() {
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
     desktop.open(&PropKind::Whiteboard);
     desktop.press("To-do", "Release");
+    desktop.press("Edit", "");
     desktop.size = (640, 360);
     desktop.frame();
     desktop.press("Title", "");
@@ -583,6 +599,7 @@ fn the_tags_grow_to_three_rows_and_scroll() {
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
     desktop.open(&PropKind::Whiteboard);
     desktop.press("To-do", "Lost click");
+    desktop.press("Edit", "");
     let top = |desktop: &Desktop| desktop.control("Description", "").unwrap().y;
     let one = top(&desktop);
     desktop.press("Tags", "");
@@ -854,6 +871,7 @@ fn the_form_scrolls_in_a_small_window() {
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
     desktop.open(&PropKind::Whiteboard);
     desktop.press("To-do", "Clock");
+    desktop.press("Edit", "");
     let title = desktop.control("Title", "").unwrap();
     desktop.wheel(title.center(), -5.0);
     assert_eq!(desktop.control("Title", ""), Some(title), "it fits");
@@ -861,7 +879,10 @@ fn the_form_scrolls_in_a_small_window() {
     desktop.size = (640, 360);
     desktop.frame();
     let title = desktop.control("Title", "").unwrap();
-    let save = desktop.control("Delete...", "").unwrap();
+    let save = desktop
+        .control("Save", "")
+        .or(desktop.control("Cancel", ""))
+        .unwrap();
     assert!(desktop.control("Description", "").is_none());
     desktop.wheel(title.center(), -5.0);
     let field = desktop.control("Description", "").unwrap();
@@ -888,6 +909,7 @@ fn the_form_scrolls_in_a_small_window() {
     assert_eq!(task.description, "It ticks. Loud.");
 
     // The bar is at the right end of the form.
+    desktop.press("Edit", "");
     let bar = Point::new(title.right() + 4.0, title.y);
     desktop.click_at(bar);
     assert_eq!(desktop.control("Title", ""), Some(title));

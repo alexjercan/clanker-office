@@ -242,9 +242,11 @@ fn a_todo() {
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
     desktop.open(&PropKind::Whiteboard);
     desktop.press("To-do", "Buy paint");
+    desktop.press("Edit", "");
     desktop.dictate();
     // Save works also before the first text.
     desktop.press("Save", "");
+    desktop.press("Edit", "");
     desktop.press(MIC, "");
     desktop.press("Save", "");
     desktop.finish("two cans");
@@ -252,18 +254,21 @@ fn a_todo() {
     assert_eq!(saved, "hello world again two cans");
 
     // The form of the same to-do starts again.
+    desktop.press("Edit", "");
     desktop.press(MIC, "");
     desktop.settings.say("no");
     desktop.frame();
     desktop.settings.take_calls();
-    desktop.press("Discard", "");
+    desktop.press("Cancel", "");
     assert_eq!(
         desktop.settings.take_calls(),
         [SettingsCall::CancelDictation]
     );
     assert!(!desktop.shows("two cans no"));
+    desktop.press("Edit", "");
     desktop.loses(|desktop| desktop.press("To-do", "Sweep"));
-    desktop.loses(|desktop| desktop.press("Add subtask", ""));
+    desktop.press("Edit", "");
+    desktop.loses(|desktop| desktop.press("New to-do", ""));
 
     // Enter in the title is the same as Add.
     desktop.press(MIC, "");
@@ -274,6 +279,7 @@ fn a_todo() {
     assert_eq!(text(&floor, "Mop"), None);
     desktop.finish("twice");
     assert_eq!(text(&floor, "Mop").as_deref(), Some("twice"));
+    desktop.press("Edit", "");
     desktop.loses(|desktop| desktop.key(Key::KEY_ESCAPE));
 }
 

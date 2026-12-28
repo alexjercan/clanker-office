@@ -288,7 +288,7 @@ impl Mails {
     fn draft(&mut self, place: &Place, mail: MailId) -> &mut Draft {
         self.confirms_delete = false;
         self.drafts.entry(mail).or_insert_with(|| Draft {
-            composer: Composer::reply(&place.view.path),
+            composer: Composer::new(&place.view.path),
             sending: None,
         })
     }

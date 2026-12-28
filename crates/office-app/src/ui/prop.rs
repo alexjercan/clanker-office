@@ -14,7 +14,7 @@ use super::lounge::Lounge;
 use super::mails::{self, Mails};
 use super::refs::Reference;
 use super::tickets::{self, Tickets};
-use super::todos::{Board, UNSAVED};
+use super::todos::{self, Board, UNSAVED};
 use super::work::Work;
 use super::{GAP, Ui};
 use crate::input::Key;
@@ -178,7 +178,7 @@ impl From<Reference> for Go {
 /// another window.
 #[derive(Debug)]
 enum Stop {
-    Whiteboard(Box<Board>),
+    Whiteboard(Box<todos::View>),
     Printer(Box<files::View>),
     Tickets(Box<tickets::View>),
     Mail(Box<mails::View>),
@@ -359,6 +359,7 @@ impl Prop {
     /// Another thread still reads a file for the window.
     pub fn is_loading(&self, memory: &Memory) -> bool {
         match &self.page {
+            Page::Whiteboard => memory.board.is_loading(),
             Page::Printer => memory.printer.is_loading(),
             Page::Tickets => memory.tickets.is_loading(),
             Page::Mail => memory.mails.is_loading(),

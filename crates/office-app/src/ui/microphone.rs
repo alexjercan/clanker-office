@@ -3,12 +3,12 @@
 
 use office_core::api::{DictationEvent, SettingsApi};
 use office_core::ids::{AgentId, MailId, TicketId, TodoId};
+use office_core::todo::TodoTarget;
 
 use super::Ui;
 use super::canvas::Rect;
 use super::controls::ButtonKind;
 use super::editor::Editor;
-use super::todos::Subject;
 use crate::input::Key;
 use crate::meetings::MeetingKind;
 
@@ -25,7 +25,7 @@ pub enum Field {
     NewMail,
     /// `None` is a new ticket.
     Ticket(Option<TicketId>),
-    Todo(Subject),
+    Todo(TodoTarget),
     /// A comment on a line of the work.
     Comment(TodoId),
     SendBack(TodoId),

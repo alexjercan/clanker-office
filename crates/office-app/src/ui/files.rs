@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use office_core::api::{Command, FileChange};
-use office_core::ids::{FileId, MailId, TicketId};
+use office_core::ids::{FileId, MailId, TicketId, TodoId};
 use office_core::mail::{MailAuthor, MailView};
 use office_core::printer::{FileData, FileView, NewFile, PrinterView};
 
@@ -16,6 +16,7 @@ use super::document::{Document, NOT_READABLE, Paper};
 use super::editor::Editor;
 use super::player::{self, Player};
 use super::prop::{Frame, Go, Message};
+use super::refs::Reference;
 use super::scroll::Drag;
 use super::selection::TextId;
 use super::tickets::draw_facts;
@@ -470,7 +471,7 @@ fn size_fact(size: u64, preview: Option<&Preview>) -> String {
 }
 
 impl Uses {
-    /// Draw the tickets and the mails, and begin a new row if the next one does not fit. `row` is the first
+    /// Draw the tickets, the to-dos and the mails, and begin a new row if the next one does not fit. `row` is the first
     /// row. Returns the used height, and the window of a click.
     fn update(
         &mut self,
@@ -485,12 +486,20 @@ impl Uses {
             let title = known.map_or("", |view| view.ticket.title.as_str());
             (Go::Ticket(*id), format!("#{id}"), title.to_owned())
         };
+        let todo = |id: &TodoId| {
+            let known = place.view.todos.get(*id);
+            let title = known.map_or("", |todo| todo.record.title.as_str());
+            let label = Reference::Todo(*id).label();
+            (Go::Whiteboard(*id), label, title.to_owned())
+        };
         let mail = |id: &MailId| {
             let known = place.view.mails.get(*id);
             (Go::Mail(*id), mail_label(known), String::new())
         };
         let tickets = view.tickets.iter().map(ticket);
-        let parts: Vec<(Go, String, String)> = tickets.chain(view.mails.iter().map(mail)).collect();
+        let todos = view.todos.iter().map(todo);
+        let mails = view.mails.iter().map(mail);
+        let parts: Vec<(Go, String, String)> = tickets.chain(todos).chain(mails).collect();
         let flow = |width: f32| {
             let (mut line, mut x) = (0, 0.0);
             let uses = parts.iter().enumerate().map(|(i, (go, link, title))| {

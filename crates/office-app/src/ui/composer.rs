@@ -1,5 +1,5 @@
-//! The editor for a Markdown text with attachments: a ticket or a mail with a title, or a reply in a chain of
-//! messages.
+//! The editor for a Markdown text with attachments: a ticket, a to-do or a mail with a title, or a reply in a
+//! chain of messages.
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -9,6 +9,7 @@ use office_core::printer::{FileData, FileView, PrinterView};
 use office_core::ticket::{
     ATTACHMENT_LINK, AttachmentData, AttachmentView, NewAttachment, TicketForm, attachment_name,
 };
+use office_core::todo::{TodoFields, TodoForm};
 
 use super::canvas::Rect;
 use super::controls::{ButtonKind, FIELD_PAD};
@@ -48,7 +49,7 @@ const MENTION_ROWS: usize = 6;
 
 #[derive(Clone, Debug)]
 enum Source {
-    /// The ticket has it already.
+    /// The saved text has it already.
     Kept(FileId, PathBuf),
     /// The printer has it already.
     Stored(FileId, PathBuf),
@@ -63,6 +64,18 @@ struct Attached {
 }
 
 impl Attached {
+    fn kept(file: &AttachmentView) -> Self {
+        Self {
+            name: file.name.clone(),
+            source: Source::Kept(file.file, file.path.clone()),
+        }
+    }
+
+    fn is(&self, saved: &AttachmentView) -> bool {
+        matches!(self.source, Source::Kept(file, _) if file == saved.file)
+            && self.name == saved.name
+    }
+
     fn path(&self) -> Option<&Path> {
         match &self.source {
             Source::Kept(_, path) | Source::Stored(_, path) | Source::File(path) => Some(path),
@@ -126,6 +139,8 @@ pub struct Labels {
     pub is_beside: bool,
     /// The title alone is not enough.
     pub needs_text: bool,
+    /// Enter in the title works like the button at the end.
+    pub enter_submits: bool,
 }
 
 impl Labels {
@@ -134,12 +149,18 @@ impl Labels {
         text: "Description",
         is_beside: false,
         needs_text: false,
+        enter_submits: false,
+    };
+    pub const TODO: Self = Self {
+        enter_submits: true,
+        ..Self::TICKET
     };
     pub const MAIL: Self = Self {
         title: "Subject",
         text: MESSAGE,
         is_beside: true,
         needs_text: true,
+        enter_submits: false,
     };
 
     /// The space for the label at the left of the title.
@@ -163,6 +184,14 @@ pub struct Task<'a> {
     pub voice: Voice<'a>,
 }
 
+/// What the user edits.
+#[derive(Debug, Default)]
+struct Saved {
+    title: String,
+    body: String,
+    files: Vec<AttachmentView>,
+}
+
 #[derive(Debug, Default)]
 pub struct Composer {
     title: String,
@@ -173,11 +202,11 @@ pub struct Composer {
     takes_focus: bool,
     /// The user changed the text since the last call of `take_change`.
     changed: bool,
-    is_reply: bool,
     files: Vec<Attached>,
-    /// The attachments of the saved text.
-    saved: Vec<String>,
+    saved: Saved,
     mode: Mode,
+    /// The pointer is over the preview, and the wheel moves it.
+    preview_takes_wheel: bool,
     mention: Option<Mention>,
     /// The place of the `@` in this frame.
     sign: Option<Rect>,
@@ -256,29 +285,54 @@ impl Composer {
         }
     }
 
-    /// For a message without a title.
-    pub fn reply(folder: &Path) -> Self {
-        Self {
-            is_reply: true,
-            ..Self::new(folder)
-        }
-    }
-
     pub fn edit(folder: &Path, title: &str, body: &str, files: &[AttachmentView]) -> Self {
-        let kept = |file: &AttachmentView| Attached {
-            name: file.name.clone(),
-            source: Source::Kept(file.file, file.path.clone()),
-        };
         Self {
             title: title.to_owned(),
             body: body.to_owned(),
             title_edit: Editor::at_end(title, false, 0.0),
             body_edit: Editor::at_end(body, false, 0.0),
-            files: files.iter().map(kept).collect(),
-            saved: files.iter().map(|file| file.name.clone()).collect(),
+            files: files.iter().map(Attached::kept).collect(),
+            saved: Saved {
+                title: title.to_owned(),
+                body: body.to_owned(),
+                files: files.to_vec(),
+            },
             folder: folder.to_owned(),
             ..Self::default()
         }
+    }
+
+    /// Someone else can change the saved text. Take the parts that the user did not change.
+    pub fn refresh(&mut self, title: &str, body: &str, files: &[AttachmentView]) {
+        let saved = &mut self.saved;
+        for (text, saved, new) in [
+            (&mut self.title, &mut saved.title, title),
+            (&mut self.body, &mut saved.body, body),
+        ] {
+            if *saved != new {
+                if text == saved {
+                    new.clone_into(text);
+                }
+                new.clone_into(saved);
+            }
+        }
+        if saved.files != files {
+            let is_old = |file: &Attached| !matches!(file.source, Source::Kept(..));
+            self.files
+                .retain(|file| is_old(file) || files.iter().any(|new| file.is(new)));
+            let new = files.iter().filter(|file| !saved.files.contains(file));
+            self.files.extend(new.map(Attached::kept));
+            saved.files = files.to_vec();
+        }
+    }
+
+    pub fn has_changes(&self) -> bool {
+        let saved = &self.saved;
+        let has_file = |saved: &AttachmentView| self.files.iter().any(|file| file.is(saved));
+        self.title != saved.title
+            || self.body != saved.body
+            || self.files.len() != saved.files.len()
+            || !saved.files.iter().all(has_file)
     }
 
     /// The user comes back to a reply, and can write on at the same place.
@@ -337,23 +391,34 @@ impl Composer {
         self.body.trim().is_empty() && self.files.is_empty()
     }
 
+    /// The names of the saved attachments that the user removed.
+    fn removed_files(&self) -> Vec<String> {
+        let is_gone = |saved: &&AttachmentView| !self.files.iter().any(|file| file.is(saved));
+        let gone = self.saved.files.iter().filter(is_gone);
+        gone.map(|file| file.name.clone()).collect()
+    }
+
     /// The content of a ticket for the engine.
     pub fn form(&self) -> TicketForm {
-        let is_kept = |name: &&String| {
-            self.files
-                .iter()
-                .any(|file| file.name == **name && matches!(file.source, Source::Kept(..)))
-        };
         TicketForm {
             title: self.title.clone(),
             body: self.body.clone(),
             attach: self.new_files(),
-            detach: self
-                .saved
-                .iter()
-                .filter(|name| !is_kept(name))
-                .cloned()
-                .collect(),
+            detach: self.removed_files(),
+        }
+    }
+
+    /// The changes of a to-do for the engine. The other fields are not here.
+    pub fn todo_form(&self) -> TodoForm {
+        let saved = &self.saved;
+        TodoForm {
+            fields: TodoFields {
+                title: (self.title != saved.title).then(|| self.title.clone()),
+                description: (self.body != saved.body).then(|| self.body.clone()),
+                ..TodoFields::default()
+            },
+            attach: self.new_files(),
+            detach: self.removed_files(),
         }
     }
 
@@ -516,27 +581,60 @@ impl Composer {
             ui.label(labels.title, row, muted);
             take_row(&mut space, field, gap)
         };
-        if !ui.input.clicked() && std::mem::take(&mut self.takes_focus) {
-            self.title_edit.focus(ui.clock.elapsed);
-        }
-        let title = &mut self.title_edit;
-        ui.line_field(labels.title, title, &mut self.title, row, "");
-        let row = take_row(&mut space, button, gap);
-        let writes = self.draw_modes(ui, labels.text, row, task.voice, report);
-
+        self.draw_title(ui, labels.title, row, "");
         let buttons = Rect {
             y: space.bottom() - button,
             height: button,
             ..space
         };
         space.height -= button + gap;
+        let chip_rows = if is_low { 1 } else { CHIP_ROWS };
+        self.draw_text(ui, space, task, chip_rows, report);
+        let writes = self.mode == Mode::Write;
+        if writes && ui.accept && ui.input.pressed(Key::KEY_TAB) {
+            let elapsed = ui.clock.elapsed;
+            let (from, to) = if self.body_edit.focused {
+                (&mut self.body_edit, &mut self.title_edit)
+            } else {
+                (&mut self.title_edit, &mut self.body_edit)
+            };
+            from.focused = false;
+            to.focus(elapsed);
+        }
+        let answer = self.draw_buttons(ui, buttons, task);
+        self.release(ui, area, held);
+        answer
+    }
+
+    /// The field of the title. A new text begins here.
+    pub fn draw_title(&mut self, ui: &mut Ui, name: &str, row: Rect, hint: &str) {
+        // Before the field takes the input, so that no typed character is lost. The click that opened the
+        // editor can still be in this frame, and it removes the focus.
+        if !ui.input.clicked() && std::mem::take(&mut self.takes_focus) {
+            self.title_edit.focus(ui.clock.elapsed);
+        }
+        ui.line_field(name, &mut self.title_edit, &mut self.title, row, hint);
+    }
+
+    /// The text with its buttons above it and its files below it.
+    pub fn draw_text(
+        &mut self,
+        ui: &mut Ui,
+        mut space: Rect,
+        task: Task,
+        chip_rows: usize,
+        report: &mut impl FnMut(String),
+    ) {
+        let label = task.labels.text;
+        let row = take_row(&mut space, ui.button_height() as f32, GAP as f32);
+        let writes = self.draw_modes(ui, label, row, task.voice, report);
         let shown = views(&self.files, &self.gallery);
-        let can_change = !task.is_busy;
-        self.chips.rows = if is_low { 1 } else { CHIP_ROWS };
-        let action = self.chips.update(ui, &mut space, &shown, can_change);
+        self.chips.rows = chip_rows;
+        let action = self.chips.update(ui, &mut space, &shown, !task.is_busy);
         drop(shown);
+        self.preview_takes_wheel = self.mode == Mode::Preview && ui.hovers(space);
         match self.mode {
-            Mode::Write => self.write(ui, labels.text, space),
+            Mode::Write => self.write(ui, label, space),
             Mode::Preview => {
                 let shown = views(&self.files, &self.gallery);
                 let paper = Paper::new(PREVIEW, TextId::Draft, &self.body, &shown);
@@ -547,14 +645,17 @@ impl Composer {
                 }
             }
         }
-        let answer = self.draw_buttons(ui, buttons, task);
         // The click on the button took the focus from the field.
         if writes {
             self.body_edit.focus(ui.clock.elapsed);
         }
         self.change_files(ui, action, report);
-        self.release(ui, area, held);
-        answer
+    }
+
+    /// The fields that the user can write in, from the top.
+    pub fn editors(&mut self) -> (&mut Editor, Option<&mut Editor>) {
+        let writes = self.mode == Mode::Write;
+        (&mut self.title_edit, writes.then_some(&mut self.body_edit))
     }
 
     /// Call it before the controls that the list of the attachments can cover. The list takes its input first.
@@ -588,9 +689,12 @@ impl Composer {
         std::mem::take(&mut self.changed)
     }
 
-    /// The pointer is over the text of a reply, and the wheel moves this text.
+    /// The pointer is over the text, and the wheel moves this text and not the area around it.
     pub fn takes_wheel(&self) -> bool {
-        self.mode == Mode::Write && self.body_edit.takes_wheel
+        match self.mode {
+            Mode::Write => self.body_edit.takes_wheel,
+            Mode::Preview => self.preview_takes_wheel,
+        }
     }
 
     /// The height of a reply. `room` is the visible height of the chain.
@@ -709,7 +813,6 @@ impl Composer {
     }
 
     fn write(&mut self, ui: &mut Ui, name: &str, area: Rect) {
-        let was_focused = self.body_edit.focused;
         let before = self.body.clone();
         let pastes = ui.input.wants_paste();
         let mention = &mut self.mention;
@@ -751,16 +854,6 @@ impl Composer {
             self.select_first();
         }
         ui.takes_images |= ui.accept && self.body_edit.focused;
-        if ui.accept && !self.is_reply && ui.input.pressed(Key::KEY_TAB) {
-            let elapsed = ui.clock.elapsed;
-            let (from, to) = if was_focused {
-                (&mut self.body_edit, &mut self.title_edit)
-            } else {
-                (&mut self.title_edit, &mut self.body_edit)
-            };
-            from.focused = false;
-            to.focus(elapsed);
-        }
     }
 
     /// The files that fit the text after the `@`, and one more choice at the end.
@@ -879,7 +972,7 @@ impl Composer {
         clicked
     }
 
-    fn draw_buttons(&mut self, ui: &mut Ui, row: Rect, task: Task) -> Option<Answer> {
+    pub fn draw_buttons(&mut self, ui: &mut Ui, row: Rect, task: Task) -> Option<Answer> {
         let is_free = !task.is_busy;
         let can_submit = task.can_submit && !self.title.trim().is_empty();
         let place = Rect {
@@ -893,6 +986,8 @@ impl Composer {
         // The text can still come from the recording.
         let is_ready = is_free && can_submit && task.voice.can_submit(ui, has_text);
         let clicked = ui.button(task.submit, "", place, is_ready, ButtonKind::Primary);
+        let enters = task.labels.enter_submits && self.title_edit.focused && ui.input.enter();
+        let clicked = clicked || ui.accept && is_ready && enters;
         let submits = task.voice.submit(ui, clicked) && can_submit && has_text;
         if cancels {
             Some(Answer::Cancel)

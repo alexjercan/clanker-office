@@ -31,7 +31,7 @@ impl Desktop {
     }
 
     /// Drag from the start of a text to the end of another one.
-    fn mark(&mut self, first: &str, last: &str) {
+    pub fn mark(&mut self, first: &str, last: &str) {
         let (from, to) = (self.ends(first).0, self.ends(last).1);
         self.hold(from);
         self.drag_to(to);
@@ -39,7 +39,7 @@ impl Desktop {
     }
 
     /// What Ctrl+C copies now.
-    fn copy(&mut self) -> Option<String> {
+    pub fn copy(&mut self) -> Option<String> {
         self.copied = None;
         self.key_with(Key::KEY_C, HELD);
         self.copied.take()
@@ -244,6 +244,7 @@ fn the_whiteboard_keeps_its_own_selection() {
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
     desktop.open(&PropKind::Whiteboard);
     desktop.press("To-do", "Write the export");
+    desktop.press("Edit", "");
     desktop.fill("Description", "Some words here");
     desktop.mark("Some", "words");
     assert_eq!(desktop.selected(), "");

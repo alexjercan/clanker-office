@@ -19,6 +19,7 @@ mod scroll;
 mod selection;
 mod settings;
 mod tickets;
+mod whiteboard;
 mod work;
 
 use std::sync::Arc;

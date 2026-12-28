@@ -198,6 +198,7 @@ struct FloorState {
     notices: Vec<String>,
     settings: FloorSettings,
     commands: Vec<Command>,
+    todo_forms: Vec<(TodoTarget, TodoForm)>,
     /// The next command fails with this error.
     error: Option<String>,
     unsent: Option<String>,
@@ -219,6 +220,7 @@ struct FloorState {
     held_save: Option<(Option<TicketId>, TicketForm, Sender<Saved>)>,
     held_reply: Option<(MailId, MailForm, Sender<Replied>)>,
     held_mail: Option<(AgentId, String, MailForm, Sender<Sent>)>,
+    held_todo: Option<(TodoTarget, TodoForm, Sender<Changed>)>,
 
     changes: HashMap<WorkSource, Result<Changes, String>>,
     lines: HashMap<(WorkSource, PathBuf, FileMode), FileLines>,
@@ -232,6 +234,7 @@ struct FloorState {
 type Saved = Result<TicketId, String>;
 type Replied = Result<(), String>;
 type Sent = Result<MailId, String>;
+type Changed = Result<TodoId, String>;
 
 /// The answer of an agent to a prompt: its name, the number of the turn and the prompt. The turn runs on
 /// without an answer.
@@ -677,7 +680,7 @@ impl FakeFloor {
         sender.send(result).unwrap();
     }
 
-    /// Keep the next save or reply until `finish_save` or `finish_reply`.
+    /// Keep the next save or reply until `finish_save`, `finish_todo` or `finish_reply`.
     pub fn hold_saves(&self) {
         lock(&self.state).holds_saves = true;
     }
@@ -732,6 +735,33 @@ impl FakeFloor {
         let result = match error {
             Some(error) => Err(error.to_owned()),
             None => self.start_mail(to, subject, form),
+        };
+        sender.send(result).unwrap();
+    }
+
+    fn save_form(&self, target: TodoTarget, form: TodoForm) -> Result<TodoId, String> {
+        let time = lock(&self.state).ticket_time.unwrap_or(NOON);
+        let view = self.view();
+        let present = match target {
+            TodoTarget::New { .. } => &[][..],
+            TodoTarget::Todo(id) => &view.todos.get(id).ok_or("To-do not found.")?.record.files,
+        };
+        form.check(present).map_err(|error| error.to_string())?;
+        let ids = self.attach(&form.attach, &FileOwner::User, time)?;
+        let change = form.change(target, present, ids, None);
+        let id = self.change_todos(change)?.ok_or("No to-do changed.")?;
+        self.change_office(|_, _| {});
+        Ok(id)
+    }
+
+    pub fn finish_todo(&self, error: Option<&str>) {
+        let mut state = lock(&self.state);
+        state.holds_saves = false;
+        let (target, form, sender) = state.held_todo.take().expect("a save runs");
+        drop(state);
+        let result = match error {
+            Some(error) => Err(error.to_owned()),
+            None => self.save_form(target, form),
         };
         sender.send(result).unwrap();
     }
@@ -909,6 +939,11 @@ impl FakeFloor {
     pub fn take_commands(&self) -> Vec<Command> {
         std::mem::take(&mut lock(&self.state).commands)
     }
+
+    /// What the form of the whiteboard saved, also after an error.
+    pub fn take_todo_forms(&self) -> Vec<(TodoTarget, TodoForm)> {
+        std::mem::take(&mut lock(&self.state).todo_forms)
+    }
 }
 
 impl FloorApi for FakeFloor {
@@ -961,27 +996,16 @@ impl FloorApi for FakeFloor {
 
     fn save_todo(&self, target: TodoTarget, form: TodoForm) -> Receiver<Result<TodoId, String>> {
         let (sender, receiver) = channel();
-        let result = (|| {
-            let time = {
-                let mut state = lock(&self.state);
-                if let Some(error) = state.error.take() {
-                    return Err(error);
-                }
-                state.ticket_time.unwrap_or(NOON)
-            };
-            let view = self.view();
-            let present = match target {
-                TodoTarget::New { .. } => &[][..],
-                TodoTarget::Todo(id) => &view.todos.get(id).ok_or("To-do not found.")?.record.files,
-            };
-            form.check(present).map_err(|error| error.to_string())?;
-            let ids = self.attach(&form.attach, &FileOwner::User, time)?;
-            let change = form.change(target, present, ids, None);
-            let id = self.change_todos(change)?.ok_or("No to-do changed.")?;
-            self.change_office(|_, _| {});
-            Ok(id)
-        })();
-        sender.send(result).unwrap();
+        let mut state = lock(&self.state);
+        state.todo_forms.push((target, form.clone()));
+        if state.holds_saves {
+            state.held_todo = Some((target, form, sender));
+        } else {
+            let error = state.error.take();
+            drop(state);
+            let result = error.map_or_else(|| self.save_form(target, form), Err);
+            sender.send(result).unwrap();
+        }
         receiver
     }
 

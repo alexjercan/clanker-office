@@ -133,7 +133,7 @@ impl Desktop {
         (**ticket).clone()
     }
 
-    fn pixels(&self) -> Vec<Rect> {
+    pub fn pixels(&self) -> Vec<Rect> {
         let commands = self.app.ui.canvas.commands.iter();
         commands
             .filter_map(|command| match command {

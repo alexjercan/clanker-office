@@ -206,6 +206,7 @@ fn back_shows_the_same_picture() {
     desktop.open(&PropKind::Whiteboard);
     desktop.press(TODO, "Write the export");
     desktop.press("Hide completed", "");
+    desktop.press("Edit", "");
     desktop.fill("Title", "Write the first export");
     desktop.point(OUTSIDE);
     desktop.press("Show ticket", "");
@@ -533,26 +534,28 @@ fn unsaved_changes_of_a_todo_do_not_get_lost() {
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
     desktop.open(&PropKind::Whiteboard);
     desktop.press(TODO, "Write the export");
+    desktop.press("Edit", "");
     desktop.fill("Title", "Changed");
     desktop.press("Show ticket", "");
     desktop.press(TICKET, "Second");
     // The form is free only for its own to-do. This is the window before.
     desktop.press("Show on whiteboard", "");
     assert_eq!((page(&desktop), backs(&desktop)), ("whiteboard", vec![]));
-    assert_eq!(desktop.message(), "Save or discard your changes first.");
+    assert_eq!(desktop.message(), "Save or cancel your changes first.");
     desktop.sees(&["Changed", "To-do #5"]);
 
     // Newer changes of another to-do.
-    desktop.press("Discard", "");
+    desktop.press("Cancel", "");
     desktop.press("Show ticket", "");
     desktop.press(TICKET, "Second");
     desktop.press("Show on whiteboard", "");
     assert_eq!(backs(&desktop), ["< Ticket #2"]);
+    desktop.press("Edit", "");
     desktop.fill("Title", "Newer");
     desktop.key(Key::KEY_ESCAPE);
     desktop.key(Key::KEY_ESCAPE);
     assert_eq!((page(&desktop), backs(&desktop)), ("whiteboard", vec![]));
-    assert_eq!(desktop.message(), "Save or discard your changes first.");
+    assert_eq!(desktop.message(), "Save or cancel your changes first.");
     desktop.sees(&["Newer", "To-do #6"]);
 
     // Text that the user saved does not come back as a change.
@@ -566,7 +569,7 @@ fn unsaved_changes_of_a_todo_do_not_get_lost() {
         .change_todos(TodoChange::Update { id, fields })
         .unwrap();
     desktop.press("Show on whiteboard", "");
-    desktop.press("Discard", "");
+    desktop.press("Cancel", "");
     desktop.press("Show ticket", "");
     desktop.press(TO_WHITEBOARD, "");
     desktop.sees(&["From an agent"]);

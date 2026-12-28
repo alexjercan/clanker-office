@@ -1,7 +1,7 @@
 //! The part of a text that the user selected with the pointer, in the texts that nobody can edit. There is
 //! one selection for the whole office. A text that a frame does not show loses it.
 
-use office_core::ids::{AgentId, FileId, MailId, TicketId};
+use office_core::ids::{AgentId, FileId, MailId, TicketId, TodoId};
 use office_core::transcript::RecordId;
 
 use super::Ui;
@@ -28,6 +28,7 @@ pub enum TextId {
     /// A message of a mail, from the first one.
     Mail(MailId, usize),
     Ticket(TicketId),
+    Todo(TodoId),
     /// Why a ticket is declined or has no result.
     Reason(TicketId),
     File(FileId),

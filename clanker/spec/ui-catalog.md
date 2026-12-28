@@ -739,25 +739,25 @@ Computer of an away employee.
 
 ## 3. Whiteboard
 
-Source: `ui/todos.rs` and `ui/tags.rs`. Case label: "WHITEBOARD". Screen: 148 x 30
+Source: `ui/todos.rs`, `ui/tags.rs` and `ui/composer.rs`. Case label: "WHITEBOARD". Screen: 148 x 30
 cells. The other prop windows have 116 x 27. X, Escape, or a click outside closes it. If another window
 opened it, see [14. Way back](#14-way-back).
 
-**Known difference:** the priority, the tags and the wider window are new in v2. The pictures
-`whiteboard-*.png` of the C app show the old window. This command draws the new states:
+**Known difference:** the priority, the tags, the wider window, the view of a to-do and its files are
+new in v2. The pictures `whiteboard-*.png` of the C app show the old window. This command draws the new states:
 
 ```sh
-nix develop .#ci --command tools/capture.sh v2-whiteboard-tags-warm-amber v2-whiteboard-filter-open-warm-amber
+nix develop .#ci --command tools/capture.sh v2-whiteboard-text-warm-amber v2-whiteboard-edit-warm-amber v2-whiteboard-filter-open-warm-amber
 ```
 
-Hierarchy with all status marks, and the editor.
+Hierarchy with all status marks, and the selected to-do.
 
 | Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
 | --- | --- | --- |
 | ![whiteboard, warm-amber](screenshots/whiteboard-warm-amber.png) | ![whiteboard, phosphor-green](screenshots/whiteboard-phosphor-green.png) | ![whiteboard, retro-90s](screenshots/whiteboard-retro-90s.png) |
 
 The toolbar has "New to-do" (primary), "Hide completed" or "Show completed", and the
-filter. "Hide completed" hides the completed and the cancelled to-dos, with their subtasks. The list at the left has 60% of the width, or less if the editor needs the space.
+filter. "Hide completed" hides the completed and the cancelled to-dos, with their subtasks. The list at the left has 60% of the width, or less if the right side needs the space.
 
 The filter is a box with "All tags" or the chosen tags. Its list has "All tags" and each tag
 that a to-do has, with `[x]` or `[ ]`. A click on a tag changes the mark, and the list stays
@@ -778,13 +778,31 @@ priority, at most 2 tags, and the assignee in 10 columns. "..." stands for more 
 chosen tags of the filter come first. In a small window, the rows have no tags and 6 columns
 for the assignee. To-dos with the same parent are in the order of their priority, then of
 their ID. Completed and cancelled titles are `muted`. A click
-on the mark changes the to-do to completed or back. A click on the row opens it
-in the editor.
+on the mark changes the to-do to completed or back. A click on the row shows the to-do.
 
-The editor title is "To-do #N", "New to-do", or "New subtask of #N". Fields:
-Title ("What to do", one line, maximum 256 bytes), Status (5 choices), Priority (4
-choices), Assigned to (a box with a list of the names and "Nobody"), Tags ("Add a tag"), and
-Description ("Details for the agent") with Mic (section 16).
+### 3.1 View
+
+The right side shows the selected to-do:
+
+- "To-do #N", and "Show ticket" if it is a to-do of a ticket. Below is the title in `heading`.
+- The facts: Status with its mark, Priority, "Assigned to" with the name or "Nobody", and Tags. Without
+  tags there is no such row.
+- The description as a document, with chips for the numbers of entries (see [9.9 References](#99-references)),
+  pictures, links to the attached files, and a selection of the text with the mouse. It scrolls.
+- The attached files as buttons, as in a ticket. A click opens the Printer at that file.
+- "Delete...", "Show work", "Add subtask" and Edit.
+
+If the description has no space for 6 rows below the facts, for example at 640 x 360, the title and the
+facts scroll with it.
+
+### 3.2 Editor
+
+Edit, "New to-do" and "Add subtask" open the form. Its title is "To-do #N", "New to-do", or "New
+subtask of #N". Fields: Title ("What to do", one line, maximum 256 bytes), Status (5 choices), Priority
+(4 choices), Assigned to (a box with a list of the names and "Nobody"), Tags ("Add a tag"), and
+Description ("Details for the agent"). The description is the editor of section 12.4: Mic (section 16),
+Write, Preview, `@` for the list of files, "Attach...", and files or pictures from a drop or the
+clipboard. A drop of files on a to-do in the view opens its form.
 
 | Priority | Color keys |
 | --- | --- |
@@ -809,14 +827,21 @@ fewer rows. It never covers the field.
   space or a comma always adds the text.
 - Escape or a click outside closes the list. Without a tag that fits, there is no list.
 
-| Editor state | Buttons |
+| State | Buttons |
 | --- | --- |
-| No change | "Delete...", "Add subtask", and Save (disabled) |
-| Changed | Discard and Save |
-| New | Discard and Add. Add needs a title |
+| View | "Delete...", "Show work", "Add subtask", Edit |
 | Delete question | Keep and "Yes, delete" |
+| Form of a to-do | Cancel and Save. Save needs a change |
+| Form of a new to-do | Cancel and Add. Add needs a title |
 
-New in v2: if the description has no space for 4 rows, for example at 640 x 360, the fields scroll and the buttons stay.
+- Save and Add close the form and show the to-do. While Office copies the files, the form is disabled.
+  An error shows in the message line, and the form stays.
+- Cancel drops the changes and shows the to-do from before.
+- With changes in the form, another to-do or another form is refused: "Save or cancel your changes
+  first." A form without changes closes.
+
+New in v2: if the description has no space for 3 rows, for example at 640 x 360, the fields scroll and
+the buttons stay.
 
 "Show work" opens the page of section 15. It is disabled if the to-do has no work or no
 assignee. If the work is not approved, the delete question names it: "Delete #4? The work of
@@ -846,7 +871,7 @@ Pointer over "Yes, delete".
 | --- | --- | --- |
 | ![whiteboard-delete-confirm-hover, warm-amber](screenshots/whiteboard-delete-confirm-hover-warm-amber.png) | ![whiteboard-delete-confirm-hover, phosphor-green](screenshots/whiteboard-delete-confirm-hover-phosphor-green.png) | ![whiteboard-delete-confirm-hover, retro-90s](screenshots/whiteboard-delete-confirm-hover-retro-90s.png) |
 
-"Save or discard your changes first."
+"Save or cancel your changes first."
 
 | Warm Amber CRT | Phosphor Green CRT | 90s Cozy Pixel OS |
 | --- | --- | --- |
@@ -915,8 +940,8 @@ The right side has the name, the facts, the preview and the buttons.
 | --- | --- |
 | From | Who, and the day and time: "Ada, today 12:02", "yesterday 16:05", "Dec 22, 16:05" |
 | Size | "131 B". An image has also its width and height. A sound has also its length, sample rate and channels: "15 KB, 0.17 s, 44.1 kHz, mono", "1.2 MB, 0:18, 48 kHz, stereo". A long text adds "only the start is visible". "not readable" if the copy is gone |
-| Used in | Each ticket as `#id title`, and each mail as "Mail from <name>" with the agent or the tool that started it, or "Mail to <name>" if the user started it. A click opens it. More than 3 rows scroll |
-| Until | The end of the 24 hours. Only if no ticket or mail uses the file, and the user does not keep it |
+| Used in | Each ticket as `#id title`, each to-do as `Todo #id title`, and each mail as "Mail from <name>" with the agent or the tool that started it, or "Mail to <name>" if the user started it. A click opens it. More than 3 rows scroll |
+| Until | The end of the 24 hours. Only if no ticket, to-do or mail uses the file, and the user does not keep it |
 
 - Markdown shows as a document. Other text shows its source.
 - An image is scaled down to fit and centered.
@@ -1462,7 +1487,7 @@ with the kind and the number, for example `Todo #33`. It uses one column more th
 
 The user can select a part of a text that nobody can edit, and copy it. Source: `ui/selection.rs`.
 These texts are: messages, memos and open tool calls in the computer and the bubble, messages at the
-coffee table, the text and the reason of a ticket, mails, text files in the Printer, the preview of a
+coffee table, the text and the reason of a ticket, the description of a to-do, mails, text files in the Printer, the preview of a
 reply or a ticket, and the details of a call in the Machine Inspector.
 
 - The look is the same as in a text field. There is no button, menu or message for it.
@@ -1499,9 +1524,9 @@ reply or a ticket, and the details of a call in the Machine Inspector.
 | Whiteboard | Space, comma, Enter in the tags | Add the tag |
 | List of tags | Up, Down, Enter, Tab, Escape | Move, take the tag, close the list only |
 | Whiteboard | Backspace in the empty field of the tags | Remove the last tag |
-| Ticket form, reply | `@` after a space or at the start of a line | List of files |
+| Ticket form, to-do form, reply | `@` after a space or at the start of a line | List of files |
 | List of files | Up, Down, Enter, Tab, Escape | Move, insert, close the list only |
-| Ticket form, reply | Ctrl+V with an image, or a drop of files | Attach the files and insert them |
+| Ticket form, to-do form, reply | Ctrl+V with an image, or a drop of files | Attach the files and insert them |
 | Directory | Tab, Right, Backspace, Enter | Change side, enter a folder, go up, open |
 | Directory | `1` to `9` | Enter the floor with this number |
 | Directory | Double click on a recent office | Enter this floor |
@@ -1604,7 +1629,7 @@ the ticket or gave no result, the last tab is Declined or "Needs you".
 - Steps that the transcript lost: "The transcript does not have these steps any more."
 - In a low window, the facts scroll with the text. They also do this if they need more than half
   of the height.
-- A to-do of a ticket has "Show ticket" on the Whiteboard. The form there keeps its
+- A to-do of a ticket has "Show ticket" on the Whiteboard. A form there keeps its
   changes.
 
 ### 12.4 Editor
@@ -1772,7 +1797,7 @@ of the mouse does nothing. X and a click outside close all windows, from each de
   same window. Reply of a ticket is always a new place, because its end goes back.
 - An entry that is gone gives no error. The window then opens as without a selection.
 - Unsaved changes at the Whiteboard never get lost. If the way back finds newer changes of
-  another to-do, it shows them with "Save or discard your changes first.". "Show on
+  another to-do, it shows them with "Save or cancel your changes first.". "Show on
   whiteboard" for another to-do also goes back to the changes with this message.
 - "Open chat with <name>" opens the computer in front of the Tickets window. If the agent is
   gone, the ticket shows again.

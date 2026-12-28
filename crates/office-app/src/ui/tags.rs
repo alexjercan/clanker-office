@@ -104,6 +104,37 @@ fn flow(widths: impl Iterator<Item = i32>, width: i32, gap: i32) -> Vec<Spot> {
     widths.map(place).collect()
 }
 
+/// The columns and the place of each tag if all tags show.
+fn spread(ui: &Ui, tags: &[String], width: i32) -> Vec<(i32, Spot)> {
+    let most = width / ui.cell;
+    let sizes: Vec<i32> = tags
+        .iter()
+        .map(|tag| (columns(tag) + 2).min(most))
+        .collect();
+    let spots = flow(sizes.iter().map(|size| size * ui.cell), width, gap(ui));
+    sizes.into_iter().zip(spots).collect()
+}
+
+/// The height of all tags in rows.
+pub fn all_height(ui: &Ui, tags: &[String], width: i32) -> i32 {
+    let spots = spread(ui, tags, width);
+    spots.last().map_or(0, |(_, (row, _))| (row + 1) * ui.line)
+}
+
+/// Draw all tags from the top of an area.
+pub fn draw_all(ui: &mut Ui, tags: &[String], area: Rect) {
+    let look = look(ui, false);
+    let spots = spread(ui, tags, area.width as i32);
+    for (tag, (columns, (row, x))) in tags.iter().zip(spots) {
+        let line = Rect {
+            y: area.y + (row * ui.line) as f32,
+            height: ui.line as f32,
+            ..area
+        };
+        ui.pill(tag, area.x + x as f32, line, columns, look);
+    }
+}
+
 const fn is_end(c: char) -> bool {
     matches!(c, ' ' | ',')
 }

@@ -420,7 +420,7 @@ fn small_board_end(stage: &mut Stage) {
     small_board(stage);
     stage
         .steps
-        .extend([Step::Hover("Title", ""), Step::Wheel(-20.0)]);
+        .extend([Step::Hover("To-do text", ""), Step::Wheel(-20.0)]);
 }
 
 fn delete(stage: &mut Stage) {

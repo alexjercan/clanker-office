@@ -1,13 +1,20 @@
 //! The things in the room.
 
+use crate::drop::drop_files;
 use crate::screen::*;
 use crate::world::*;
 use office_core::api::AgentForm;
 use office_core::harness::Harness;
 use office_core::ids::AgentId;
-use serde_json::json;
+use office_core::todo::TODOS_FILE;
+use serde_json::{Value, json};
 use std::fs;
 use std::thread::sleep;
+
+/// The description in the form of a to-do.
+const DESCRIPTION: (u32, u32) = (748, 327);
+/// Edit below a to-do, and Add or Save below its form.
+const LAST_BUTTON: (u32, u32) = (900, 421);
 
 #[test]
 fn an_agent_claims_a_todo_of_the_user() {
@@ -31,6 +38,42 @@ fn an_agent_claims_a_todo_of_the_user() {
     );
     sleep(MOMENT);
     screen.save("whiteboard");
+}
+
+/// The user adds a to-do with a file, reads it, and changes it.
+#[test]
+fn a_todo_has_a_file_and_the_user_edits_it() {
+    let (world, screen, _app) = office(&[]);
+    let notes = world.path("notes.md");
+    fs::write(&notes, "# Notes").unwrap();
+    let wait_todo = |title: &str| {
+        until(title, || {
+            let path = world.state(&world.project()).join(TODOS_FILE);
+            let file: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+            let todo = file["tasks"][0].clone();
+            (todo["title"] == title).then_some(todo)
+        })
+    };
+    screen.click(WHITEBOARD);
+    screen.wait_window();
+    screen.click(NEW_TODO);
+    screen.write("Paint");
+    drop_files(&screen, DESCRIPTION, &[&notes]);
+    sleep(MOMENT);
+    screen.save("todo-form");
+    screen.click(LAST_BUTTON);
+    let added = wait_todo("Paint");
+    assert_eq!(added["files"][0]["name"], "notes.md", "{added}");
+    sleep(MOMENT);
+    screen.save("todo-view");
+    screen.click(LAST_BUTTON);
+    sleep(MOMENT);
+    screen.key("Tab");
+    screen.write(" it");
+    screen.key("Return");
+    let changed = wait_todo("Paint it");
+    assert_eq!(changed["files"], added["files"]);
+    assert_eq!(changed["description"], added["description"]);
 }
 
 #[test]

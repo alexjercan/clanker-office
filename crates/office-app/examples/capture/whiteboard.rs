@@ -1,16 +1,20 @@
 //! The scenes of the whiteboard.
 
 use office_app::input::Key;
+use office_core::api::FloorApi;
 use office_core::ids::TodoId;
-use office_core::todo::{TodoChange, TodoFields, TodoPriority, TodoStatus};
+use office_core::todo::{TodoChange, TodoFields, TodoForm, TodoPriority, TodoStatus, TodoTarget};
 
 use crate::common::{Task, todos};
 use crate::computer::themes;
 use crate::scenes::{Scene, Stage, Stand, Step, lounge, rest, scene};
+use crate::tickets::{app_window, bytes};
 
 const BOARD: (f32, f32) = (320.0, 32.0);
 const ROW: &str = "To-do";
 const TITLE: &str = "Title";
+const EDIT: &str = "Edit";
+const TEXT: &str = "To-do text";
 const DELETE: &str = "Delete...";
 const CONFIRM: &str = "Yes, delete";
 const ADD_SUBTASK: &str = "Add subtask";
@@ -178,6 +182,7 @@ fn unsaved(stage: &mut Stage) {
     stage.describe(2, "Two cans");
     stage.open_board();
     stage.choose(ROW, "Buy paint");
+    stage.press(EDIT);
     stage.press(TITLE);
     for _ in "paint".chars() {
         stage.key(Key::KEY_BACKSPACE);
@@ -258,14 +263,19 @@ fn filter_many(stage: &mut Stage) {
     stage.steps.push(Step::Point(5.0, 5.0));
 }
 
-fn assignee(stage: &mut Stage) {
+fn edit(stage: &mut Stage) {
     tagged(stage);
+    stage.press(EDIT);
+}
+
+fn assignee(stage: &mut Stage) {
+    edit(stage);
     stage.press("Assigned to");
     stage.hover("Choice", "Cleo");
 }
 
 fn tags_grow(stage: &mut Stage) {
-    tagged(stage);
+    edit(stage);
     stage.press("Tags");
     stage.steps.push(Step::Text("mouse, windows, slow-frame,"));
 }
@@ -277,7 +287,7 @@ fn tags_scroll(stage: &mut Stage) {
 }
 
 fn tags_list(stage: &mut Stage) {
-    tagged(stage);
+    edit(stage);
     stage.press("Tags");
     stage.steps.push(Step::Text("s"));
     stage.key(Key::KEY_DOWN);
@@ -287,6 +297,7 @@ fn tags_list_small(stage: &mut Stage) {
     tagged_small(stage);
     let many = ["ui-chat", "ui-mail", "ui-room", "ui-work"];
     stage.sort(12, TodoPriority::Low, &many);
+    stage.press(EDIT);
     stage.press(TITLE);
     stage.key(Key::KEY_TAB);
     stage.steps.push(Step::Text("u"));
@@ -298,7 +309,8 @@ fn tagged_small(stage: &mut Stage) {
 }
 
 fn tags_small(stage: &mut Stage) {
-    tagged_small(stage);
+    edit(stage);
+    stage.steps.push(Step::Resize(640, 360));
     stage
         .steps
         .extend([Step::Hover(TITLE, ""), Step::Wheel(-2.0)]);
@@ -307,6 +319,70 @@ fn tags_small(stage: &mut Stage) {
 fn filter_small(stage: &mut Stage) {
     tagged_small(stage);
     stage.press("Filter");
+}
+
+/// A to-do with a Markdown text, references and files.
+fn text(stage: &mut Stage) {
+    stage.install_tickets();
+    tagged(stage);
+    let text = "A **fast click** on a button does nothing. It is the same as in to-do #9.\n\n\
+                ![before.png](attachment:before.png)\n\n\
+                ## Steps\n\n- [x] Use a slow frame\n- [ ] Click `Save` two times\n\n\
+                The details are in [notes.md](attachment:notes.md).";
+    let form = TodoForm {
+        fields: TodoFields {
+            description: Some(text.into()),
+            ..TodoFields::default()
+        },
+        attach: vec![
+            bytes("before.png", app_window()),
+            bytes("notes.md", b"# Notes\n\nThe frame has 200 ms.\n".to_vec()),
+        ],
+        ..TodoForm::default()
+    };
+    let target = TodoTarget::Todo(TodoId::new(7).unwrap());
+    let saved = stage.floor.save_todo(target, form);
+    saved.recv().unwrap().unwrap();
+}
+
+fn text_end(stage: &mut Stage) {
+    text(stage);
+    stage.hover(TEXT, "");
+    stage.steps.push(Step::Wheel(-30.0));
+}
+
+fn text_small(stage: &mut Stage) {
+    text(stage);
+    stage.steps.push(Step::Resize(640, 360));
+}
+
+fn edit_text(stage: &mut Stage) {
+    text(stage);
+    stage.press(EDIT);
+    stage.press("Description");
+}
+
+fn edit_preview(stage: &mut Stage) {
+    edit_text(stage);
+    stage.press("Preview");
+}
+
+fn edit_small(stage: &mut Stage) {
+    edit_text(stage);
+    stage.steps.push(Step::Resize(640, 360));
+}
+
+fn edit_small_end(stage: &mut Stage) {
+    edit_small(stage);
+    stage
+        .steps
+        .extend([Step::Hover(TITLE, ""), Step::Wheel(-30.0)]);
+}
+
+/// The printer with a file of a to-do.
+fn used_in(stage: &mut Stage) {
+    text(stage);
+    stage.choose("Attachment", "notes.md");
 }
 
 const ADA: &[Stand] = &[lounge(1)];
@@ -326,7 +402,7 @@ pub const WHITEBOARD_SCENES: &[Scene] = themes! {
     "whiteboard-unsaved", unsaved, ADA_BOB;
 };
 
-/// The scenes of the tags. They are new in version 2.
+/// The scenes of the tags, the text and the files. They are new in version 2.
 pub const TAG_SCENES: &[Scene] = themes! {
     "v2-whiteboard-recording", recording, TEAM;
     "v2-whiteboard-small-recording", small_recording, TEAM;
@@ -334,6 +410,14 @@ pub const TAG_SCENES: &[Scene] = themes! {
     "v2-whiteboard-filter-open", filter_open, TEAM;
     "v2-whiteboard-filter-many", filter_many, TEAM;
     "v2-whiteboard-assignee", assignee, TEAM;
+    "v2-whiteboard-text", text, TEAM;
+    "v2-whiteboard-text-end", text_end, TEAM;
+    "v2-whiteboard-small-text", text_small, TEAM;
+    "v2-whiteboard-edit", edit_text, TEAM;
+    "v2-whiteboard-edit-preview", edit_preview, TEAM;
+    "v2-whiteboard-small-edit", edit_small, TEAM;
+    "v2-whiteboard-small-edit-end", edit_small_end, TEAM;
+    "v2-whiteboard-file", used_in, TEAM;
     "v2-whiteboard-tags-grow", tags_grow, TEAM;
     "v2-whiteboard-tags-list", tags_list, TEAM;
     "v2-whiteboard-small-tags-list", tags_list_small, TEAM;
