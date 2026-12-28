@@ -53,9 +53,11 @@ a task says something else, stop and ask the user. Do not choose one yourself.
   first on big architecture changes, saved-format/breaking changes, new windows/looks, or anything
   that breaks the currently running version. Engineers never bring work into the project themselves.
 - Team lead autonomy and throughput: make routine operational decisions directly without waiting for
-  the user (task ordering, starting independent work in parallel in separate work copies, skipping
-  mocks for simple standard-control UI, and balancing reviews across idle teammates like Clank
-  alongside Robert while keeping at most one `tools/check.sh` running at a time).
+  the user (task ordering, starting independent work in parallel in separate work copies while
+  earlier work is in review, skipping mocks for simple standard-control UI, and balancing both
+  implementation and review work across any idle teammate — specialties are only a rough guide,
+  everyone on the team can implement or review anything, while keeping at most one `tools/check.sh`
+  running at a time).
 - The tool `sprout` is not used.
 
 ## Code
