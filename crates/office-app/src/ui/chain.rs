@@ -7,7 +7,7 @@ use office_core::mail::{Mail, MailAuthor, MailMessage, MailView};
 use super::canvas::Rect;
 use super::clock::TimeFormat;
 use super::controls::Scroll;
-use super::document::{ChipAction, Chips, Document, File};
+use super::document::{ChipAction, ChipChange, Chips, Document, File};
 use super::refs::Library;
 use super::selection::TextId;
 use super::{GAP, Ui, columns};
@@ -144,7 +144,7 @@ impl Chain {
         for (i, message) in mail.messages.iter().enumerate() {
             let library = Some(library(floor, message));
             let text = self.documents[i].layout(ui, width, &message.body, &files[i], library);
-            let chips = Chips::height(ui, width as f32, &files[i], false);
+            let chips = Chips::height(ui, width as f32, &files[i], ChipChange::Nothing);
             heights.push((text, head + text + chips + GAP + line));
         }
         let above = top.as_ref().map_or(0, |top| top.height);
@@ -184,7 +184,7 @@ impl Chain {
                 ..place
             };
             debug_assert!(space.height >= (head + text) as f32, "the text fits");
-            let chip = match Chips::all().update(ui, &mut space, &files[i], false) {
+            let chip = match Chips::all().update(ui, &mut space, &files[i], ChipChange::Nothing) {
                 Some(ChipAction::Select(index)) => Some(index),
                 Some(ChipAction::Remove(_) | ChipAction::Attach) | None => None,
             };

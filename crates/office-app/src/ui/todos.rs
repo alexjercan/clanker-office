@@ -14,7 +14,7 @@ use super::canvas::{Color, Rect};
 use super::composer::{Answer, Composer, Labels, Task};
 use super::computer::Place;
 use super::controls::{ButtonKind, FIELD_PAD, LIST_BAR_SPACE, ListState, Pill, Scroll};
-use super::document::{ChipAction, Chips, Document, File, Paper};
+use super::document::{ChipAction, ChipChange, Chips, Document, File, Paper};
 use super::menu::Menu;
 use super::microphone::{Field, Voice};
 use super::prop::{Frame, Go, Message, agent_name, agents_by_desk};
@@ -262,14 +262,19 @@ impl Edit {
         let tags_height =
             |ui: &Ui, tags: &TagField, width: f32| tags.height(ui, &fields.tags, width - indent);
         // The labels, and all controls except for the text itself.
-        let rest = |tags| 3.0 * ui.line as f32 + field + 4.0 * button + tags + 6.0 * gap;
+        let composer = &self.composer;
+        let rest = |ui: &Ui, tags: f32, width: f32| {
+            let files = composer.chips_height(ui, width);
+            3.0 * ui.line as f32 + field + 3.0 * button + tags + 5.0 * gap + files
+        };
         let text = |rows: i32| (rows * ui.line + 2 * FIELD_PAD) as f32;
         let (least, high) = (text(LEAST_ROWS), text(DESCRIPTION_ROWS));
         let mut tags_space = tags_height(ui, &self.tags, space.width);
-        let scrolls = rest(tags_space) + least > space.height;
+        let scrolls = rest(ui, tags_space, space.width) + least > space.height;
         if scrolls {
-            tags_space = tags_height(ui, &self.tags, space.width - LIST_BAR_SPACE as f32);
-            let content = rest(tags_space) + high;
+            let width = space.width - LIST_BAR_SPACE as f32;
+            tags_space = tags_height(ui, &self.tags, width);
+            let content = rest(ui, tags_space, width) + high;
             self.scroll.yields = self.composer.takes_wheel() || self.tags.takes_wheel;
             let view = ui.pane(space, content as i32, &mut self.scroll);
             ui.begin_clip(view);
@@ -1109,7 +1114,11 @@ impl Board {
                 preview: self.view.gallery.get(&file.path),
             })
             .collect();
-        let chip = match self.view.chips.update(ui, &mut space, &files, false) {
+        let chip = match self
+            .view
+            .chips
+            .update(ui, &mut space, &files, ChipChange::Nothing)
+        {
             Some(ChipAction::Select(index)) => Some(index),
             Some(ChipAction::Remove(_) | ChipAction::Attach) | None => None,
         };

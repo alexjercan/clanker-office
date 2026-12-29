@@ -327,6 +327,16 @@ pub enum ChipAction {
     Attach,
 }
 
+/// What the user can change at the chips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChipChange {
+    Nothing,
+    /// Each file has an `x`.
+    Remove,
+    /// The same, and a button adds one more file.
+    RemoveAndAttach,
+}
+
 /// The scroll position of the chips, in rows.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Chips {
@@ -343,8 +353,8 @@ struct Slot {
     width: f32,
 }
 
-fn chip_columns(file: &File, can_change: bool) -> i32 {
-    let mark = if can_change {
+fn chip_columns(file: &File, change: ChipChange) -> i32 {
+    let mark = if change != ChipChange::Nothing {
         1 + columns(REMOVE_MARK)
     } else {
         0
@@ -375,12 +385,12 @@ fn flow(widths: &[f32], width: f32) -> Vec<Slot> {
 }
 
 /// The widths of all chips and of the button.
-fn chip_widths(ui: &Ui, files: &[File], can_change: bool) -> Vec<f32> {
+fn chip_widths(ui: &Ui, files: &[File], change: ChipChange) -> Vec<f32> {
     let mut widths: Vec<f32> = files
         .iter()
-        .map(|file| (chip_columns(file, can_change) * ui.cell) as f32)
+        .map(|file| (chip_columns(file, change) * ui.cell) as f32)
         .collect();
-    if can_change {
+    if change == ChipChange::RemoveAndAttach {
         widths.push(ui.button_width(ATTACH) as f32);
     }
     widths
@@ -396,25 +406,24 @@ impl Chips {
     }
 
     /// The height of all rows, with the space above them. 0 without a file and a button.
-    pub fn height(ui: &Ui, width: f32, files: &[File], can_change: bool) -> i32 {
-        let slots = flow(&chip_widths(ui, files, can_change), width);
+    pub fn height(ui: &Ui, width: f32, files: &[File], change: ChipChange) -> i32 {
+        let slots = flow(&chip_widths(ui, files, change), width);
         let rows = slots.last().map_or(0, |slot| slot.row as i32 + 1);
         rows * (ui.button_height() + GAP)
     }
 
-    /// Draw the files at the bottom of a space, and take their rows from it. With `can_change`, each file
-    /// has an `x`, and a button adds one more.
+    /// Draw the files at the bottom of a space, and take their rows from it.
     pub fn update(
         &mut self,
         ui: &mut Ui,
         space: &mut Rect,
         files: &[File],
-        can_change: bool,
+        change: ChipChange,
     ) -> Option<ChipAction> {
         let limit = if self.rows == 0 { CHIP_ROWS } else { self.rows };
         // The button must not scroll away.
-        let is_first = can_change && limit < CHIP_ROWS;
-        let mut widths = chip_widths(ui, files, can_change);
+        let is_first = change == ChipChange::RemoveAndAttach && limit < CHIP_ROWS;
+        let mut widths = chip_widths(ui, files, change);
         if is_first {
             widths.rotate_right(1);
         }
@@ -465,13 +474,15 @@ impl Chips {
             let index = if is_first { i.checked_sub(1) } else { Some(i) };
             let file = index.and_then(|index| Some((index, files.get(index)?)));
             let next = match file {
-                Some((i, file)) => draw_chip(ui, file, place, can_change).map(|removes| {
-                    if removes {
-                        ChipAction::Remove(i)
-                    } else {
-                        ChipAction::Select(i)
-                    }
-                }),
+                Some((i, file)) => {
+                    draw_chip(ui, file, place, change != ChipChange::Nothing).map(|removes| {
+                        if removes {
+                            ChipAction::Remove(i)
+                        } else {
+                            ChipAction::Select(i)
+                        }
+                    })
+                }
                 None => ui
                     .button(ATTACH, "", place, true, super::controls::ButtonKind::Plain)
                     .then_some(ChipAction::Attach),

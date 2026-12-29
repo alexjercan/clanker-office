@@ -18,7 +18,7 @@ use super::clock::TimeFormat;
 use super::composer::{Answer, Composer, Labels, Task};
 use super::computer::Place;
 use super::controls::{ButtonKind, ListState, Scroll};
-use super::document::{ChipAction, Chips, Document, File, Paper};
+use super::document::{ChipAction, ChipChange, Chips, Document, File, Paper};
 use super::files::name_columns;
 use super::mails::{self, REPLY};
 use super::menu::Menu;
@@ -1018,7 +1018,11 @@ impl Tickets {
                 preview: self.view.gallery.get(&file.path),
             })
             .collect();
-        let chip = match self.view.chips.update(ui, &mut space, &files, false) {
+        let chip = match self
+            .view
+            .chips
+            .update(ui, &mut space, &files, ChipChange::Nothing)
+        {
             Some(ChipAction::Select(index)) => Some(index),
             Some(ChipAction::Remove(_) | ChipAction::Attach) | None => None,
         };

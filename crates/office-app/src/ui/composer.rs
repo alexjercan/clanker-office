@@ -13,7 +13,9 @@ use office_core::todo::{TodoFields, TodoForm};
 
 use super::canvas::Rect;
 use super::controls::{ButtonKind, FIELD_PAD};
-use super::document::{CHIP_ROWS, ChipAction, Chips, Document, File, Paper, is_image};
+use super::document::{
+    ATTACH, CHIP_ROWS, ChipAction, ChipChange, Chips, Document, File, Paper, is_image,
+};
 use super::editor::Editor;
 use super::microphone::{MIC, Voice};
 use super::picker::{self, Picker};
@@ -141,6 +143,8 @@ pub struct Labels {
     pub needs_text: bool,
     /// Enter in the title works like the button at the end.
     pub enter_submits: bool,
+    /// The button for a file is in the row of the last buttons, and the files are above the text.
+    pub has_one_row: bool,
 }
 
 impl Labels {
@@ -150,9 +154,11 @@ impl Labels {
         is_beside: false,
         needs_text: false,
         enter_submits: false,
+        has_one_row: false,
     };
     pub const TODO: Self = Self {
         enter_submits: true,
+        has_one_row: true,
         ..Self::TICKET
     };
     pub const MAIL: Self = Self {
@@ -161,6 +167,7 @@ impl Labels {
         is_beside: true,
         needs_text: true,
         enter_submits: false,
+        has_one_row: false,
     };
 
     /// The space for the label at the left of the title.
@@ -616,7 +623,7 @@ impl Composer {
         ui.line_field(name, &mut self.title_edit, &mut self.title, row, hint);
     }
 
-    /// The text with its buttons above it and its files below it.
+    /// The text with its buttons above it, and its files.
     pub fn draw_text(
         &mut self,
         ui: &mut Ui,
@@ -628,9 +635,21 @@ impl Composer {
         let label = task.labels.text;
         let row = take_row(&mut space, ui.button_height() as f32, GAP as f32);
         let writes = self.draw_modes(ui, label, row, task.voice, report);
-        let shown = views(&self.files, &self.gallery);
         self.chips.rows = chip_rows;
-        let action = self.chips.update(ui, &mut space, &shown, !task.is_busy);
+        let has_one_row = task.labels.has_one_row;
+        let change = match (task.is_busy, has_one_row) {
+            (true, _) => ChipChange::Nothing,
+            (false, true) => ChipChange::Remove,
+            (false, false) => ChipChange::RemoveAndAttach,
+        };
+        let height = self.files_height(ui, space.width, chip_rows, change);
+        let shown = views(&self.files, &self.gallery);
+        let action = if has_one_row && height > 0.0 {
+            let mut top = take_row(&mut space, height - GAP as f32, GAP as f32);
+            self.chips.update(ui, &mut top, &shown, change)
+        } else {
+            self.chips.update(ui, &mut space, &shown, change)
+        };
         drop(shown);
         self.preview_takes_wheel = self.mode == Mode::Preview && ui.hovers(space);
         match self.mode {
@@ -650,6 +669,17 @@ impl Composer {
             self.body_edit.focus(ui.clock.elapsed);
         }
         self.change_files(ui, action, report);
+    }
+
+    /// The height of the files of a form with one row of buttons, with the space at one side.
+    pub fn chips_height(&self, ui: &Ui, width: f32) -> f32 {
+        self.files_height(ui, width, CHIP_ROWS, ChipChange::Remove)
+    }
+
+    fn files_height(&self, ui: &Ui, width: f32, rows: usize, change: ChipChange) -> f32 {
+        let shown = views(&self.files, &self.gallery);
+        let most = rows as i32 * (ui.button_height() + GAP);
+        Chips::height(ui, width, &shown, change).min(most) as f32
     }
 
     /// The fields that the user can write in, from the top.
@@ -701,7 +731,7 @@ impl Composer {
     pub fn reply_height(&mut self, ui: &Ui, width: i32, room: i32) -> i32 {
         let shown = views(&self.files, &self.gallery);
         let button = ui.button_height() + GAP;
-        let chips = Chips::height(ui, width as f32, &shown, true);
+        let chips = Chips::height(ui, width as f32, &shown, ChipChange::RemoveAndAttach);
         let free = room - button - chips - 2 * GAP;
         let least = REPLY_LEAST_ROWS * ui.line;
         let mut field = (REPLY_ROWS * ui.line).min(free).max(least);
@@ -748,7 +778,9 @@ impl Composer {
         space.height -= GAP as f32;
         let shown = views(&self.files, &self.gallery);
         self.chips.rows = Chips::all().rows;
-        let action = self.chips.update(ui, &mut space, &shown, true);
+        let action = self
+            .chips
+            .update(ui, &mut space, &shown, ChipChange::RemoveAndAttach);
         match self.mode {
             Mode::Write => {
                 drop(shown);
@@ -975,17 +1007,26 @@ impl Composer {
     pub fn draw_buttons(&mut self, ui: &mut Ui, row: Rect, task: Task) -> Option<Answer> {
         let is_free = !task.is_busy;
         let can_submit = task.can_submit && !self.title.trim().is_empty();
-        let place = Rect {
-            width: ui.button_width(CANCEL) as f32,
+        let mut right = row.right();
+        let submit = ui.from_right(&mut right, row.y, task.submit);
+        let left = |ui: &Ui, name: &str| Rect {
+            width: ui.button_width(name) as f32,
             ..row
         };
-        let cancels = ui.button(CANCEL, "", place, is_free, ButtonKind::Plain);
-        let mut right = row.right();
-        let place = ui.from_right(&mut right, row.y, task.submit);
+        let cancel = if task.labels.has_one_row {
+            let place = left(ui, ATTACH);
+            if ui.button(ATTACH, "", place, is_free, ButtonKind::Plain) {
+                self.pick_file();
+            }
+            ui.from_right(&mut right, row.y, CANCEL)
+        } else {
+            left(ui, CANCEL)
+        };
+        let cancels = ui.button(CANCEL, "", cancel, is_free, ButtonKind::Plain);
         let has_text = !task.labels.needs_text || !self.is_empty();
         // The text can still come from the recording.
         let is_ready = is_free && can_submit && task.voice.can_submit(ui, has_text);
-        let clicked = ui.button(task.submit, "", place, is_ready, ButtonKind::Primary);
+        let clicked = ui.button(task.submit, "", submit, is_ready, ButtonKind::Primary);
         let enters = task.labels.enter_submits && self.title_edit.focused && ui.input.enter();
         let clicked = clicked || ui.accept && is_ready && enters;
         let submits = task.voice.submit(ui, clicked) && can_submit && has_text;
@@ -996,6 +1037,12 @@ impl Composer {
         }
     }
 
+    /// Open the file browser. The text stays the same.
+    fn pick_file(&mut self) {
+        self.mention = None;
+        self.picker = Some((Picker::open(&self.folder), None));
+    }
+
     fn change_files(
         &mut self,
         ui: &Ui,
@@ -1004,10 +1051,7 @@ impl Composer {
     ) {
         match action {
             None => {}
-            Some(ChipAction::Attach) => {
-                self.mention = None;
-                self.picker = Some((Picker::open(&self.folder), None));
-            }
+            Some(ChipAction::Attach) => self.pick_file(),
             Some(ChipAction::Select(index)) => {
                 let name = self.files[index].name.clone();
                 self.link(&[name], None, ui.clock.elapsed);

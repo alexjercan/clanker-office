@@ -808,8 +808,12 @@ Edit, "New to-do" and "Add subtask" open the form. Its title is "To-do #N", "New
 subtask of #N". Fields: Title ("What to do", one line, maximum 256 bytes), Status (5 choices), Priority
 (4 choices), Assigned to (a box with a list of the names and "Nobody"), Tags ("Add a tag"), and
 Description ("Details for the agent"). The description is the editor of section 12.4: Mic (section 16),
-Write, Preview, `@` for the list of files, "Attach...", and files or pictures from a drop or the
-clipboard. A drop of files on a to-do in the view opens its form.
+Write, Preview, `@` for the list of files, and files or pictures from a drop or the clipboard. A drop of
+files on a to-do in the view opens its form.
+
+The form has one row of buttons at the bottom: "Attach..." at the left, and Cancel and Save, or Add, at
+the right. This row does not scroll. The attached files with their `x` are between the buttons of the
+description and its text, in at most 2 rows, and then they scroll. Without files there is no such row.
 
 | Priority | Color keys |
 | --- | --- |
