@@ -67,6 +67,14 @@ a task says something else, stop and ask the user. Do not choose one yourself.
   running at a time).
 - The tool `sprout` is not used.
 
+## Automation
+
+- MCP tools serve core agent workflows: to-dos, printer files, mail, tickets, agent messages,
+  work copies, and ad-hoc background jobs.
+- The authenticated local TCP bridge is the control plane for user actions. Add user controls
+  there as they become available to automation, and use the same validation as the UI.
+  Git synchronization and pushing require the user at the Git station.
+
 ## Code
 
 - Use the crate `raylib`. Do not write own bindings.

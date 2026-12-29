@@ -426,6 +426,7 @@ fn crash_writer() {
         runtime: runtime.handle().clone(),
         idle_sleep: common::NO_SLEEP,
         browsers: None,
+        settings: None,
     });
     let opening = office.open(&folder.join("project"));
     let state = until("the project opens", || {

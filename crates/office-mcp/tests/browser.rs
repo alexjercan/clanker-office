@@ -97,8 +97,32 @@ impl ReviewHost for FakeHost {
         Ok(office_core::ids::FileId::FIRST)
     }
 
-    fn action(&self, _: FloorId, _: office_mcp::browser::push::Action) -> Result<Value, String> {
-        Err("No action handler in the browser fixture.".into())
+    fn action(
+        &self,
+        floor: FloorId,
+        action: office_mcp::browser::push::Action,
+    ) -> Result<Value, String> {
+        use office_mcp::browser::push::{Action, Control};
+        match action {
+            Action::Control(Control::CommandCreate { form }) => {
+                Ok(json!({"command": floor, "name": form.name}))
+            }
+            Action::Control(Control::MachineCalls { .. }) => {
+                // NUL expands to six bytes in JSON, so the encoded reply exceeds 12 MiB.
+                Ok(json!({"calls": ["\0".repeat((2 << 20) + 1)]}))
+            }
+            Action::Control(Control::MachineList) => Ok(json!({"machines": []})),
+            Action::Control(Control::AgentList) => Ok(json!({"agents": []})),
+            _ => Err("No action handler in the browser fixture.".into()),
+        }
+    }
+
+    fn settings(&self, action: office_mcp::browser::push::Control) -> Result<Value, String> {
+        use office_mcp::browser::push::Control;
+        match action {
+            Control::SettingsSet { theme, sounds } => Ok(json!({"theme": theme, "sounds": sounds})),
+            _ => Err("No settings handler in the browser fixture.".into()),
+        }
     }
 
     /// The first word comes at once, and the last one after the end of the recording.
@@ -944,4 +968,83 @@ mod registry {
         assert!(problems[0].len() > start.len() && problems[0].starts_with(start));
         println!("{}", problems[0]);
     }
+}
+
+#[tokio::test]
+async fn control_requests_go_directly_to_the_authenticated_host() {
+    let app = App::new();
+    let bridge = app.start();
+    claimed(&bridge).await;
+    let mut client = Game::connect(&app).await;
+    client
+        .send(&json!({
+            "type": "command.create", "path": "/work/blog", "nonce": nonce(1),
+            "form": {"name": "Build", "description": "Build project", "line": "cargo build",
+                     "cwd": ".", "profile": {}, "timeout_seconds": 30, "singleton": true}
+        }))
+        .await;
+    assert_eq!(
+        client.next().await,
+        json!({
+            "type": "status", "status": "created", "office": "blog", "nonce": nonce(1),
+            "command": 2, "name": "Build"
+        })
+    );
+    client
+        .send(&json!({"type": "settings.set", "theme": "warm-amber", "sounds": false}))
+        .await;
+    assert_eq!(
+        client.next().await,
+        json!({
+            "type": "status", "status": "ok", "theme": "warm-amber", "sounds": false
+        })
+    );
+    for (message, status) in [
+        (json!({"type": "machine.list", "path": PROJECT}), "ok"),
+        (json!({"type": "agent.list", "path": PROJECT}), "ok"),
+        (
+            json!({"type": "agent.fire", "path": PROJECT, "id": 0}),
+            "failed",
+        ),
+        (
+            json!({"type": "job.stop", "path": PROJECT, "id": 1}),
+            "failed",
+        ),
+        (
+            json!({"type": "machine.set_secret", "path": PROJECT, "id": "test", "name": "TOKEN"}),
+            "failed",
+        ),
+        (
+            json!({"type": "command.list", "path": PROJECT, "nonce": 1}),
+            "failed",
+        ),
+        (json!({"type": "agent.list", "path": "/closed"}), "closed"),
+    ] {
+        client.send(&message).await;
+        assert_eq!(client.next().await["status"], status, "{message}");
+    }
+    client
+        .send(&json!({"type": "machine.calls", "path": PROJECT, "id": "test", "nonce": nonce(2)}))
+        .await;
+    assert_eq!(
+        client.next().await,
+        json!({
+            "type": "status", "status": "failed", "nonce": nonce(2),
+            "error": "The response exceeds the 12 MiB bridge frame limit."
+        })
+    );
+    client
+        .send(&json!({"type": "machine.list", "path": PROJECT}))
+        .await;
+    assert_eq!(client.next().await["status"], "ok");
+    let mut browser = app.browser(&[CHROMIUM_ORIGIN, PARENT_WINDOW]);
+    browser
+        .send(&json!({"type": "settings.set", "sounds": false}))
+        .await;
+    assert_eq!(browser.next().await, None);
+    let mut browser = app.browser(&[CHROMIUM_ORIGIN, PARENT_WINDOW]);
+    browser
+        .send(&json!({"type": "command.start", "path": PROJECT, "id": 1}))
+        .await;
+    assert_eq!(browser.next().await, None);
 }

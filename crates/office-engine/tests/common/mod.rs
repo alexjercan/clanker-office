@@ -61,6 +61,7 @@ pub struct World {
     pub idle_sleep: Duration,
     /// Browser review is off in most tests.
     pub browsers: Option<BrowserFolders>,
+    pub settings: Option<Arc<office_engine::Settings>>,
     pub folder: TempDir,
 }
 
@@ -70,6 +71,14 @@ impl World {
     }
 
     pub fn with_sleep(idle_sleep: Duration) -> Self {
+        Self::with_options(idle_sleep, false)
+    }
+
+    pub fn with_settings() -> Self {
+        Self::with_options(NO_SLEEP, true)
+    }
+
+    fn with_options(idle_sleep: Duration, settings: bool) -> Self {
         let folder = tempfile::tempdir().unwrap();
         for name in ["bin", "fake", "project", "tmp"] {
             fs::create_dir(folder.path().join(name)).unwrap();
@@ -85,6 +94,7 @@ impl World {
             environment,
             idle_sleep,
             browsers: None,
+            settings: None,
             folder,
         };
         let python = Environment::inherit().find_program("python3").unwrap();
@@ -93,6 +103,17 @@ impl World {
         }
         for tool in ["sh", "sleep", "python3"] {
             world.link(tool);
+        }
+        if settings {
+            world.settings = Some(Arc::new(
+                office_engine::Settings::start(
+                    world.folders(),
+                    resources(),
+                    world.environment.clone(),
+                    world.runtime.handle().clone(),
+                )
+                .unwrap(),
+            ));
         }
         world.start();
         world
@@ -176,6 +197,7 @@ impl World {
             runtime: self.runtime.handle().clone(),
             idle_sleep: self.idle_sleep,
             browsers: self.browsers.clone(),
+            settings: self.settings.clone().map(|settings| settings as _),
         });
         self.office = Some(office);
     }

@@ -121,21 +121,22 @@ fn run() -> Result<(), Error> {
             return Err(error.into());
         }
     };
-    let settings = Settings::start(
+    let settings: Arc<dyn office_core::api::SettingsApi> = Arc::new(Settings::start(
         folders.clone(),
         resources.clone(),
         environment.clone(),
         runtime.handle().clone(),
-    )?;
+    )?);
     let office = Arc::new(Office::start(OfficeOptions {
         folders,
         resources: resources.clone(),
         environment,
         runtime: runtime.handle().clone(),
         idle_sleep,
+        settings: Some(Arc::clone(&settings)),
         browsers: BrowserFolders::from_env(&program, resources.path(EXTENSION)),
     }));
-    let mut app = App::new(office.clone(), Arc::new(settings), themes, folder.clone());
+    let mut app = App::new(office.clone(), settings, themes, folder.clone());
     if opens {
         app.open(&folder);
     }

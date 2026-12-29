@@ -738,8 +738,8 @@ name and no file with the Clanker Review extension of the C apps.
 A game that the user develops can make tickets too. It uses the connection of the
 browser review, but no host: the game reads `clanker-office-v2/bridge.json` itself.
 The connection is there without a browser too. The token in `bridge.json`
-authorizes ticket submission and microphone access. Give it only to trusted
-local clients. A JSON frame can be at most 12 MiB, excluding the length prefix.
+authorizes local Office control, including ticket submission and microphone access. Give it
+only to trusted local clients. A JSON frame can be at most 12 MiB, excluding the length prefix.
 
 | Message | Fields |
 | --- | --- |
@@ -812,8 +812,13 @@ and `CLANKER_OFFICE_STATE_DIR`.
 
 Local tools read the loopback address in `bridge.json` and use the same
 length-prefixed JSON frames and token in the first `hello` as game reports.
-The token authorizes project actions and microphone access. Give it only to
-trusted local tools. Clients can discover open projects with `floors.list`.
+The bridge is the authenticated local control plane for user actions. MCP tools
+serve core agent workflows, including ad-hoc background jobs. Give the bridge
+token only to trusted local tools. It authorizes user actions, including starting
+saved commands and approving custom machines, as well as microphone access.
+Clients can discover open projects with `floors.list`. The browser native host
+closes its connection on a new control request from the tables below. Use direct
+TCP for those requests. Git sync and push require user interaction at the Git station.
 
 | Type | Fields after `type` and `path` | Result |
 | --- | --- | --- |
@@ -822,7 +827,7 @@ trusted local tools. Clients can discover open projects with `floors.list`.
 | `todo.create` | `nonce`, `title`, optional `description`, `priority`, `tags`, `parent_id`, `file_ids`, and `paths` | `created` with `todo` |
 | `todo.update` | `id`, optional `title`, `description`, `status`, `priority`, `tags`, `assigned_to` (ID or null), `file_ids`, and `paths` | `ok` with `todo` |
 | `todo.delete` | `id`, optional boolean `recursive` (default false) | `ok` with `todo` |
-| `mail.list` | None | `ok` with `mails` |
+| `mail.list` | None | `ok` with `mails`, including `archived` and `unread` |
 | `mail.send` | `to` (agent ID or exact name), `subject`, `body`, optional `from` | `created` with `mail` |
 | `mail.reply` | `id`, `body`, optional `from` | `ok` with `mail` |
 | `printer.add` | `nonce`, safe `name`, base64 `data`, `source` label, optional boolean `keep` (default false) | `created` with `file` |
@@ -835,10 +840,11 @@ bytes, contain only letters, digits, hyphens, underscores and periods, and
 cannot start or end with a period. A malformed file or repeated header
 discards the pending submission with that nonce.
 
-Each request uses the resolved absolute project folder in `path`. The bridge
+Each project request uses the resolved absolute project folder in `path`. The bridge
 returns a `status` frame and includes the office name in `office` on success.
 It echoes the supplied nonce. A closed project returns `closed`.
-Invalid data or a write error returns `failed` with `error`. A nonce is
+Invalid data, a write error, or a reply exceeding the frame limit returns
+`failed` with `error`. A nonce is
 a lowercase UUID (8-4-4-4-12). Clients can send an optional nonce to correlate
 the other action results. Only `ticket.create`, `todo.create`, and
 `printer.add` deduplicate retries.
@@ -863,12 +869,96 @@ Office is closed.
 Ticket nonces are stored with the ticket and deduplicated by source label and
 nonce on the same floor. To-do and file nonces are tracked separately for the
 lifetime of the open floor. A repeated submission returns the original ID.
-Project actions emit hooks with the `external` origin. A `ticket.create`
+Bridge submissions that emit hooks use the `external` origin. A `ticket.create`
 with `source: "Game"` emits a `game` hook. Browser actions emit `browser`
 hooks. Mail actions use the floor's normal delivery queue. An omitted `from`
 writes a user message. A supplied `from` identifies an external sender and
 must be a nonblank single line of up to 64 characters. Delivery names that
 sender, for example "CI sent mail #1."
+
+#### Server Rack
+
+| Type | Fields after `type` and `path` | Result |
+| --- | --- | --- |
+| `command.list` | None | `ok` with `commands` |
+| `command.create` | `form` | `created` with `command` ID |
+| `command.update` | `id`, complete `form` | `ok` with `command` ID |
+| `command.delete` | `id` | `ok` after removal. Active runs must stop first. |
+| `command.start` | `id` | `ok` with job `key`. A singleton returns its existing active key. |
+| `command.stop` | `id` | `ok` with the IDs of all `jobs` asked to stop |
+| `job.list` | None | `ok` with `jobs` on this floor |
+| `job.stop` | `key` | `ok` with the current `job` |
+| `job.delete` | `key` | `ok` after removal. The job must have ended. |
+
+A command form has string fields `name`, `description`, `line` and `cwd`, a
+`profile` object, and boolean `singleton`. Use `cwd: "."` for the project root.
+The command line follows the Server Rack quoting rules and starts the executable
+directly. The profile defaults within the object are `load: "medium"`,
+`gpu: false`, and `priority: "normal"`. Load can also be `light`, `heavy`, or
+`exclusive`. Priority can also be `low`, `high`, or `urgent`. Supply a positive
+`timeout_seconds` up to 21600. Omit it or use null for a user service without a
+timeout. The same Rack validation applies, including the timeout required for
+exclusive runs.
+
+A command row has the command `id`, its editable `form`, `active` job IDs, and
+`result` (null or `{job, output}`). Pass the returned form to `command.update`.
+The bridge rejects unknown fields in command and agent forms. A job row has `key`, `job`, `description`,
+`profile`, `queued_at`, `waits_for`, and `command_id`. A job key is
+`{"agent":null,"id":1}` for a user job. Set `agent` to the owning agent ID for
+an agent job. The `job` includes the ID, state, argv, timing, exit code, error,
+and output revision. Start submits to the shared scheduler. Stop requests
+cancellation. Read the job state to check when it ends.
+
+#### Floor controls
+
+| Type | Fields after `type` and `path` | Result |
+| --- | --- | --- |
+| `machine.list` | None | `ok` with custom `machines` and configuration `problem` or null |
+| `machine.calls` | `id`, optional positive `limit` (default 8) | `ok` with that machine's newest calls, oldest first |
+| `machine.approve` | `id`, current approval `hash` | `ok` when accepted |
+| `machine.refuse`, `machine.revoke`, `machine.refresh` | `id` | `ok` when accepted |
+| `machine.test` | `id`, `tool`, `arguments` JSON object | `ok` when accepted. Read `machine.calls` for the result. |
+| `machine.set_secret` | `id`, variable `name`, `value` string or explicit null to remove it | `ok` when accepted |
+| `agent.list` | None | `ok` with `agents` |
+| `agent.hire` | `form`, optional `desk` number | `created` with `agent` ID |
+| `agent.edit` | `id`, complete `form` | `ok` |
+| `agent.fire` | `id` | `ok`. Removes the agent and its reports from the team. |
+| `agent.message` | `id`, `text` | `ok` when accepted |
+| `agent.stop`, `agent.clear` | `id` | `ok` when accepted |
+| `agent.compact` | `id`, optional `instructions` | `ok` when accepted |
+| `printer.list` | None | `ok` with `files`, including `kept` |
+| `printer.keep` | `id`, boolean `kept` | `ok` |
+| `printer.delete` | `id` | `ok` if the file is unused and removed |
+| `ticket.list` | Optional `status` | `ok` with `tickets` in the same format as `ticket_list` |
+| `ticket.delete` | `id` | `ok` |
+| `mail.archive` | `id`, boolean `archived` | `ok` |
+| `mail.delete` | `id` | `ok` |
+
+Machine IDs are strings. Each machine includes its status (`needs_approval`,
+`refused`, `starting`, `ready`, or `failed`), tools, and approval
+details when available. Read the approval details and return that exact hash
+when approving. The engine rechecks the approved command. Secret entries
+contain only their names and whether they are set. Machine actions that start
+a process or persist trust and secrets finish asynchronously.
+
+Each agent has a numeric `id`, `desk`, `state`, `status`, and an editable
+`form`. The form has `name`, `config` (`harness`, `model`, `thinking`),
+numeric `avatar`, `parent` (agent ID or explicit null), `compact_threshold` (0 disables
+automatic compaction), boolean `auto_claim_todos`, `initial_prompt`, and a
+`skills` array of skill IDs. Omit `desk` to take the first free desk. Clearing
+an agent starts a new conversation, as in the UI.
+
+#### App settings
+
+These actions are global and require no `path`. `settings.get` and `settings.set` return `ok` with `theme`
+(null for the default), `sounds`, and `problem` (null when there is no settings
+error). The `settings.set` request must supply a packaged `theme` ID, a boolean
+`sounds`, or both. It changes the live settings shared by all floors and the
+directory. The settings worker saves the values asynchronously. The response
+reports the current live settings.
+
+Clients should wait for each result before sending a dependent request. A
+successful result for a queued UI operation means the engine accepted it.
 
 ### 2.13 Git, GitHub and utilization (only for the user)
 

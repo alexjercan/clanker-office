@@ -186,6 +186,34 @@ impl Shared {
         Ok(command.id)
     }
 
+    /// Stop every queued or running instance of the saved command.
+    pub fn stop_rack_command(&self, id: CommandId) -> Result<Vec<JobId>, String> {
+        let _turn = lock(&self.command_turn);
+        self.with(|state| {
+            if !state
+                .commands()?
+                .commands
+                .iter()
+                .any(|command| command.id == id)
+            {
+                return Err("Unknown saved command.".into());
+            }
+            let jobs: Vec<_> = state
+                .rack
+                .active()
+                .filter(|job| job.metadata.as_ref().and_then(|meta| meta.command_id) == Some(id))
+                .map(|job| job.id)
+                .collect();
+            for id in &jobs {
+                state.stop_rack_job(JobKey {
+                    agent: None,
+                    id: *id,
+                })?;
+            }
+            Ok(jobs)
+        })
+    }
+
     pub fn delete_rack_command(&self, id: CommandId) -> Result<(), String> {
         let _turn = lock(&self.command_turn);
         let mut commands = {

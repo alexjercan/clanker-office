@@ -110,6 +110,47 @@ fn external_tools_can_push_to_an_open_floor() {
     frame(&mut stream, &attachment);
     assert_eq!(receive(&mut stream)["ticket"], 2);
 
+    let list = request(&mut stream, path, json!({"type": "ticket.list"}), "ok");
+    assert_eq!(list["tickets"].as_array().unwrap().len(), 2);
+    request(
+        &mut stream,
+        path,
+        json!({"type": "printer.delete", "id": 2}),
+        "failed",
+    );
+    request(
+        &mut stream,
+        path,
+        json!({"type": "ticket.delete", "id": 1}),
+        "ok",
+    );
+    request(
+        &mut stream,
+        path,
+        json!({"type": "ticket.delete", "id": 2}),
+        "ok",
+    );
+    request(
+        &mut stream,
+        path,
+        json!({"type": "printer.keep", "id": 1, "kept": false}),
+        "ok",
+    );
+    let list = request(&mut stream, path, json!({"type": "printer.list"}), "ok");
+    let kept = list["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["id"] == 1)
+        .unwrap();
+    assert_eq!(kept["kept"], false);
+    request(
+        &mut stream,
+        path,
+        json!({"type": "printer.delete", "id": 1}),
+        "ok",
+    );
+
     todo["path"] = json!(world.path("closed"));
     frame(&mut stream, &todo);
     assert_eq!(receive(&mut stream)["status"], "closed");
@@ -287,5 +328,298 @@ fn the_bridge_lists_changes_and_deletes_todos_and_sends_mail() {
     assert_eq!(list["mails"].as_array().unwrap().len(), 2);
     assert_eq!(list["mails"][0]["agent_id"], json!(ada));
     assert_eq!(floor.view().mails.mails[0].mail.messages.len(), 2);
+    let archived = request(json!({"type": "mail.archive", "id": sent["mail"], "archived": true}));
+    assert_eq!(archived["status"], "ok", "{archived}");
+    let list = request(json!({"type": "mail.list"}));
+    assert_eq!(list["mails"][0]["archived"], true);
+    let deleted = request(json!({"type": "mail.delete", "id": sent["mail"]}));
+    assert_eq!(deleted["status"], "ok", "{deleted}");
+    assert_eq!(
+        request(json!({"type": "mail.list"}))["mails"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     drop(hold);
+}
+
+fn request(
+    stream: &mut TcpStream,
+    path: &std::path::Path,
+    mut message: Value,
+    status: &str,
+) -> Value {
+    message["path"] = json!(path);
+    frame(stream, &message);
+    let response = receive(stream);
+    assert_eq!(response["status"], status, "{message}: {response}");
+    response
+}
+
+#[test]
+fn the_bridge_manages_saved_commands_and_jobs_on_one_floor() {
+    use office_core::job::JobState;
+
+    let world = World::new();
+    let floor = world.open();
+    let other = world.add_project("other");
+    let other = world.open_at(&other);
+    let path = &floor.view().path;
+    let mut stream = connect(&world);
+    let mut form = json!({
+        "name": "Wait", "description": "Wait in the test", "line": "sleep 100",
+        "cwd": ".", "profile": {"load": "light"}, "timeout_seconds": 120, "singleton": true,
+    });
+    let mut call = |message, status| request(&mut stream, path, message, status);
+    call(
+        json!({"type": "command.create", "form": {"line": "sleep 100"}}),
+        "failed",
+    );
+    let mut invalid = form.clone();
+    invalid.as_object_mut().unwrap().remove("timeout_seconds");
+    invalid["timeout_secs"] = json!(60);
+    call(json!({"type": "command.create", "form": invalid}), "failed");
+    let created = call(json!({"type": "command.create", "form": form}), "created");
+    let id = &created["command"];
+    form["name"] = json!("Edited");
+    call(
+        json!({"type": "command.update", "id": id, "form": form}),
+        "ok",
+    );
+    let rows = call(json!({"type": "command.list"}), "ok");
+    let saved = &rows["commands"][0];
+    assert_eq!(saved["id"], *id);
+    assert_eq!(saved["form"]["name"], "Edited");
+    assert_eq!(saved["form"]["timeout_seconds"], 120);
+    call(
+        json!({"type": "command.update", "id": id, "form": saved["form"]}),
+        "ok",
+    );
+    assert!(other.api.rack_commands().unwrap().is_empty());
+
+    let started = call(json!({"type": "command.start", "id": id}), "ok");
+    let key = &started["key"];
+    assert_eq!(key["agent"], Value::Null);
+    assert_eq!(
+        call(json!({"type": "command.start", "id": id}), "ok")["key"],
+        *key
+    );
+    call(json!({"type": "job.delete", "key": key}), "failed");
+    call(json!({"type": "command.delete", "id": id}), "failed");
+    let jobs = call(json!({"type": "job.list"}), "ok");
+    assert_eq!(jobs["jobs"][0]["key"], *key);
+    assert_eq!(jobs["jobs"][0]["command_id"], *id);
+
+    assert_eq!(
+        call(json!({"type": "command.stop", "id": id}), "ok")["jobs"],
+        json!([key["id"]])
+    );
+    until("the saved command stops", || {
+        floor
+            .api
+            .rack_jobs()
+            .iter()
+            .any(|row| row.job.state == JobState::Cancelled)
+            .then_some(())
+    });
+    call(json!({"type": "job.delete", "key": key}), "ok");
+    assert_eq!(call(json!({"type": "job.list"}), "ok")["jobs"], json!([]));
+    let started = call(json!({"type": "command.start", "id": id}), "ok");
+    call(json!({"type": "job.stop", "key": started["key"]}), "ok");
+    until("the next run stops", || {
+        floor
+            .api
+            .rack_jobs()
+            .iter()
+            .any(|row| row.job.state == JobState::Cancelled)
+            .then_some(())
+    });
+    call(json!({"type": "command.delete", "id": id}), "ok");
+    assert_eq!(
+        call(json!({"type": "command.list"}), "ok")["commands"],
+        json!([])
+    );
+    call(json!({"type": "command.start", "id": id}), "failed");
+}
+
+#[test]
+fn the_bridge_reuses_agent_forms_and_updates_live_settings() {
+    use office_core::api::SettingsApi;
+    use office_core::harness::Harness;
+    let world = World::with_settings();
+    let settings = world.settings.as_ref().unwrap();
+    let floor = world.open();
+    let id = floor.hire("Ada", Harness::Claude, None);
+    let mut stream = connect(&world);
+    let path = &floor.view().path;
+    let mut call = |message, status| request(&mut stream, path, message, status);
+    let agents = call(json!({"type": "agent.list"}), "ok");
+    let mut form = agents["agents"][0]["form"].clone();
+    assert_eq!(agents["agents"][0]["id"], json!(id));
+    form["name"] = json!("Ada edited");
+    call(json!({"type": "agent.edit", "id": id, "form": form}), "ok");
+    assert_eq!(floor.view().agent(id).unwrap().summary.name, "Ada edited");
+    form["parent"] = json!(id);
+    form["name"] = json!("New agent");
+    let created = call(json!({"type": "agent.hire", "form": form}), "created");
+    let mut invalid = form.clone();
+    invalid.as_object_mut().unwrap().remove("parent");
+    call(
+        json!({"type": "agent.edit", "id": created["agent"], "form": invalid}),
+        "failed",
+    );
+    invalid["parent"] = json!(id);
+    invalid["unknown_field"] = json!(true);
+    call(
+        json!({"type": "agent.edit", "id": created["agent"], "form": invalid}),
+        "failed",
+    );
+    let other = &created["agent"];
+    assert_eq!(
+        call(json!({"type": "agent.list"}), "ok")["agents"][1]["form"]["parent"],
+        json!(id)
+    );
+    call(
+        json!({"type": "agent.message", "id": id, "text": "wait"}),
+        "ok",
+    );
+    until("the message starts the tool", || {
+        use office_core::transcript::{RecordBody, ToolState};
+
+        floor.records(id).iter().any(|record| {
+            matches!(&record.body, RecordBody::Tool(call) if call.state == ToolState::Running)
+        }).then_some(())
+    });
+    call(json!({"type": "agent.stop", "id": id}), "ok");
+    floor.wait_state(id, office_core::agent::AgentState::Idle);
+    call(json!({"type": "agent.clear", "id": id}), "ok");
+    call(json!({"type": "agent.fire", "id": other}), "ok");
+    call(json!({"type": "agent.clear", "id": other}), "failed");
+    call(
+        json!({"type": "agent.message", "id": 999, "text": "Hi"}),
+        "failed",
+    );
+    call(json!({"type": "agent.stop", "id": 999}), "failed");
+    call(json!({"type": "agent.compact", "id": 999}), "failed");
+
+    let before = settings.look();
+    call(
+        json!({"type": "settings.set", "theme": "missing-theme", "sounds": !before.sounds}),
+        "failed",
+    );
+    assert_eq!(settings.look(), before);
+    call(json!({"type": "settings.set"}), "failed");
+    frame(
+        &mut stream,
+        &json!({"type": "settings.set", "theme": "warm-amber", "sounds": false}),
+    );
+    let response = receive(&mut stream);
+    assert_eq!(response["status"], "ok", "{response}");
+    assert_eq!(response["theme"], "warm-amber");
+    assert!(!settings.look().sounds);
+    settings.save_sounds(true);
+    frame(&mut stream, &json!({"type": "settings.get"}));
+    assert_eq!(receive(&mut stream)["sounds"], true);
+    until("the settings are saved", || {
+        let (look, _) = office_core::settings::LookSettings::load(&world.folders()).ok()?;
+        (look == settings.look()).then_some(())
+    });
+}
+
+#[test]
+fn the_bridge_requires_the_current_approval_and_never_lists_secret_values() {
+    let world = World::new();
+    fs::create_dir(world.project().join(".office")).unwrap();
+    fs::write(
+        world.project().join(".office/machines.json"),
+        json!({"version": 1, "machines": [{
+            "id": "test", "name": "Test machine", "command": "python3",
+            "args": ["machine.py"], "secrets": ["SERVICE_TOKEN"], "bay": 3
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        world.project().join("machine.py"),
+        include_str!("../../office-machines/tests/fixtures/machine.py"),
+    )
+    .unwrap();
+    let floor = world.open();
+    let path = &floor.view().path;
+    let mut stream = connect(&world);
+    let mut call = |message, status| request(&mut stream, path, message, status);
+    let initial = until("the custom machine needs approval", || {
+        let response = call(json!({"type": "machine.list"}), "ok");
+        (response["machines"][0]["status"] == "needs_approval").then_some(response)
+    });
+    let machine = &initial["machines"][0];
+    assert_eq!(machine["status"], "needs_approval");
+    assert_eq!(machine["id"], "test");
+    call(
+        json!({"type": "machine.approve", "id": "test", "hash": "stale"}),
+        "failed",
+    );
+    call(
+        json!({"type": "machine.refresh", "id": "missing"}),
+        "failed",
+    );
+    call(
+        json!({"type": "machine.set_secret", "id": "test", "name": "SERVICE_TOKEN", "value": "private-value"}),
+        "ok",
+    );
+    let saved = until("the machine sees its secret", || {
+        let answer = call(json!({"type": "machine.list"}), "ok");
+        (answer["machines"][0]["secrets"][0]["is_set"] == true).then_some(answer)
+    });
+    assert!(!saved.to_string().contains("private-value"));
+    call(
+        json!({
+            "type": "machine.approve", "id": "test", "hash": saved["machines"][0]["approval"]["hash"],
+        }),
+        "ok",
+    );
+    until("the approved machine is ready", || {
+        let response = call(json!({"type": "machine.list"}), "ok");
+        (response["machines"][0]["status"] == "ready").then_some(())
+    });
+    call(
+        json!({"type": "machine.test", "id": "test", "tool": "test__secret", "arguments": {}}),
+        "ok",
+    );
+    let tested = until("the test call has a result", || {
+        let response = call(
+            json!({"type": "machine.calls", "id": "test", "limit": 1}),
+            "ok",
+        );
+        response["calls"][0]["result"]
+            .as_str()
+            .is_some()
+            .then_some(response)
+    });
+    assert!(
+        tested["calls"][0]["result"]
+            .as_str()
+            .unwrap()
+            .contains("The token is")
+    );
+    assert!(!tested.to_string().contains("private-value"));
+    let listed = call(json!({"type": "machine.list"}), "ok");
+    assert!(listed["machines"][0].get("calls").is_none());
+    call(json!({"type": "machine.calls", "id": "missing"}), "failed");
+    call(
+        json!({"type": "machine.calls", "id": "test", "limit": 0}),
+        "failed",
+    );
+    call(
+        json!({"type": "machine.set_secret", "id": "test", "name": "SERVICE_TOKEN", "value": null}),
+        "ok",
+    );
+    until("the secret is removed", || {
+        let response = call(json!({"type": "machine.list"}), "ok");
+        (response["machines"][0]["secrets"][0]["is_set"] == false).then_some(())
+    });
+    call(json!({"type": "machine.refuse", "id": "test"}), "ok");
+    let refused = call(json!({"type": "machine.list"}), "ok");
+    assert_eq!(refused["machines"][0]["status"], "refused");
 }

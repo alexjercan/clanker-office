@@ -44,13 +44,15 @@ pub struct AgentJobRequest {
     pub timeout_seconds: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct JobKey {
     pub agent: Option<AgentId>,
     pub id: JobId,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RackJob {
     pub key: JobKey,
     pub job: JobView,
@@ -75,7 +77,8 @@ pub struct CommandRow {
     pub result: Option<CommandResult>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CommandForm {
     pub name: String,
     pub description: String,

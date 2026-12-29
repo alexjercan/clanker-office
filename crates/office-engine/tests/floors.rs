@@ -144,6 +144,7 @@ fn a_second_app_cannot_open_a_live_floor() {
         runtime: world.runtime.handle().clone(),
         idle_sleep: world.idle_sleep,
         browsers: None,
+        settings: None,
     });
     let opening = other.open(&world.project());
     let state = until("the answer", || {

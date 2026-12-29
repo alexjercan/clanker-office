@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use office_core::api::{
     CloseResult, FloorApi, FloorEntry, FolderContents, OfficeApi, OpenAnswer, OpenId, OpenState,
+    SettingsApi,
 };
 use office_core::ids::{FileId, FloorId, TicketId, TodoId};
 use office_core::printer::NewFile;
@@ -17,6 +18,7 @@ use office_core::resources::Resources;
 use office_core::resume::ResumeFile;
 use office_core::settings::VoiceSettings;
 use office_core::state::{Folders, resolve};
+use office_core::theme::Themes;
 use office_core::ticket::{TicketForm, TicketOrigin, TicketSource};
 use office_core::todo::TodoFields;
 use office_harnesses::environment::Environment;
@@ -26,7 +28,7 @@ use office_mcp::browser::bridge::{
     Bridge, BridgeOptions, Recording, ReviewFloor, ReviewHost, Speech,
 };
 use office_mcp::browser::install::BrowserFolders;
-use office_mcp::browser::push::{Action, Recipient, TodoFiles};
+use office_mcp::browser::push::{Action, Control, Recipient, TodoFiles};
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -56,6 +58,7 @@ pub struct OfficeOptions {
     pub idle_sleep: Duration,
     /// `None` turns browser review off.
     pub browsers: Option<BrowserFolders>,
+    pub settings: Option<Arc<dyn SettingsApi>>,
 }
 
 /// The time from `OFFICE_IDLE_SLEEP_SECS`, or the default time.
@@ -101,6 +104,7 @@ struct Inner {
     closed: watch::Sender<()>,
     tasks: Mutex<JoinSet<()>>,
     bridge: Mutex<Option<Bridge>>,
+    settings: Option<Arc<dyn SettingsApi>>,
 }
 
 /// The floors of this app. Call `shutdown` before the end of the app.
@@ -118,6 +122,7 @@ impl Office {
             runtime,
             idle_sleep,
             browsers,
+            settings,
         } = options;
         let recent = RecentFile::new(folders.clone());
         let mut registry = Registry::default();
@@ -155,6 +160,7 @@ impl Office {
                 closed: watch::Sender::new(()),
                 tasks: Mutex::default(),
                 bridge: Mutex::default(),
+                settings,
             }
         });
         let notify = Arc::downgrade(&inner);
@@ -689,6 +695,7 @@ impl ReviewHost for Reviews {
     fn action(&self, floor: FloorId, action: Action) -> Result<Value, String> {
         let floor = self.floor(floor)?;
         match action {
+            Action::Control(control) => floor.bridge_control(control),
             Action::TodoList(filter) => {
                 let mut state = floor.lock();
                 let printer = state.view_printer();
@@ -698,7 +705,21 @@ impl ReviewHost for Reviews {
                 let id = floor.external_todo(change, files)?;
                 Ok(json!({"todo": id}))
             }
-            Action::MailList => Ok(floor.lock().mails.list_json(None)),
+            Action::MailList => {
+                let state = floor.lock();
+                let mails: Vec<_> = state
+                    .mails
+                    .newest()
+                    .into_iter()
+                    .map(|mail| {
+                        let mut entry = mail.entry();
+                        entry["archived"] = json!(mail.archived);
+                        entry["unread"] = json!(mail.unread);
+                        entry
+                    })
+                    .collect();
+                Ok(json!({"mails": mails}))
+            }
             Action::MailSend {
                 to,
                 subject,
@@ -727,6 +748,35 @@ impl ReviewHost for Reviews {
                 Ok(json!({"mail": id}))
             }
         }
+    }
+
+    fn settings(&self, action: Control) -> Result<Value, String> {
+        let office = self.0.upgrade().ok_or(text::NOT_OPEN)?;
+        let settings = office
+            .settings
+            .as_ref()
+            .ok_or("Settings are unavailable.")?;
+        match action {
+            Control::SettingsGet => {}
+            Control::SettingsSet { theme, sounds } => {
+                if theme.is_none() && sounds.is_none() {
+                    return Err("Supply a theme or sounds setting.".into());
+                }
+                if let Some(theme) = theme {
+                    let themes = Themes::load(&office.common.resources)?;
+                    if themes.find(&theme).is_none() {
+                        return Err("Unknown theme.".into());
+                    }
+                    settings.save_theme(&theme);
+                }
+                if let Some(sounds) = sounds {
+                    settings.save_sounds(sounds);
+                }
+            }
+            _ => return Err(office_mcp::browser::bridge::ERROR_INVALID.into()),
+        }
+        let look = settings.look();
+        Ok(json!({"theme": look.theme, "sounds": look.sounds, "problem": settings.look_problem()}))
     }
 
     fn start_speech(&self) -> Result<Speech, String> {

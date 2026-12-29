@@ -1,12 +1,16 @@
 //! Authenticated submissions from external tools.
 
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use office_core::ids::{AgentId, FileId, MailId, TodoId};
+use office_core::agent::Desk;
+use office_core::api::AgentForm;
+use office_core::ids::{AgentId, CommandId, FileId, MachineId, MailId, TicketId, TodoId};
 use office_core::mail::{MailAuthor, MailForm};
 use office_core::printer::{FileData, NewFile, is_safe_name};
+use office_core::rack::{CommandForm, JobKey};
 use office_core::text::is_source_label;
-use office_core::ticket::{GAME_SOURCE, TicketForm, TicketOrigin, TicketSource};
+use office_core::ticket::{GAME_SOURCE, TicketForm, TicketOrigin, TicketSource, TicketStatus};
 use office_core::todo::{TodoChange, TodoFields, TodoFilter, TodoPriority, TodoStatus};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,10 +30,73 @@ const MAIL_SEND: &str = "mail.send";
 const MAIL_REPLY: &str = "mail.reply";
 
 pub(super) fn is_action(kind: &str) -> bool {
-    matches!(
-        kind,
-        TODO_LIST | TODO_UPDATE | TODO_DELETE | MAIL_LIST | MAIL_SEND | MAIL_REPLY
-    )
+    is_control(kind)
+        || matches!(
+            kind,
+            TODO_LIST | TODO_UPDATE | TODO_DELETE | MAIL_LIST | MAIL_SEND | MAIL_REPLY
+        )
+}
+
+// The registry lets the bridge recognize a malformed known request before deserialization.
+macro_rules! controls {
+    ($( $name:literal => $variant:ident $( { $( $field:ident : $kind:ty ),+ } )? ),+ $(,)?) => {
+        pub(super) fn is_control(kind: &str) -> bool {
+            matches!(kind, $( $name )|+)
+        }
+
+        #[derive(Deserialize)]
+        #[serde(tag = "type")]
+        pub enum Control {
+            $(
+                #[serde(rename = $name)]
+                $variant $( { $( $field: $kind ),+ } )?,
+            )+
+        }
+    };
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum RequiredSecret {
+    Set(String),
+    Remove(()),
+}
+
+controls! {
+    "command.list" => CommandList,
+    "command.create" => CommandCreate { form: CommandForm },
+    "command.update" => CommandUpdate { id: CommandId, form: CommandForm },
+    "command.delete" => CommandDelete { id: CommandId },
+    "command.start" => CommandStart { id: CommandId },
+    "command.stop" => CommandStop { id: CommandId },
+    "job.list" => JobList,
+    "job.stop" => JobStop { key: JobKey },
+    "job.delete" => JobDelete { key: JobKey },
+    "machine.list" => MachineList,
+    "machine.calls" => MachineCalls { id: MachineId, limit: Option<NonZeroUsize> },
+    "machine.approve" => MachineApprove { id: MachineId, hash: String },
+    "machine.refuse" => MachineRefuse { id: MachineId },
+    "machine.revoke" => MachineRevoke { id: MachineId },
+    "machine.refresh" => MachineRefresh { id: MachineId },
+    "machine.test" => MachineTest { id: MachineId, tool: String, arguments: serde_json::Map<String, Value> },
+    "machine.set_secret" => MachineSetSecret { id: MachineId, name: String, value: RequiredSecret },
+    "agent.list" => AgentList,
+    "agent.hire" => AgentHire { desk: Option<Desk>, form: AgentForm },
+    "agent.edit" => AgentEdit { id: AgentId, form: AgentForm },
+    "agent.fire" => AgentFire { id: AgentId },
+    "agent.stop" => AgentStop { id: AgentId },
+    "agent.clear" => AgentClear { id: AgentId },
+    "agent.message" => AgentMessage { id: AgentId, text: String },
+    "agent.compact" => AgentCompact { id: AgentId, instructions: Option<String> },
+    "printer.list" => PrinterList,
+    "printer.keep" => PrinterKeep { id: FileId, kept: bool },
+    "printer.delete" => PrinterDelete { id: FileId },
+    "ticket.list" => TicketList { status: Option<TicketStatus> },
+    "ticket.delete" => TicketDelete { id: TicketId },
+    "mail.archive" => MailArchive { id: MailId, archived: bool },
+    "mail.delete" => MailDelete { id: MailId },
+    "settings.get" => SettingsGet,
+    "settings.set" => SettingsSet { theme: Option<String>, sounds: Option<bool> },
 }
 
 #[derive(Deserialize)]
@@ -40,6 +107,7 @@ pub enum Recipient {
 }
 
 pub enum Action {
+    Control(Control),
     TodoList(TodoFilter),
     TodoChange(TodoChange, TodoFiles),
     MailList,
@@ -155,7 +223,7 @@ fn read_action(kind: &str, message: &Value) -> Option<Action> {
                 }
             }
         }
-        _ => return None,
+        _ => Action::Control(Control::deserialize(message).ok()?),
     })
 }
 
@@ -169,19 +237,34 @@ pub(super) fn accept_action(
     if let Some(nonce) = nonce {
         response["nonce"] = json!(nonce);
     }
-    let parsed = line(message, "path", 4096).zip(read_action(kind, message));
-    let Some((path, action)) = parsed else {
-        response["status"] = json!("failed");
-        response["error"] = json!(ERROR_INVALID);
-        return response;
+    let Some(action) = read_action(kind, message) else {
+        return invalid(response);
     };
-    let path = Path::new(path);
-    let Some(floor) = host.floors().into_iter().find(|floor| floor.path == path) else {
-        response["status"] = json!("closed");
-        return response;
+    let created = matches!(
+        action,
+        Action::MailSend { .. }
+            | Action::Control(Control::CommandCreate { .. } | Control::AgentHire { .. })
+    );
+    let (result, office) = match action {
+        Action::Control(control @ (Control::SettingsGet | Control::SettingsSet { .. })) => {
+            (host.settings(control), None)
+        }
+        action => {
+            let Some(path) = line(message, "path", 4096) else {
+                return invalid(response);
+            };
+            let path = Path::new(path);
+            let Some(floor) = host.floors().into_iter().find(|floor| floor.path == path) else {
+                response["status"] = json!("closed");
+                return response;
+            };
+            (
+                host.action(floor.id, action),
+                Some(office_name(&floor.path)),
+            )
+        }
     };
-    let created = matches!(action, Action::MailSend { .. });
-    match host.action(floor.id, action) {
+    match result {
         Ok(fields) => {
             if let Some(result) = fields.as_object() {
                 for (name, value) in result {
@@ -189,13 +272,21 @@ pub(super) fn accept_action(
                 }
             }
             response["status"] = json!(if created { "created" } else { "ok" });
-            response["office"] = json!(office_name(&floor.path));
+            if let Some(office) = office {
+                response["office"] = json!(office);
+            }
         }
         Err(error) => {
             response["status"] = json!("failed");
             response["error"] = json!(error);
         }
     }
+    response
+}
+
+fn invalid(mut response: Value) -> Value {
+    response["status"] = json!("failed");
+    response["error"] = json!(ERROR_INVALID);
     response
 }
 

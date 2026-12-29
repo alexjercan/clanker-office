@@ -2,6 +2,7 @@
 
 mod agent;
 mod away;
+mod bridge_control;
 mod command;
 mod copies;
 mod files;

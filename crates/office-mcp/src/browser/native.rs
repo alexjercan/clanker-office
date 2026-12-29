@@ -10,7 +10,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use super::{
-    ADDRESS_FILE, Address, CHROMIUM_ORIGIN, FIREFOX_ID, TOKEN_LENGTH, hello, key, write_frame,
+    ADDRESS_FILE, Address, CHROMIUM_ORIGIN, FIREFOX_ID, FRAME_MAX, TOKEN_LENGTH, hello, key,
+    read_frame, write_frame,
 };
 
 const NOT_RUNNING: &str = "The Office is not running. Start it and try again.";
@@ -56,6 +57,26 @@ async fn relay(from: &mut (impl AsyncRead + Unpin), to: &mut (impl AsyncWrite + 
     }
 }
 
+/// Forward browser frames without granting access to the direct TCP controls.
+async fn relay_browser(from: &mut (impl AsyncRead + Unpin), to: &mut (impl AsyncWrite + Unpin)) {
+    while let Ok(Some(frame)) = read_frame(from, FRAME_MAX).await {
+        let message: serde_json::Value = serde_json::from_slice(&frame).unwrap_or_default();
+        if message[key::TYPE]
+            .as_str()
+            .is_some_and(super::push::is_control)
+        {
+            return;
+        }
+        let length = u32::try_from(frame.len()).expect("frame limit fits in u32");
+        if to.write_all(&length.to_le_bytes()).await.is_err()
+            || to.write_all(&frame).await.is_err()
+            || to.flush().await.is_err()
+        {
+            return;
+        }
+    }
+}
+
 /// `arguments` does not have the name of the program.
 pub async fn run(
     arguments: &[OsString],
@@ -75,7 +96,7 @@ pub async fn run(
         Ok(mut app) => {
             let (mut from_app, mut to_app) = app.split();
             tokio::select! {
-                () = relay(&mut input, &mut to_app) => {}
+                () = relay_browser(&mut input, &mut to_app) => {}
                 () = relay(&mut from_app, &mut output) => {}
             }
             ExitCode::SUCCESS

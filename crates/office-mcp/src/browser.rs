@@ -60,7 +60,10 @@ fn state_folder(folders: &Folders) -> Result<StateFolder, StateError> {
 
 /// A frame has its length as a 32-bit little-endian number, and then JSON.
 async fn write_frame(to: &mut (impl AsyncWrite + Unpin), message: &Value) -> io::Result<()> {
-    let text = message.to_string();
+    write_payload(to, &message.to_string()).await
+}
+
+async fn write_payload(to: &mut (impl AsyncWrite + Unpin), text: &str) -> io::Result<()> {
     let length = u32::try_from(text.len())
         .ok()
         .filter(|length| *length as usize <= FRAME_MAX)

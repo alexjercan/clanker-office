@@ -76,11 +76,13 @@ impl FloorView {
 }
 
 /// The hire form and the edit form.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentForm {
     pub name: String,
     pub config: AgentConfig,
     pub avatar: Avatar,
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
     pub parent: Option<AgentId>,
     /// Zero turns automatic compaction off.
     pub compact_threshold: u32,

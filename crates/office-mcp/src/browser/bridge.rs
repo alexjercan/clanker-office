@@ -22,7 +22,7 @@ use super::install::BrowserFolders;
 use super::push::{self, Action, Push, TodoFiles};
 use super::{
     ADDRESS_FILE, Address, FRAME_MAX, HELLO, HELLO_MAX, LOCK_FILE, TOKEN_LENGTH, key, read_frame,
-    state_folder, write_frame,
+    state_folder, write_payload,
 };
 
 const CLIENT_LIMIT: usize = 8;
@@ -91,6 +91,7 @@ pub trait ReviewHost: Send + Sync {
         keep: bool,
     ) -> Result<FileId, String>;
     fn action(&self, floor: FloorId, action: Action) -> Result<Value, String>;
+    fn settings(&self, action: push::Control) -> Result<Value, String>;
     /// Start the microphone with the settings of the user. The channel closes after the last text.
     fn start_speech(&self) -> Result<Speech, String>;
 }
@@ -348,7 +349,13 @@ async fn serve(
     };
     let write = async {
         while let Some(message) = messages.recv().await {
-            if write_frame(&mut output, &message).await.is_err() {
+            let text = message.to_string();
+            let text = if text.len() > FRAME_MAX {
+                oversized_reply(&message).to_string()
+            } else {
+                text
+            };
+            if write_payload(&mut output, &text).await.is_err() {
                 return;
             }
         }
@@ -358,6 +365,18 @@ async fn serve(
         () = write => {}
     }
     let _ = events.send((client, ClientEvent::Closed)).await;
+}
+
+fn oversized_reply(message: &Value) -> Value {
+    let error = "The response exceeds the 12 MiB bridge frame limit.";
+    if message[key::TYPE] != kind::STATUS {
+        return json!({key::TYPE: key::ERROR, key::ERROR: error});
+    }
+    let mut reply = json!({key::TYPE: kind::STATUS, "status": result::FAILED, key::ERROR: error});
+    if let Some(nonce) = message.get("nonce") {
+        reply["nonce"] = nonce.clone();
+    }
+    reply
 }
 
 struct Office {
@@ -386,7 +405,8 @@ impl Office {
         let answer = match (message[key::TYPE].as_str(), nonce) {
             (Some(kind::FLOORS), _) => floors(self.host.as_ref()),
             (Some(action), valid)
-                if push::is_action(action) && (supplied.is_none() || valid.is_some()) =>
+                if push::is_action(action)
+                    && (message.get("nonce").is_none() || valid.is_some()) =>
             {
                 let host = Arc::clone(&self.host);
                 let action = action.to_owned();
