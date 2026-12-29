@@ -22,6 +22,7 @@ use super::refs::Library;
 use super::selection::TextId;
 use super::tags::{self, TagField};
 use super::tickets::ticket_of;
+use super::timeline;
 use super::work::{self, SHOW_WORK};
 use super::{GAP, Ui, columns};
 use crate::input::Key;
@@ -54,6 +55,8 @@ const CHIP_ROWS: usize = 1;
 const TEXT_ROWS: i32 = 6;
 /// The status, the priority and the agent.
 const FACT_ROWS: i32 = 3;
+/// Above the pages. The details begin with the complete title if it needs more.
+const TITLE_ROWS: usize = 2;
 /// The space between two choices.
 const CHOICE_SPACE: f32 = 2.0;
 const NOBODY: &str = "Nobody";
@@ -85,6 +88,8 @@ const ASSIGNED_TO: &str = "Assigned to";
 const TAGS: &str = "Tags";
 /// The text of the open to-do.
 const TEXT: &str = "To-do text";
+const DETAILS: &str = "Details";
+const HISTORY: &str = "History";
 const TITLE_HINT: &str = "What to do";
 /// The box of a row. A click finishes the to-do, or opens it again.
 const MARK: &str = "Mark";
@@ -385,14 +390,24 @@ enum Selector {
     Assignee,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Details,
+    History,
+}
+
 /// What the whiteboard shows. It comes back when the user goes back to the window.
 #[derive(Debug, Default)]
 pub struct View {
     todo: Option<TodoId>,
     list: ListState,
     filter: Filter,
+    /// It stays for the next to-do of the list.
+    page: Page,
     chips: Chips,
     document: Document,
+    history: Scroll,
     gallery: Gallery,
 }
 
@@ -406,6 +421,7 @@ impl View {
             self.todo = todo;
             self.chips = Chips::default();
             self.document = Document::default();
+            self.history = Scroll::default();
         }
     }
 }
@@ -527,6 +543,7 @@ impl Board {
         let is_free = self.can_show(todo);
         if is_free {
             self.show(Some(todo));
+            self.view.page = Page::Details;
             // The filter can hide it.
             self.view.filter = Filter::default();
         }
@@ -1102,7 +1119,50 @@ impl Board {
         {
             *frame.go = Some(Go::Ticket(ticket));
         }
+        let title = &todo.record.title;
+        let width = space.width as i32;
+        let height = ui.text_height(title, width, Some(TITLE_ROWS));
+        let row = take_row(&mut space, height as f32, gap);
+        let color = ui.theme.heading;
+        ui.paragraph(
+            title,
+            (row.x as i32, row.y as i32),
+            width,
+            Some(TITLE_ROWS),
+            color,
+        );
+        let row = take_row(&mut space, button, gap);
+        self.draw_pages(ui, row);
+        if self.view.page == Page::History {
+            let history = &todo.record.history;
+            timeline::draw(ui, place.view, history, space, &mut self.view.history);
+        } else {
+            self.draw_details(ui, todo, space, frame);
+        }
+        self.draw_buttons(ui, tree, todo, buttons, frame);
+    }
 
+    fn draw_pages(&mut self, ui: &mut Ui, row: Rect) {
+        let gap = GAP as f32;
+        let width = ((row.width - gap) / 2.0).trunc();
+        let pages = [(Page::Details, DETAILS), (Page::History, HISTORY)];
+        let mut x = row.x;
+        for (page, label) in pages {
+            let kind = if self.view.page == page {
+                ButtonKind::Primary
+            } else {
+                ButtonKind::Plain
+            };
+            if ui.button(label, "", Rect { x, width, ..row }, true, kind) {
+                self.view.page = page;
+            }
+            x += width + gap;
+        }
+    }
+
+    /// The files, the facts and the text.
+    fn draw_details(&mut self, ui: &mut Ui, todo: &Todo, mut space: Rect, frame: &mut Frame) {
+        let place = frame.place;
         let attachments = attachments(place, todo);
         let paths = attachments.iter().map(|file| file.path.as_path());
         self.view.gallery.show(paths, ui.clock.elapsed);
@@ -1147,7 +1207,6 @@ impl Board {
         if let Some(index) = chip.or(clicked) {
             *frame.go = Some(Go::File(attachments[index].file));
         }
-        self.draw_buttons(ui, tree, todo, buttons, frame);
     }
 
     fn draw_buttons(
@@ -1218,22 +1277,30 @@ fn fact_indent(ui: &Ui) -> i32 {
     (columns(ASSIGNED_TO) + 1) * ui.cell
 }
 
-/// The height of the title, the facts and the tags of a to-do, with the space below them.
+/// The complete title, if the rows above the pages cut it.
+fn long_title<'a>(ui: &Ui, todo: &'a Todo, width: i32) -> Option<&'a str> {
+    let title = todo.record.title.as_str();
+    (ui.row_count(title, width) > TITLE_ROWS as i32).then_some(title)
+}
+
+/// The height of a long title, the facts and the tags of a to-do, with the space below them.
 fn head_height(ui: &Ui, todo: &Todo, width: i32) -> i32 {
     let record = &todo.record;
-    let title = ui.text_height(&record.title, width, None);
+    let title = long_title(ui, todo, width);
+    let title = title.map_or(0, |title| ui.text_height(title, width, None) + GAP);
     let tags = tags::all_height(ui, &record.tags, width - fact_indent(ui));
-    title + GAP + FACT_ROWS * ui.line + tags + GAP
+    title + FACT_ROWS * ui.line + tags + GAP
 }
 
 fn draw_head(ui: &mut Ui, place: &Place, todo: &Todo, mut space: Rect) {
     let record = &todo.record;
     let width = space.width as i32;
-    let height = ui.text_height(&record.title, width, None) as f32;
-    let title = take_row(&mut space, height, GAP as f32);
-    let color = ui.theme.heading;
-    let at = (title.x as i32, title.y as i32);
-    ui.paragraph(&record.title, at, width, None, color);
+    if let Some(title) = long_title(ui, todo, width) {
+        let height = ui.text_height(title, width, None) as f32;
+        let row = take_row(&mut space, height, GAP as f32);
+        let color = ui.theme.heading;
+        ui.paragraph(title, (row.x as i32, row.y as i32), width, None, color);
+    }
 
     let indent = fact_indent(ui) as f32;
     let mut fact = |ui: &mut Ui, label: &str| {

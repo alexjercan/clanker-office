@@ -1,14 +1,21 @@
 //! The scenes of the whiteboard.
 
+use std::sync::Arc;
+
 use office_app::input::Key;
 use office_core::api::FloorApi;
-use office_core::ids::TodoId;
-use office_core::todo::{TodoChange, TodoFields, TodoForm, TodoPriority, TodoStatus, TodoTarget};
+use office_core::ids::{FileId, TicketId, TodoId};
+use office_core::mail::{MailAuthor, MailForm};
+use office_core::ticket::{Attachment, TicketSource};
+use office_core::todo::{
+    TodoAssignee, TodoChange, TodoEvent, TodoEventKind, TodoFields, TodoForm, TodoPriority,
+    TodoStatus, TodoTarget,
+};
 
-use crate::common::{Task, todos};
+use crate::common::{Task, agent_id, todos};
 use crate::computer::themes;
 use crate::scenes::{Scene, Stage, Stand, Step, lounge, rest, scene};
-use crate::tickets::{app_window, bytes};
+use crate::tickets::{MINUTE, NOON, app_window, bytes};
 
 const BOARD: (f32, f32) = (320.0, 32.0);
 const ROW: &str = "To-do";
@@ -356,6 +363,117 @@ fn text_small(stage: &mut Stage) {
     stage.steps.push(Step::Resize(640, 360));
 }
 
+/// What happened to a to-do from its ticket to the approval.
+fn history(stage: &mut Stage) {
+    text(stage);
+    let source = TicketSource::user();
+    let title = "A click does nothing";
+    stage.ticket(-250, title, "", Vec::new(), source);
+    let form = MailForm {
+        body: "Only on Windows, or on Linux too?".into(),
+        ..MailForm::default()
+    };
+    let subject = "Which systems?";
+    let mail = stage.floor.mail(2, None, subject, form, NOON - 40 * MINUTE);
+    let agent = |id, name: &str| MailAuthor::Agent {
+        id: agent_id(id),
+        name: name.into(),
+    };
+    let (ada, bob) = (agent(1, "Ada"), agent(2, "Bob"));
+    let file = |name: &str, id| Attachment {
+        name: name.into(),
+        file: FileId::new(id).unwrap(),
+    };
+    let status = |from, to| StatusChanged { from, to };
+    use TodoEventKind::*;
+    use TodoStatus::{Completed, InProgress, Pending};
+    let morning = -4 * 60;
+    let events = [
+        (morning, &ada, Created),
+        (
+            morning,
+            &ada,
+            TicketLinked {
+                ticket: TicketId::new(1).unwrap(),
+            },
+        ),
+        (
+            morning + 1,
+            &MailAuthor::User,
+            PriorityChanged {
+                from: TodoPriority::Normal,
+                to: TodoPriority::Urgent,
+            },
+        ),
+        (
+            morning + 5,
+            &ada,
+            AssignmentChanged {
+                from: None,
+                to: Some(TodoAssignee {
+                    id: agent_id(2),
+                    name: "Bob".into(),
+                }),
+            },
+        ),
+        (-60, &bob, status(Pending, InProgress)),
+        (-60, &bob, WorkStarted),
+        (
+            -45,
+            &bob,
+            FileAttached {
+                attachment: file("before.png", 1),
+            },
+        ),
+        (
+            -44,
+            &bob,
+            FileDetached {
+                attachment: file("screenshot-of-the-old-window.png", 99),
+            },
+        ),
+        (
+            -40,
+            &bob,
+            MailSent {
+                mail,
+                subject: subject.into(),
+            },
+        ),
+        (-20, &bob, WorkSubmitted),
+        (-12, &ada, WorkSentBack),
+        (-8, &bob, WorkSubmitted),
+        (-2, &MailAuthor::User, status(InProgress, Completed)),
+        (-2, &MailAuthor::User, WorkApproved),
+    ];
+    let events = events.map(|(minutes, author, kind)| TodoEvent {
+        at: NOON + minutes * MINUTE,
+        author: author.clone(),
+        kind,
+    });
+    stage.floor.change(|view| {
+        let todo = TodoId::new(7).unwrap();
+        Arc::make_mut(&mut view.todos).record_events(todo, events);
+    });
+    stage.press("History");
+}
+
+fn history_top(stage: &mut Stage) {
+    history(stage);
+    stage.hover("To-do history", "");
+    stage.steps.push(Step::Wheel(30.0));
+}
+
+fn history_small(stage: &mut Stage) {
+    history(stage);
+    stage.steps.push(Step::Resize(640, 360));
+}
+
+fn history_empty(stage: &mut Stage) {
+    tagged(stage);
+    stage.press("History");
+}
+
 fn edit_text(stage: &mut Stage) {
     text(stage);
     stage.press(EDIT);
@@ -413,6 +531,10 @@ pub const TAG_SCENES: &[Scene] = themes! {
     "v2-whiteboard-text", text, TEAM;
     "v2-whiteboard-text-end", text_end, TEAM;
     "v2-whiteboard-small-text", text_small, TEAM;
+    "v2-whiteboard-history", history, TEAM;
+    "v2-whiteboard-history-top", history_top, TEAM;
+    "v2-whiteboard-history-empty", history_empty, TEAM;
+    "v2-whiteboard-small-history", history_small, TEAM;
     "v2-whiteboard-edit", edit_text, TEAM;
     "v2-whiteboard-edit-preview", edit_preview, TEAM;
     "v2-whiteboard-small-edit", edit_small, TEAM;

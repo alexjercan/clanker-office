@@ -746,7 +746,7 @@ Computer of an away employee.
 
 ## 3. Whiteboard
 
-Source: `ui/todos.rs`, `ui/tags.rs` and `ui/composer.rs`. Case label: "WHITEBOARD". Screen: 148 x 30
+Source: `ui/todos.rs`, `ui/timeline.rs`, `ui/tags.rs` and `ui/composer.rs`. Case label: "WHITEBOARD". Screen: 148 x 30
 cells. The other prop windows have 116 x 27. X, Escape, or a click outside closes it. If another window
 opened it, see [14. Way back](#14-way-back).
 
@@ -754,7 +754,7 @@ opened it, see [14. Way back](#14-way-back).
 new in v2. The pictures `whiteboard-*.png` of the C app show the old window. This command draws the new states:
 
 ```sh
-nix develop .#ci --command tools/capture.sh v2-whiteboard-text-warm-amber v2-whiteboard-edit-warm-amber v2-whiteboard-filter-open-warm-amber
+nix develop .#ci --command tools/capture.sh v2-whiteboard-text-warm-amber v2-whiteboard-history-warm-amber v2-whiteboard-edit-warm-amber v2-whiteboard-filter-open-warm-amber
 ```
 
 Hierarchy with all status marks, and the selected to-do.
@@ -791,16 +791,40 @@ on the mark changes the to-do to completed or back. A click on the row shows the
 
 The right side shows the selected to-do:
 
-- "To-do #N", and "Show ticket" if it is a to-do of a ticket. Below is the title in `heading`.
+- "To-do #N", and "Show ticket" if it is a to-do of a ticket. Below is the title in `heading`, on at most
+  two lines.
+- The pages Details and History, as two buttons. The open one is primary. The page stays when the user
+  selects another to-do. A link from another window opens Details.
+- "Delete...", "Show work", "Add subtask" and Edit, on both pages.
+
+Details:
+
+- The attached files as buttons, as in a ticket. A click opens the Printer at that file.
+- The complete title, only if it needs more than two lines.
 - The facts: Status with its mark, Priority, "Assigned to" with the name or "Nobody", and Tags. Without
   tags there is no such row.
 - The description as a document, with chips for the numbers of entries (see [9.9 References](#99-references)),
   pictures, links to the attached files, and a selection of the text with the mouse. It scrolls.
-- The attached files as buttons, as in a ticket. A click opens the Printer at that file.
-- "Delete...", "Show work", "Add subtask" and Edit.
 
-If the description has no space for 6 rows below the facts, for example at 640 x 360, the title and the
-facts scroll with it.
+If the description has no space for 6 rows below the facts, for example at 640 x 360, the facts scroll
+with it.
+
+History has one entry for each event, the oldest first. The end is visible until the user scrolls up.
+An entry has the time of today or the date in `muted`, and then who did what:
+
+| Event | Text after the name, or after "You" |
+| --- | --- |
+| Creation, ticket | "created it", "linked it to" and the ticket |
+| Status, priority | "set it to In progress", "set the priority to High" |
+| Assignee | "took it", "gave it to Bob", "took it from Bob", "gave it back" |
+| File | "added" or "removed", and the file |
+| Mail | "sent", and the mail |
+| Work | "started the work", "handed in the work", "sent back the work", "approved the work" |
+
+- A ticket, a file and a mail are chips, as in [9.9 References](#99-references). If the entry is gone,
+  its number and its name are there as text.
+- Long texts continue on the next line. A chip without space begins a new line.
+- A to-do from before this version has "No history yet.".
 
 ### 3.2 Editor
 

@@ -44,6 +44,7 @@ pub mod selection;
 pub mod settings;
 pub mod tags;
 pub mod tickets;
+pub mod timeline;
 pub mod toast;
 pub mod todos;
 pub mod tooltip;

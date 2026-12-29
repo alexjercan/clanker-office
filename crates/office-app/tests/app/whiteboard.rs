@@ -6,16 +6,19 @@ use std::sync::Arc;
 use office_app::input::Key;
 use office_app::ui::refs::REFERENCE;
 use office_core::api::FloorApi;
-use office_core::ids::TodoId;
-use office_core::ticket::NewAttachment;
+use office_core::ids::{FileId, MailId, TicketId, TodoId};
+use office_core::mail::MailAuthor;
+use office_core::ticket::{Attachment, NewAttachment};
 use office_core::todo::{
-    TodoChange, TodoFields, TodoForm, TodoPriority, TodoRecord, TodoStatus, TodoTarget,
+    TodoAssignee, TodoChange, TodoEvent, TodoEventKind, TodoFields, TodoForm, TodoPriority,
+    TodoRecord, TodoStatus, TodoTarget,
 };
 use office_sim::map::PropKind;
 
 use crate::back::{backs, page};
-use crate::common::{FakeFloor, todos};
+use crate::common::{FakeFloor, agent_id, todos};
 use crate::desktop::Desktop;
+use crate::mails::text;
 use crate::tickets::{add, drop_files, files, office};
 
 const CHIP: &str = "Attachment";
@@ -343,4 +346,201 @@ fn a_long_title_and_many_tags_scroll_with_the_text() {
     desktop.sees(&["Line 39"]);
     let edit = desktop.control("Edit", "").unwrap();
     assert!(desktop.control("Delete...", "").unwrap().right() < edit.x);
+}
+
+const HISTORY: &str = "To-do history";
+
+fn agent(number: u32, name: &str) -> MailAuthor {
+    MailAuthor::Agent {
+        id: agent_id(number),
+        name: name.into(),
+    }
+}
+
+/// Add events to to-do #1, one minute apart from noon on.
+fn happen(floor: &FakeFloor, events: Vec<(MailAuthor, TodoEventKind)>) {
+    floor.change(|view| {
+        let events = events.into_iter().zip(0..);
+        let events = events.map(|((author, kind), minute)| TodoEvent {
+            at: 43_200 + 60 * minute,
+            author,
+            kind,
+        });
+        Arc::make_mut(&mut view.todos).record_events(id(1), events);
+    });
+}
+
+#[test]
+fn a_todo_without_a_history_says_so() {
+    let floor = plan();
+    let mut desktop = open(&floor, "Paint the wall");
+    assert!(!desktop.shows("No history yet."));
+    desktop.press("History", "");
+    desktop.sees(&["To-do #1", "Paint the wall", "No history yet."]);
+    assert!(!desktop.shows("Assigned to") && !desktop.offers("To-do text"));
+    // The page stays for the next to-do of the list.
+    desktop.press(TODO, "Buy paint");
+    desktop.sees(&["To-do #2", "No history yet."]);
+    desktop.press("Details", "");
+    desktop.sees(&["Assigned to Nobody"]);
+    assert!(!desktop.shows("No history yet."));
+}
+
+#[test]
+fn the_history_tells_what_happened_with_chips_that_open() {
+    let (_folder, [_, notes, _]) = files();
+    let floor = plan();
+    add(&floor, "Colors");
+    describe(&floor, &[&notes]);
+    let mail = floor.mail(1, None, "Which blue?", text("Light or dark?"), 43_200);
+    let attachment = record(&floor, 1).files[0].clone();
+    let gone = Attachment {
+        name: "old.png".into(),
+        file: FileId::new(99).unwrap(),
+    };
+    let bob = TodoAssignee {
+        id: agent_id(2),
+        name: "Bob".into(),
+    };
+    let (ada, by_bob) = (agent(1, "Ada"), agent(2, "Bob"));
+    let ticket = TicketId::new(1).unwrap();
+    use TodoEventKind::*;
+    happen(
+        &floor,
+        vec![
+            (ada.clone(), Created),
+            (ada.clone(), TicketLinked { ticket }),
+            (
+                ada.clone(),
+                AssignmentChanged {
+                    from: None,
+                    to: Some(bob.clone()),
+                },
+            ),
+            (
+                by_bob.clone(),
+                AssignmentChanged {
+                    from: None,
+                    to: Some(bob.clone()),
+                },
+            ),
+            (
+                MailAuthor::User,
+                AssignmentChanged {
+                    from: Some(bob),
+                    to: None,
+                },
+            ),
+            (
+                by_bob.clone(),
+                StatusChanged {
+                    from: TodoStatus::Pending,
+                    to: TodoStatus::InProgress,
+                },
+            ),
+            (
+                MailAuthor::User,
+                PriorityChanged {
+                    from: TodoPriority::Normal,
+                    to: TodoPriority::High,
+                },
+            ),
+            (by_bob.clone(), FileAttached { attachment }),
+            (by_bob.clone(), FileDetached { attachment: gone }),
+            (
+                ada.clone(),
+                MailSent {
+                    mail,
+                    subject: "Which blue?".into(),
+                },
+            ),
+            (by_bob.clone(), WorkStarted),
+            (by_bob, WorkSubmitted),
+            (ada, WorkSentBack),
+            (MailAuthor::User, WorkApproved),
+        ],
+    );
+    let mut desktop = open(&floor, "Paint the wall");
+    desktop.press("History", "");
+    // The end is visible first.
+    desktop.sees(&["12:13", "You approved the work"]);
+    assert!(!desktop.shows("Ada created it"));
+    let area = desktop.control(HISTORY, "").unwrap();
+    desktop.wheel(area.center(), 99.0);
+    desktop.sees(&[
+        "12:00",
+        "Ada created it",
+        "Ada linked it to",
+        "Ada gave it to Bob",
+        "Bob took it",
+        "You took it from Bob",
+        "Bob set it to In progress",
+        "You set the priority to High",
+        "Bob added",
+        // The file is gone from the Printer, so its name is there and no chip.
+        "Bob removed File #99 old.png",
+        "Ada sent",
+    ]);
+    let chips = [
+        ("Ticket #1", "tickets"),
+        ("File #1", "printer"),
+        ("Mail #1", "mail"),
+    ];
+    assert_eq!(desktop.items(REFERENCE), chips.map(|(label, _)| label));
+    for (label, window) in chips {
+        desktop.press(REFERENCE, label);
+        assert_eq!(
+            (page(&desktop), backs(&desktop)),
+            (window, vec!["< Whiteboard"])
+        );
+        desktop.press("< Whiteboard", "");
+        // The same place of the page is open again.
+        desktop.sees(&["To-do #1", "Ada created it"]);
+    }
+    desktop.wheel(area.center(), -99.0);
+    desktop.sees(&[
+        "Bob started the work",
+        "Bob handed in the work",
+        "Ada sent back the work",
+        "You approved the work",
+    ]);
+    // On the next day, the entries have the date.
+    desktop.now += 24 * 60 * 60;
+    desktop.frame();
+    desktop.sees(&["Jan 01"]);
+    assert!(!desktop.shows("12:13"));
+}
+
+#[test]
+fn a_long_history_fits_in_a_small_window_and_begins_at_its_end() {
+    let floor = plan();
+    let title = "A long title with many words ".repeat(8);
+    let fields = TodoFields {
+        title: Some(title.trim().to_owned()),
+        ..TodoFields::default()
+    };
+    update(&floor, 1, fields);
+    let subject = "A long subject that needs more than one row of the history";
+    let mail = MailId::new(77).unwrap();
+    let mut events = vec![(agent(1, "Ada"), TodoEventKind::Created)];
+    events.extend((0..30).map(|_| {
+        let subject = subject.to_owned();
+        (agent(1, "Ada"), TodoEventKind::MailSent { mail, subject })
+    }));
+    events.push((MailAuthor::User, TodoEventKind::WorkApproved));
+    happen(&floor, events);
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open(&PropKind::Whiteboard);
+    desktop.size = (640, 360);
+    desktop.frame();
+    desktop.press(TODO, title.trim());
+    desktop.press("History", "");
+    desktop.sees(&["You approved the work", "of the history"]);
+    assert!(!desktop.shows("Ada created it"));
+    let area = desktop.control(HISTORY, "").unwrap();
+    let edit = desktop.control("Edit", "").unwrap();
+    assert!(area.height >= 60.0 && area.bottom() < edit.y, "{area:?}");
+    desktop.wheel(area.center(), 99.0);
+    desktop.sees(&["12:00", "Ada created it"]);
+    assert!(!desktop.shows("You approved the work"));
 }
