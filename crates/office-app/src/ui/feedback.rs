@@ -196,7 +196,7 @@ impl Feedback {
                 );
                 return;
             }
-            Content::Text(_) | Content::Sound(_) => return,
+            Content::Text(_) | Content::Sound(_) | Content::Video(_) => return,
         };
         let (width, height) = (pixels.width as f32, pixels.height as f32);
         let scale = (inside.width / width).min(inside.height / height).max(0.0);

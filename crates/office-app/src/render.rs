@@ -68,6 +68,12 @@ struct Light {
     shown: Option<LightLayer>,
 }
 
+struct PixelTexture {
+    texture: Option<Texture2D>,
+    version: u64,
+    dimensions: (u32, u32),
+}
+
 pub struct Renderer {
     sheets: BTreeMap<Sheet, Texture2D>,
     font_path: PathBuf,
@@ -75,7 +81,7 @@ pub struct Renderer {
     light: Light,
     files: HashMap<PathBuf, File>,
     /// The images of the canvas by their number. `None` if the graphics card has no place.
-    images: HashMap<u64, Option<Texture2D>>,
+    images: HashMap<u64, PixelTexture>,
     sender: Sender<FileResult>,
     receiver: Receiver<FileResult>,
 }
@@ -273,9 +279,27 @@ impl Renderer {
                     target,
                     ..
                 } => {
-                    let known = self.images.remove(&pixels.id);
-                    let texture = known.unwrap_or_else(|| load_image(window, thread, pixels));
-                    if let Some(texture) = &texture {
+                    let dimensions = (pixels.width, pixels.height);
+                    let entry = images.entry(pixels.id).or_insert_with(|| {
+                        self.images
+                            .remove(&pixels.id)
+                            .filter(|known| known.dimensions == dimensions)
+                            .unwrap_or_else(|| PixelTexture {
+                                texture: load_image(window, thread, pixels),
+                                version: pixels.version,
+                                dimensions,
+                            })
+                    });
+                    if entry.version != pixels.version {
+                        if let Some(texture) = &mut entry.texture
+                            && let Err(error) = texture.update_texture(&pixels.rgba)
+                        {
+                            eprintln!("office: {error}");
+                            entry.texture = None;
+                        }
+                        entry.version = pixels.version;
+                    }
+                    if let Some(texture) = &entry.texture {
                         // The user zooms in to see the pixels.
                         let filter = if target.width >= PIXEL_ZOOM * source.width {
                             TextureFilter::TEXTURE_FILTER_POINT
@@ -284,7 +308,6 @@ impl Renderer {
                         };
                         texture.set_texture_filter(thread, filter);
                     }
-                    images.insert(pixels.id, texture);
                 }
                 Draw::Stamp(stamp) => {
                     // The same file has the text of the window, so it is there.
@@ -472,9 +495,13 @@ impl Renderer {
                 Some(File::Failed) => return missing(target, area),
                 Some(File::Loading) | None => return,
             },
-            Picture::Pixels(pixels) => match self.images.get(&pixels.id) {
-                Some(Some(texture)) => (texture, source),
-                Some(None) | None => return missing(target, area),
+            Picture::Pixels(pixels) => match self
+                .images
+                .get(&pixels.id)
+                .and_then(|entry| entry.texture.as_ref())
+            {
+                Some(texture) => (texture, source),
+                None => return missing(target, area),
             },
         };
         target.draw_texture_pro(

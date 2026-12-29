@@ -746,7 +746,10 @@ fn draw_preview(
             viewers.player.draw(ui, &view.path, wave, area);
             return false;
         }
-        Some(Content::Image(pixels)) => {
+        Some(
+            Content::Image(pixels)
+            | Content::Video(crate::video::VideoPreview { poster: pixels, .. }),
+        ) => {
             ui.sunken(area, false);
             let (width, height) = (pixels.width as f32, pixels.height as f32);
             let scale = ui
@@ -762,16 +765,22 @@ fn draw_preview(
                 high,
             );
             image_viewer::draw_pixels(ui, pixels, target);
-            return ui.is_clicked(image_viewer::IMAGE, "", target);
+            return matches!(preview.map(|it| &it.content), Some(Content::Image(_)))
+                && ui.is_clicked(image_viewer::IMAGE, "", target);
         }
     };
     ui.sunken(area, false);
-    let row = Rect {
-        height: ui.line as f32,
-        ..inside
-    };
     let color = ui.theme.muted;
-    ui.label(note, row, color);
+    let rows = (inside.height as i32 / ui.line).max(0) as usize;
+    if rows > 0 {
+        ui.paragraph(
+            note,
+            (inside.x as i32, inside.y as i32),
+            inside.width as i32,
+            Some(rows),
+            color,
+        );
+    }
     false
 }
 

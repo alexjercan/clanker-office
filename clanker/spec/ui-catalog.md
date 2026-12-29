@@ -993,6 +993,9 @@ The right side has the name, the facts, the preview and the buttons.
 - A sound with a problem: "Could not decode sound.", "Sound exceeds the preview size
   limit.", or, for example for a WAV with 8 bits, "No preview available for this sound
   format." A problem with the audio device is a notice.
+- A supported video shows its first frame and its original dimensions. Video previews require
+  `ffmpeg` and `ffprobe` on PATH. Open can play a video externally, including if Office
+  cannot decode it.
 - Other kinds, also FLAC, M4A and OPUS: "No preview available for this file type."
 - No copy: "File missing or inaccessible.", and Open is disabled.
 

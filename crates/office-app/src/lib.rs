@@ -17,6 +17,7 @@ pub mod start;
 pub mod ticket_printer;
 pub mod tool;
 pub mod ui;
+pub mod video;
 pub mod wave;
 pub mod window;
 pub mod windows;

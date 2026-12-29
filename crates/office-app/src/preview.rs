@@ -14,6 +14,7 @@ use std::time::SystemTime;
 
 use image::{ImageError, ImageFormat, ImageReader, RgbaImage};
 
+use crate::video::{self, VideoPreview};
 use crate::wave::Wave;
 
 /// The viewer shows the start of a longer text, and tells the user.
@@ -176,6 +177,7 @@ impl FileKind {
 pub struct Pixels {
     /// No two images have the same number.
     pub id: u64,
+    pub version: u64,
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
@@ -186,6 +188,7 @@ impl Pixels {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
+            version: 0,
             width,
             height,
             rgba,
@@ -201,7 +204,7 @@ impl fmt::Debug for Pixels {
 
 impl PartialEq for Pixels {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
+        self.id == other.id && self.version == other.version
     }
 }
 
@@ -209,6 +212,7 @@ impl PartialEq for Pixels {
 pub enum Content {
     Text(String),
     Image(Arc<Pixels>),
+    Video(VideoPreview),
     Sound(Wave),
     /// Why there is nothing to see.
     Note(&'static str),
@@ -337,7 +341,15 @@ fn load(path: &Path, known: Option<Identity>, side: u32) -> Loaded {
     }
     let preview = match classify(path).1 {
         Shows::Nothing => Preview::note(Some(size), NO_PREVIEW),
-        Shows::Video => Preview::note(Some(size), NO_PREVIEW),
+        Shows::Video => match video::probe(path, side.min(SHOWN_SIDE)) {
+            Ok(video) => Preview {
+                size: Some(size),
+                dimensions: Some((video.width, video.height)),
+                truncated: false,
+                content: Content::Video(video),
+            },
+            Err(note) => Preview::note(Some(size), note),
+        },
         Shows::Text => read_text(file, size),
         Shows::Image => read_image(file, size, side),
         Shows::Sound => read_sound(file, path, size),
@@ -572,7 +584,10 @@ mod tests {
         assert_eq!(note(&write("b.txt", b"One\0two")), BINARY);
         assert_eq!(note(&write("c.txt", &[0xff, 0xfe])), BINARY);
         assert_eq!(note(&write("d.pdf", b"PDF")), NO_PREVIEW);
-        assert_eq!(note(&write("e.mp4", b"")), NO_PREVIEW);
+        assert!(matches!(
+            note(&write("e.mp4", b"")),
+            video::NEEDS_FFMPEG | video::BAD_VIDEO
+        ));
         assert_eq!(note(&write("f.png", b"no image")), BAD_IMAGE);
         assert_eq!(note(&write("g.opus", b"")), NO_PREVIEW);
         let large = folder.path().join("large.wav");
