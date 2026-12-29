@@ -34,9 +34,10 @@ itself continues the work.
 tools/check.sh
 ```
 
-It runs all builds, the tests on Linux and in Wine, the package tests and the pictures. It uses all
-cores, so only one agent runs it at a time, on the server rack. During the work, run only the tests
-of your crate.
+It runs the format, Clippy, the build and at most 100 tests, only for Linux. Only one agent runs it at
+a time, on the server rack. During the work, run only the tests of your crate. Windows, the packages,
+all tests and all pictures are for CI and releases: `tools/check.sh --full`. See
+[development.md](development.md).
 
 - The pictures of the C version are the reference. Many pictures are different on purpose, because the
   user changed the design: the computer of an agent, the Whiteboard, the Coffee Table, the settings

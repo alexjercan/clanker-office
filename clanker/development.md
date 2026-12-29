@@ -36,19 +36,34 @@ nix flake update nixpkgs-clis
 
 ## Checks
 
-This runs all checks: builds, tests on Linux and in Wine, packages and pictures. It takes about six
-minutes and uses all cores, so run only one at a time. The logs go to `target/check`:
+For a change and for a review, use Linux only: the format, Clippy, the tests of the changed code, and
+then this script. It runs the format, Clippy, the build and the tests of `tools/smoke_tests.txt`, one
+after the other and with a low priority. The logs go to `target/check`:
 
 ```fish
 tools/check.sh
 ```
+
+The list has at most 100 tests, about a tenth of all. Each name must run one time, or the script
+fails. If you rename or remove a test of the list, change the list too. Add a test only if it checks a
+main function that no other test of the list checks.
+
+This runs all checks: all tests on Linux and in Wine, the packages for Linux and Windows, the AppImage,
+and all pictures. It is for CI and for a release. Run it on your computer only to repair a failure of
+CI or to make a release. It takes about six minutes and uses all cores:
+
+```fish
+tools/check.sh --full
+```
+
+Run only one `tools/check.sh` at a time.
 
 For a single part, use the commands below. The `ci` shell draws without a graphics card.
 
 ```fish
 nix develop .#ci --command cargo fmt --all --check
 nix develop .#ci --command cargo clippy --workspace --all-targets -- -D warnings
-nix develop .#ci --command cargo test --workspace
+nix develop .#ci --command cargo test -p office-sim
 ```
 
 The tests use fake CLIs and private folders. They do not start the CLIs of the user and do not

@@ -75,3 +75,8 @@ a task says something else, stop and ask the user. Do not choose one yourself.
 - `flake.nix` uses `flake-parts` and `rust-flake`.
 - Commits have no AI attribution and no co-author lines. Never push without a request.
 - Dictation, browser review and the Work tab must also work on Windows.
+- Checks on the computer of the user are for Linux only: the format, Clippy, the tests of the changed
+  code, and `tools/check.sh` with at most 100 tests.
+- Windows, Wine, the AppImage, all tests and all pictures are for CI and releases
+  (`tools/check.sh --full`). Do not run them locally, except to repair a failure of CI or to make a
+  release.

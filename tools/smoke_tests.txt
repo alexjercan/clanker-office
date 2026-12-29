@@ -1,0 +1,112 @@
+# The tests that tools/check.sh runs on the computer of a developer: one name on each line, at most
+# 100. Each name must be in one test program only. CI and a release run all tests.
+
+# office-core
+agent::tests::the_first_matching_state_wins
+content::tests::the_packaged_content_is_valid
+credential::tests::a_token_between_other_bytes_is_hidden
+floor::tests::a_floor_round_trips
+harness::tests::configurations_are_checked
+mail::tests::a_chain_goes_to_the_user_and_back
+printer::tests::a_file_without_a_use_goes_after_a_day
+question::tests::answers_become_a_prompt_in_option_order
+repair::tests::a_valid_file_stays_the_same
+repair::tests::small_damage_keeps_the_agents
+resume::tests::floors_can_be_updated_and_consumed_independently
+settings::tests::the_look_has_plain_files
+state::tests::files_and_folders_are_private
+state::tests::only_one_owner_has_the_lock
+theme::tests::the_packaged_themes_are_valid
+ticket::tests::the_todos_decide_when_a_ticket_is_done
+todo::tests::claims_need_an_open_leaf
+todo::tests::progress_counts_leaves
+transcript::tests::running_records_are_unfinished_after_a_restart
+work::tests::a_comment_finds_its_line_again
+
+# office-sim
+light::tests::the_light_never_jumps
+each_cue_has_its_own_file
+the_room_makes_a_sound_for_each_change
+a_thing_moves_once_and_rests_again
+every_room_has_all_furniture
+every_spot_is_free_and_reachable
+no_two_props_are_on_the_same_tile
+errands_run_in_order
+nobody_shares_a_place_on_any_floor
+two_floors_with_equal_ids_do_not_mix
+
+# office-machines
+config::tests::errors_name_the_field
+trust::tests::the_hash_covers_all_that_runs
+a_revoke_counts_before_it_is_saved
+nothing_starts_without_an_approval
+secret_values_stay_hidden
+
+# office-harnesses
+protocol::tests::acp_checks_the_order_of_the_answers
+protocol::tests::claude_counts_only_its_main_messages
+protocol::tests::codex_ignores_other_threads_and_turns
+voice::tests::a_dictation_sends_all_samples_of_the_device
+a_signed_in_account_has_its_quotas
+a_cancelled_turn_keeps_the_session
+a_saved_session_opens_again
+a_turn_streams_text_and_reports_the_usage
+the_commands_are_exact
+
+# office-mcp
+browser::comment::tests::a_comment_becomes_a_ticket
+http::tests::each_wrong_request_has_its_status
+a_client_without_the_token_gets_nothing
+a_comment_makes_one_ticket
+the_scripts_of_the_extension_work
+json_rpc_errors_have_their_code
+the_core_tools_work
+the_work_tools_check_their_arguments
+
+# office-engine
+copies::repository_tests::an_approval_never_touches_changes_of_the_user
+copies::repository_tests::work_goes_from_its_copy_into_the_project
+rack_queue::tests::exclusive_waiting_for_a_service_does_not_block_other_floors
+two_floors_with_equal_agent_ids_do_not_mix
+all_harnesses_start_run_a_turn_and_resume
+a_question_frees_the_lead_and_the_answer_brings_the_ticket_back
+an_agent_presents_a_file_and_the_original_can_go
+live_turns_survive_shutdown_and_are_consumed_after_recovery
+agents_have_no_tool_for_the_repository
+sync_does_not_overwrite_local_changes
+no_transcript_log_state_file_or_error_has_a_credential
+models_and_voice_settings_stay_after_a_restart
+a_message_and_a_to_do_wake_an_agent
+a_damaged_floor_file_names_the_field_and_the_repair_keeps_a_copy
+a_browser_comment_becomes_a_ticket_and_its_to_dos_end_it
+background_jobs_run_report_and_keep_the_complete_output
+to_do_tools_change_the_list_and_the_change_is_on_the_disk
+a_team_takes_work_from_the_start_to_the_approval
+
+# office-app
+input::tests::text_before_enter_comes_first
+sound::tests::each_sound_has_its_own_cooldown
+ui::editor::tests::text_is_typed_and_deleted
+ui::markdown::tests::known_references_are_chips
+two_live_floors_with_equal_agents_do_not_mix
+the_bubble_sends_text_and_keeps_a_draft
+a_question_has_pages_and_answers
+back::escape_answers_first_and_then_goes_back
+building::a_machine_starts_only_after_approve
+building::the_elevator_opens_the_directory
+computer::a_free_desk_has_a_form_for_a_new_agent
+computer::the_computer_shows_the_work_and_keeps_the_draft
+depth::an_employee_walks_behind_and_in_front_of_each_prop
+machines::a_secret_value_is_never_on_the_screen
+mails::the_user_replies_above_the_chain
+printer::the_newest_file_comes_first
+props::the_user_adds_a_todo_and_a_subtask
+settings::a_theme_changes_the_window_at_once
+station::the_rack_starts_and_stops_commands
+tickets::the_user_writes_a_ticket
+work::a_click_on_a_line_adds_a_comment
+
+# The real app in an X server without a screen
+agents::a_new_agent_answers_in_its_computer
+input::each_short_click_works_at_its_place_and_in_order
+storage::the_close_button_saves_all_and_stops_all
