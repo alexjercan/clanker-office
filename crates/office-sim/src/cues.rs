@@ -60,6 +60,13 @@ cues! {
     MailDrop "mail_drop" 150,
     WorkStamp "work_stamp" 150,
     WaterGlug "water_glug" 150,
+    FridgeDoor "fridge_door" 150,
+    CoffeePour "coffee_pour" 150,
+    SnackDrop "snack_drop" 150,
+    DartHit "dart_hit" 80,
+    BookSlide "book_slide" 150,
+    LampSwitch "lamp_switch" 80,
+    PictureTap "picture_tap" 80,
     CoffeeGather "coffee_gather" 150,
     ClockTick "clock_tick" 150,
     AgentHire "agent_hire" 150,
@@ -191,6 +198,7 @@ struct RoomReport {
     desks: [DeskReport; DESKS],
     elevator: bool,
     approvals: u64,
+    darts: usize,
     ticks: i64,
 }
 
@@ -208,6 +216,7 @@ impl RoomCues {
         let mut now = RoomReport {
             elevator: sim.elevator.is_called(),
             approvals: sim.approvals(),
+            darts: sim.decor.hits(),
             ticks: clock.div_euclid(CLOCK_TICK_SECONDS),
             ..RoomReport::default()
         };
@@ -240,6 +249,9 @@ impl RoomCues {
             }
             if now.approvals != last.approvals {
                 cues.push(Cue::WorkStamp);
+            }
+            if now.darts != last.darts {
+                cues.push(Cue::DartHit);
             }
         }
         self.type_pause -= seconds;

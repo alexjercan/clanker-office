@@ -6,6 +6,7 @@ mod coffee;
 #[path = "../common/mod.rs"]
 mod common;
 mod computer;
+mod decor;
 mod depth;
 mod desktop;
 mod feedback;

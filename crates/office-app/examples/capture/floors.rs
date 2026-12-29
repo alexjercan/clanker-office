@@ -5,8 +5,10 @@ use std::sync::Arc;
 use office_core::agent::{ProcessState, TurnState};
 use office_core::machine::{Bay, MachinesView, Skin, Sprite};
 
+use office_sim::map::PropKind;
+
 use crate::common::machine;
-use crate::scenes::{Pose, Scene, Stage, Stand, at, lounge, scene, seat};
+use crate::scenes::{Pose, Scene, Stage, Stand, Step, at, lounge, scene, seat};
 
 const NAMES: [&str; 8] = ["Ada", "Bob", "Cleo", "Dan", "Eve", "Finn", "Gus", "Hana"];
 
@@ -98,12 +100,41 @@ const NIGHT: &[Stand] = &[
     at(8, Pose::Bay(6, 1)),
 ];
 
+/// The user plays with the things of the room.
+fn play<const FLOOR: u32>(stage: &mut Stage, hour: i64) {
+    room::<FLOOR>(stage, hour, false);
+    let dart = Step::Use(|kind| *kind == PropKind::Dartboard, 0.3);
+    stage.steps = vec![
+        dart,
+        dart,
+        dart,
+        Step::Use(|kind| *kind == PropKind::Lamp, 0.0),
+        Step::Use(|kind| matches!(kind, PropKind::Kitchenette(_)), 0.0),
+        Step::Use(|kind| *kind == PropKind::Bookshelf, 0.0),
+        Step::Use(|kind| *kind == PropKind::SnackMachine, 0.0),
+        Step::Use(|kind| *kind == PropKind::Fridge, 0.2),
+        Step::Use(|kind| matches!(kind, PropKind::Picture(_)), 0.15),
+    ];
+}
+
+/// One lamp is on by day.
+fn play_day<const FLOOR: u32>(stage: &mut Stage) {
+    play::<FLOOR>(stage, 12);
+}
+
+/// One lamp is off at night.
+fn play_night<const FLOOR: u32>(stage: &mut Stage) {
+    play::<FLOOR>(stage, 23);
+}
+
 macro_rules! floors {
     ($($name:literal, $floor:literal;)*) => {
         &[$(
             scene(concat!("v2-floor-", $name, "-day"), 1.0, day::<$floor>, DAY),
             scene(concat!("v2-floor-", $name, "-evening"), 1.0, evening::<$floor>, EVENING),
             scene(concat!("v2-floor-", $name, "-night"), 1.0, night::<$floor>, NIGHT),
+            scene(concat!("v2-floor-", $name, "-play-day"), 1.0, play_day::<$floor>, DAY),
+            scene(concat!("v2-floor-", $name, "-play-night"), 1.0, play_night::<$floor>, DAY),
         )*]
     };
 }

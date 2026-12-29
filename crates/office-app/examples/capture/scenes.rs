@@ -15,6 +15,7 @@ use office_core::machine::Facing::{self, Down, Left, Right, Up};
 use office_core::machine::{Bay, MachinesView, Skin, Sprite};
 use office_core::question::{Question, QuestionItem};
 use office_core::todo::TodoStatus;
+use office_sim::map::PropKind;
 
 use serde_json::json;
 use tempfile::TempDir;
@@ -98,6 +99,8 @@ pub enum Step {
     Click(f32, f32),
     /// A click on a prop of the room that opens a window.
     Open(f32, f32),
+    /// Click a thing of the room, then let a part of its animation pass. No later frame lets time pass.
+    Use(fn(&PropKind) -> bool, f32),
     /// Open a window that no prop of this branch opens.
     Show(fn() -> Page),
     /// Move the pointer.

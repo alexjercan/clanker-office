@@ -2,6 +2,7 @@
 
 use office_core::agent::{AVATAR_COUNT, Avatar};
 use office_core::machine::Skin;
+use office_sim::decor::STEAM_FRAMES;
 use office_sim::map::TILE;
 
 pub const FOLDER: &str = "assets/office";
@@ -73,6 +74,10 @@ pub enum Sheet {
     Pictures,
     Picture,
     Dartboard,
+    /// In the board, and on its way.
+    Dart,
+    /// It comes out of the coffee machine.
+    Steam,
     Partition,
     Employee(Avatar),
 }
@@ -98,7 +103,7 @@ const EMPLOYEES: [&str; AVATAR_COUNT as usize] = [
 ];
 
 impl Sheet {
-    const PROPS: [Self; 56] = [
+    const PROPS: [Self; 58] = [
         Self::Room,
         Self::RugWork,
         Self::RugLounge,
@@ -154,6 +159,8 @@ impl Sheet {
         Self::Pictures,
         Self::Picture,
         Self::Dartboard,
+        Self::Dart,
+        Self::Steam,
         Self::Partition,
     ];
 
@@ -210,16 +217,18 @@ impl Sheet {
             Self::SofaBack => ("sofa_back.png", 96, 64, 1),
             Self::SofaBackWide => ("sofa_back_wide.png", 128, 64, 1),
             Self::Counter => ("counter.png", 64, 64, 2),
-            Self::Bookshelf => ("bookshelf.png", 64, 64, 1),
+            Self::Bookshelf => ("bookshelf.png", 64, 64, 3),
             Self::Planter => ("planter.png", 64, 64, 1),
             Self::Beanbag => ("beanbag.png", 32, 32, 2),
             Self::Kitchenette => ("kitchenette.png", 96, 64, 2),
-            Self::Fridge => ("fridge.png", 32, 64, 1),
+            Self::Fridge => ("fridge.png", 32, 64, 3),
             Self::SmallTable => ("small_table.png", 32, 32, 1),
-            Self::SnackMachine => ("snack_machine.png", 32, 64, 1),
+            Self::SnackMachine => ("snack_machine.png", 32, 64, 4),
             Self::Pictures => ("pictures.png", 128, 64, 1),
             Self::Picture => ("picture.png", 32, 64, 4),
             Self::Dartboard => ("dartboard.png", 32, 32, 1),
+            Self::Dart => ("dart.png", 12, 12, 2),
+            Self::Steam => ("steam.png", 16, 14, STEAM_FRAMES as i32),
             Self::Partition => ("partition.png", 32, 64, 3),
             Self::Employee(avatar) => (
                 EMPLOYEES[avatar.get() as usize - 1],

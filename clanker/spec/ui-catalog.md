@@ -361,6 +361,9 @@ Tooltip of the desk of an away employee.
 
 - Click an employee: bubble. Click a desk: computer. Click a free desk: hire
   form. Click a prop: its window. Click the water dispenser: a sound only.
+- The fridge, the kitchenette, the snack machine, the bookshelves, the
+  dartboard, the lamps and the pictures move or switch with a sound. See
+  "Things that play" in [room-sim-assets.md](room-sim-assets.md).
 - Keys `1` to `8`, also on the keypad and without modifiers, open the computer
   of that desk when no window or bubble is open.
 - An open window takes all input. The click that closes a window or a bubble

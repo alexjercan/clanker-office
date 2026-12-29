@@ -165,13 +165,15 @@ no gap or margin. Dimensions are width x height.
 | `coffee_table.png` | 64 x 32 | 64 x 32 | 1 | Coffee table |
 | `plant.png` | 32 x 64 | 32 x 64 | 1 | Plant |
 | `lamp.png` | 64 x 64 | 32 x 64 | 2 | Off, on |
-| `fridge.png` | 32 x 64 | 32 x 64 | 1 | New in v2.1. Fridge |
+| `fridge.png` | 96 x 64 | 32 x 64 | 3 | New in v2.1. Fridge: closed, ajar, open |
 | `kitchenette.png` | 192 x 64 | 96 x 64 | 2 | New in v2.1. Kitchenette with, without cupboards on the wall |
-| `snack_machine.png` | 32 x 64 | 32 x 64 | 1 | New in v2.1. Snack machine |
+| `snack_machine.png` | 128 x 64 | 32 x 64 | 4 | New in v2.1. Snack machine: at rest, its button is lit, a can falls, the can is in the tray |
 | `counter.png` | 128 x 64 | 64 x 64 | 2 | New in v2.1. Counter with trays, with a bell |
-| `bookshelf.png` | 64 x 64 | 64 x 64 | 1 | New in v2.1. Bookshelf |
+| `bookshelf.png` | 192 x 64 | 64 x 64 | 3 | New in v2.1. Bookshelf: at rest, a book in two steps out of its row |
 | `planter.png` | 64 x 64 | 64 x 64 | 1 | New in v2.1. Planter |
 | `dartboard.png` | 32 x 32 | 32 x 32 | 1 | New in v2.1. Dartboard |
+| `dart.png` | 24 x 12 | 12 x 12 | 2 | New in v2.1. Dart: in the board, on its way |
+| `steam.png` | 64 x 14 | 16 x 14 | 4 | New in v2.1. Steam of the coffee machine |
 | `picture.png` | 128 x 64 | 32 x 64 | 4 | New in v2.1. Planet, mountain, cat, rocket |
 | `pictures.png` | 128 x 64 | 128 x 64 | 1 | New in v2.1. Three pictures and a small shelf |
 | `partition.png` | 96 x 64 | 32 x 64 | 3 | New in v2.1. Wall in the room: left end, middle, right end |
@@ -594,13 +596,15 @@ Draw the lamp's off frame opaque, and the on frame on top with lamp
 intensity as alpha. Center the 96 x 96 warm light pool on each lamp's
 base tile. Its three concentric ellipses have insets 0, 10, and 22 px
 and color RGB `#ffec96` with alpha 14, 26, and 40, multiplied by lamp
-intensity. Put the pools below the props and workers.
+intensity. Put the pools below the props and workers. The user can switch
+each lamp (see "Things that play").
 
 Clear the 960 x 512 multiply layer to the ambient RGB. When adding light,
 use source factor `ONE_MINUS_DST_COLOR`, destination factor `ONE`,
 and operation add. Composite that layer over the room with multiply.
 Cache by ambient, lamp intensity, and the eight seated-screen bits.
-Skip the layer when ambient is white and lamps are 0. Apply these masks
+Skip the layer when ambient is white and lamps are 0. A lamp that the
+user switched on by day has its pool and its on frame. Apply these masks
 and glows at sprite-relative pixel coordinates:
 
 | Prop | Glow / detail mask |
@@ -608,6 +612,7 @@ and glows at sprite-relative pixel coordinates:
 | Window | White rectangle `(7,14,50,32)` |
 | Clock | Lamp-strength circle centered at `(15,16)`, radius 10 |
 | Lamp | 300 x 260 glow centered at `(16,34)`. Lamp-strength rectangle `(7,9,18,16)` |
+| Open fridge | White rectangle `(5,10,19,47)` |
 | Server rack | 90 x 80 glow centered at `(32,40)`, with lamp strength |
 | Seated desk | 112 x 84 glow centered at `(48,28)`, with lamp strength. White rectangle `(32,8,32,19)` |
 
@@ -702,13 +707,34 @@ setting is for all floors and the start screen, independent of the CRT's live dr
 | `memo_out_head` | `#24381e` | `#e0e7ff` | `#362714` |
 | `memo_out_text` | `#bef264` | `#3730a3` | `#fde68a` |
 
+## Things that play
+
+A click on these things moves them for a moment, or switches a lamp. They
+open no window, and nothing of this is saved. Each floor has its own
+state. A thing that moves finishes before the next click counts, but a
+click on a picture starts its sway again. Without sounds, only the
+pictures move.
+
+| Thing | Click |
+| --- | --- |
+| Fridge | The door opens, and it closes after 1 s. Its inside is bright at night |
+| Kitchenette | Steam above the coffee machine for 2 s, 5 frames per second |
+| Snack machine | The button blinks, a can falls after 0.32 s, and it stays in the tray until 1.6 s |
+| Bookshelf | A book comes out of its row, and it is back after 0.7 s |
+| Dartboard | A dart flies for 0.22 s. Its sound comes with the hit. Three darts stay in the board, and the next one starts a new round |
+| Lamp | On or off, only this lamp. It follows the time of the day again as soon as that wants the same |
+| Picture | It swings on its nail for 1.6 s, up to 3 px at its lower edge |
+
+A picture also moves when the pointer comes to it, up to 1.4 px and
+without a sound. Other things do not move below the pointer.
+
 ## Audio and sound effects
 
 Sources: `modules/office/gen_sfx.py`, `office_sfx.{h,c}`,
 `office_cues.c`, `office_ui_clock.c`, `office.c`,
 `assets/office/sfx/`.
 
-Use the 26 shipped WAVs. The first 22 come from C. The generator emits RIFF PCM, mono, signed
+Use the 34 shipped WAVs. The first 22 come from C. The generator emits RIFF PCM, mono, signed
 16-bit little-endian at 44100 Hz. All cues are finite one-shots. The
 generator adds layers at sample-rounded offsets. It uses sine, triangle,
 square, saw, and seeded xorshift32 noise, exponential pitch and filter
@@ -749,6 +775,13 @@ of rounding difference across math libraries.
 | `ticket_print.wav` | 54244 | 0.11 | 150 | A new ticket starts to come out of the machine | Small bell, four steps of the paper and its fall |
 | `mail_drop.wav` | 42778 | 0.1 | 150 | A letter goes into the slot of the mailbox | Paper in a slot, its fall on metal, and the flag |
 | `work_stamp.wav` | 7498 | 0.15 | 150 | Work is approved, by the user or by the team lead | Thud of a rubber stamp and the click of its handle |
+| `fridge_door.wav` | 47629 | 0.09 | 150 | Click on the fridge | Soft seal, a low hum, and the door that falls shut |
+| `coffee_pour.wav` | 57331 | 0.075 | 150 | Click on the kitchenette | Steam, then coffee that fills a cup |
+| `snack_drop.wav` | 29548 | 0.11 | 150 | Click on the snack machine | Two beeps, the turn of the spiral, and the fall of a can |
+| `dart_hit.wav` | 5734 | 0.12 | 80 | A dart hits the dartboard | Short thud and a low rattle |
+| `book_slide.wav` | 31312 | 0.07 | 150 | Click on a bookshelf | Paper that slides out and back, with a soft knock |
+| `lamp_switch.wav` | 2383 | 0.08 | 80 | Click on a lamp | Two short clicks |
+| `picture_tap.wav` | 10365 | 0.05 | 80 | Click on a picture | Two soft wooden taps |
 
 Window sounds choose at most one cue per frame in this priority order:
 new error text, send, folder opened, clock opened, other panel opened

@@ -4,6 +4,7 @@ use office_core::agent::{AgentSummary, Avatar};
 use office_core::api::FloorView;
 use office_core::machine::{Bay, Facing, Sprite};
 use office_core::theme::Rgba;
+use office_sim::decor::FRIDGE_OPEN;
 use office_sim::light::{Light, hour_angle, light_at, minute_angle};
 use office_sim::map::{
     Area, Beanbag, COLUMNS, Counter, Cupboard, DESKS, HEIGHT, Panel, Picture as WallPicture, Prop,
@@ -101,6 +102,22 @@ const LETTER_SLOT: (i32, i32) = (18, 16);
 const LETTER_PILE: (i32, i32) = (17, 46);
 /// A letter or a folder in the hands of an employee, from its image.
 const HAND: (i32, i32) = (17, 7);
+
+/// The steam above the coffee machine, in pixels of the sheet of the kitchenette.
+const STEAM: (i32, i32) = (10, 0);
+/// The tip of a dart that is in the board, in pixels of its sheet.
+const DART_TIP: (i32, i32) = (0, 11);
+/// The frames in the sheets of the pictures. A frame hangs from its upper edge.
+const PICTURE_FRAME: &[Area] = &[Area::new(0, 16, 32, 29)];
+const SHELF_FRAMES: &[Area] = &[
+    Area::new(0, 11, 40, 40),
+    Area::new(40, 7, 48, 34),
+    Area::new(88, 11, 40, 40),
+];
+/// The shelf below the pictures does not move.
+const SHELF: Area = Area::new(40, 41, 48, 23);
+/// The inside of the open fridge, in pixels of its sheet.
+const FRIDGE_INSIDE: Area = Area::new(5, 10, 19, 47);
 
 /// The order of drawing for things that end at the same line, from the back.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -323,19 +340,20 @@ impl Room<'_> {
 
     /// The pools of light on the floor.
     fn lamp_pools(&mut self, light: &Light) {
-        if light.lamps == 0 {
-            return;
-        }
         let sim = self.sim;
         let info = Sheet::Light.info();
-        let tint = Rgba {
-            a: light.lamps,
-            ..WHITE
-        };
         for prop in sim.map().props() {
             if prop.kind != PropKind::Lamp {
                 continue;
             }
+            let strength = sim.decor.lamp(prop, light.lamps);
+            if strength == 0 {
+                continue;
+            }
+            let tint = Rgba {
+                a: strength,
+                ..WHITE
+            };
             // Center the pool of light on the foot of the lamp.
             let foot = prop.foot();
             let x = foot.x + (TILE - info.width) / 2;
@@ -374,7 +392,7 @@ impl Room<'_> {
             }
             PropKind::Lamp => {
                 let tint = Rgba {
-                    a: light.lamps,
+                    a: sim.decor.lamp(prop, light.lamps),
                     ..WHITE
                 };
                 self.sprite(Sheet::Lamp, 0, x, y);
@@ -467,10 +485,29 @@ impl Room<'_> {
                 let frames = Sheet::GitStation.info().frames;
                 (Sheet::GitStation, self.screen_frame(frames))
             }
-            PropKind::Fridge => (Sheet::Fridge, 0),
-            PropKind::Kitchenette(Cupboard::Wall) => (Sheet::Kitchenette, 0),
-            PropKind::Kitchenette(Cupboard::None) => (Sheet::Kitchenette, 1),
-            PropKind::SnackMachine => (Sheet::SnackMachine, 0),
+            PropKind::Kitchenette(cupboard) => {
+                let frame = match cupboard {
+                    Cupboard::Wall => 0,
+                    Cupboard::None => 1,
+                };
+                self.sprite(Sheet::Kitchenette, frame, x, y);
+                if let Some(frame) = sim.decor.steam(prop) {
+                    let (x, y) = (x + STEAM.0, y + STEAM.1);
+                    self.sprite(Sheet::Steam, i32::from(frame), x, y);
+                }
+                return;
+            }
+            PropKind::Dartboard => {
+                self.sprite(Sheet::Dartboard, 0, x, y);
+                for dart in sim.decor.darts() {
+                    let (x, y) = (x + dart.x - DART_TIP.0, y + dart.y - DART_TIP.1);
+                    self.sprite(Sheet::Dart, i32::from(dart.flies), x, y);
+                }
+                return;
+            }
+            PropKind::Picture(picture) => return self.picture(prop, *picture),
+            PropKind::Fridge => (Sheet::Fridge, i32::from(sim.decor.frame(prop))),
+            PropKind::SnackMachine => (Sheet::SnackMachine, i32::from(sim.decor.frame(prop))),
             PropKind::Table => (Sheet::SmallTable, 0),
             PropKind::Sofa(SofaSide::Front) => (Sheet::Sofa, 0),
             PropKind::Sofa(SofaSide::Back) => {
@@ -484,16 +521,8 @@ impl Room<'_> {
             PropKind::Beanbag(Beanbag::Yellow) => (Sheet::Beanbag, 1),
             PropKind::Counter(Counter::Trays) => (Sheet::Counter, 0),
             PropKind::Counter(Counter::Bell) => (Sheet::Counter, 1),
-            PropKind::Bookshelf => (Sheet::Bookshelf, 0),
+            PropKind::Bookshelf => (Sheet::Bookshelf, i32::from(sim.decor.frame(prop))),
             PropKind::Planter => (Sheet::Planter, 0),
-            PropKind::Dartboard => (Sheet::Dartboard, 0),
-            PropKind::Picture(picture) => match picture {
-                WallPicture::Planet => (Sheet::Picture, 0),
-                WallPicture::Mountain => (Sheet::Picture, 1),
-                WallPicture::Cat => (Sheet::Picture, 2),
-                WallPicture::Rocket => (Sheet::Picture, 3),
-                WallPicture::Shelf => (Sheet::Pictures, 0),
-            },
             PropKind::Partition(Panel::Left) => (Sheet::Partition, 0),
             PropKind::Partition(Panel::Middle) => (Sheet::Partition, 1),
             PropKind::Partition(Panel::Right) => (Sheet::Partition, 2),
@@ -501,6 +530,37 @@ impl Room<'_> {
             PropKind::Plant => (Sheet::Plant, 0),
         };
         self.sprite(sheet, frame, x, y);
+    }
+
+    /// A picture that sways has the art of the picture at rest. Only its rows move to the side.
+    fn picture(&mut self, prop: &Prop, picture: WallPicture) {
+        let (sheet, number, frames) = match picture {
+            WallPicture::Planet => (Sheet::Picture, 0, PICTURE_FRAME),
+            WallPicture::Mountain => (Sheet::Picture, 1, PICTURE_FRAME),
+            WallPicture::Cat => (Sheet::Picture, 2, PICTURE_FRAME),
+            WallPicture::Rocket => (Sheet::Picture, 3, PICTURE_FRAME),
+            WallPicture::Shelf => (Sheet::Pictures, 0, SHELF_FRAMES),
+        };
+        let Area { x, y, .. } = prop.sprite;
+        let tilt = self.sim.decor.tilt(prop);
+        if tilt.round() == 0.0 {
+            return self.sprite(sheet, number, x, y);
+        }
+        let left = number * sheet.info().width;
+        let mut part = |area: Area, side: i32| {
+            let source = Rect::at(left + area.x, area.y, area.width, area.height);
+            self.part(sheet, source, x + area.x + side, y + area.y, WHITE);
+        };
+        for frame in frames {
+            for row in 0..frame.height {
+                let side = (tilt * row as f32 / (frame.height - 1) as f32).round() as i32;
+                let row = Area::new(frame.x, frame.y + row, frame.width, 1);
+                part(row, side);
+            }
+        }
+        if picture == WallPicture::Shelf {
+            part(SHELF, 0);
+        }
     }
 
     fn ticket_machine(&mut self, x: i32, y: i32) {
@@ -801,8 +861,13 @@ impl Room<'_> {
     }
 
     /// The light of one prop: its glow, and the parts that shine and so keep their full color.
-    fn lamps(&self, prop: &Prop, strength: Color, lamps: &mut Vec<Lamp>) {
+    fn lamps(&self, prop: &Prop, light: &Light, lamps: &mut Vec<Lamp>) {
         let Area { x, y, .. } = prop.sprite;
+        let level = match prop.kind {
+            PropKind::Lamp => self.sim.decor.lamp(prop, light.lamps),
+            _ => light.lamps,
+        };
+        let strength = rgb(level, level, level);
         let glow = |sheet, x, y| Lamp::Glow {
             sheet,
             x,
@@ -832,6 +897,15 @@ impl Room<'_> {
                 lamps.push(shape(x + 7, y + 11, width - 14, 39, WHITE));
             }
             PropKind::GitStation => lamps.push(shape(x + 10, y + 9, 44, 25, WHITE)),
+            PropKind::Fridge if self.sim.decor.frame(prop) == FRIDGE_OPEN => {
+                let Area {
+                    x: left,
+                    y: top,
+                    width,
+                    height,
+                } = FRIDGE_INSIDE;
+                lamps.push(shape(x + left, y + top, width, height, WHITE));
+            }
             PropKind::SnackMachine => lamps.push(shape(x + 6, y + 11, 16, 30, WHITE)),
             PropKind::Desk(desk) => {
                 let worker = self.sim.at_desk(desk_index(desk));
@@ -851,10 +925,9 @@ impl Room<'_> {
         if light.lamps == 0 && tint == WHITE {
             return;
         }
-        let strength = rgb(light.lamps, light.lamps, light.lamps);
         let mut lamps = Vec::new();
         for prop in self.sim.map().props() {
-            self.lamps(prop, strength, &mut lamps);
+            self.lamps(prop, light, &mut lamps);
         }
         let room = Area::new(0, 0, WIDTH, HEIGHT);
         self.ui.canvas.commands.push(Draw::Light(LightLayer {

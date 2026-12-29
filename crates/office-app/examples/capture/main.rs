@@ -50,7 +50,7 @@ use office_core::machine::{Bay, Facing, MachineView};
 use office_core::resources::Resources;
 use office_core::theme::Themes;
 use office_sim::elevator::Elevator;
-use office_sim::map::{RoomMap, TILE, Tile, View, Zone, spot_tile};
+use office_sim::map::{PropKind, RoomMap, TILE, Tile, View, Zone, spot_tile};
 use office_sim::sim::{Errand, Leaver, LeaverStage, Place, Toast, Visit, Worker};
 use raylib::prelude::{
     Color, Image, PixelFormat, RaylibDraw, RaylibHandle, RaylibScissorModeExt, RaylibThread,
@@ -90,6 +90,8 @@ const HOST_BAR: i32 = 28;
 const LONG: f32 = 60.0;
 /// The seconds of a frame between two inputs. All fades end in it.
 const SETTLE: f32 = 1.0;
+/// A frame of an animation that a scene stops in the middle.
+const SHORT_FRAME: f32 = 0.05;
 /// More pages than each conversation of the scenes has.
 const MAX_PAGES: usize = 20;
 const PICTURE_PAUSE: Duration = Duration::from_millis(5);
@@ -468,7 +470,8 @@ impl<'a> Shot<'a> {
             mouse,
             ..Poll::default()
         });
-        self.frame(studio, self.time, SETTLE);
+        let mut settle = SETTLE;
+        self.frame(studio, self.time, settle);
         let mut button_down = false;
         for step in std::mem::take(&mut self.stage.steps) {
             let modifiers = Modifiers::default();
@@ -483,6 +486,23 @@ impl<'a> Shot<'a> {
                         ..Poll::default()
                     });
                     self.app.ui.input.push(Event::Click { at, modifiers });
+                }
+                Step::Use(is_it, seconds) => {
+                    let at = self.thing(is_it);
+                    self.app.ui.input.add(Poll {
+                        mouse: at,
+                        ..Poll::default()
+                    });
+                    self.app.ui.input.push(Event::Click { at, modifiers });
+                    settle = 0.0;
+                    self.frame(studio, self.time, settle);
+                    while self.app.ui.input.has_news() {
+                        self.frame(studio, self.time, settle);
+                    }
+                    // The room limits the time of one frame.
+                    for _ in 0..(seconds / SHORT_FRAME).round() as u32 {
+                        self.frame(studio, self.time, SHORT_FRAME);
+                    }
                 }
                 Step::Text(text) => {
                     for c in text.chars() {
@@ -508,16 +528,16 @@ impl<'a> Shot<'a> {
                 }
                 Step::Press(name) => {
                     // The last step can open a window, which comes with the next frame.
-                    self.frame(studio, self.time, SETTLE);
+                    self.frame(studio, self.time, settle);
                     self.load(studio, self.time);
                     self.press(name, None);
                 }
                 Step::Choose(name, item) => {
-                    self.frame(studio, self.time, SETTLE);
+                    self.frame(studio, self.time, settle);
                     self.press(name, Some(item));
                 }
                 Step::Hover(name, item) => {
-                    self.frame(studio, self.time, SETTLE);
+                    self.frame(studio, self.time, settle);
                     let mouse = self.control(name, Some(item));
                     self.app.ui.input.add(Poll {
                         mouse,
@@ -571,12 +591,24 @@ impl<'a> Shot<'a> {
                 }
                 Step::Hear(text) => self.stage.settings.say(text),
             }
-            self.frame(studio, self.time, SETTLE);
+            self.frame(studio, self.time, settle);
             while self.app.ui.input.has_news() {
-                self.frame(studio, self.time, SETTLE);
+                self.frame(studio, self.time, settle);
             }
         }
-        self.frame(studio, self.time, SETTLE);
+        self.frame(studio, self.time, settle);
+    }
+
+    /// The middle of a thing of the room.
+    fn thing(&self, is_it: fn(&PropKind) -> bool) -> Point {
+        let map = self.map(self.layout);
+        let mut props = map.props().iter();
+        let found = props.find(|prop| is_it(&prop.kind));
+        let area = found.expect("the room has this thing").sprite;
+        Point::new(
+            (area.x + area.width / 2) as f32,
+            (area.y + area.height / 2) as f32,
+        )
     }
 
     /// Another thread reads the files of a window.

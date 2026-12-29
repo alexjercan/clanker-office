@@ -7,6 +7,7 @@ use office_core::event::{Activity, AgentEvent};
 use office_core::ids::{AgentId, MachineId, MailId};
 use office_core::machine::{Bay, Facing, Spot};
 
+use crate::decor::Decor;
 use crate::elevator::Elevator;
 use crate::map::{Area, DESKS, RoomMap, TILE, Tile, Zone, desk_index, offset, spot_tile};
 use crate::path::first_step;
@@ -572,6 +573,7 @@ pub struct Sim {
     /// They use no desk and block nobody.
     leavers: Vec<Leaver>,
     pub elevator: Elevator,
+    pub decor: Decor,
     /// Later agents are new employees. They bring a box out of the elevator.
     opened: bool,
     /// The letters that went into the mailbox since the last call of `take_letters`.
@@ -597,6 +599,7 @@ impl Sim {
             workers: std::array::from_fn(|_| None),
             leavers: Vec::new(),
             elevator: Elevator::default(),
+            decor: Decor::default(),
             opened: false,
             letters: Vec::new(),
             approvals: 0,
@@ -683,6 +686,7 @@ impl Sim {
     /// Something moves so fast that the room needs all frames.
     pub fn is_moving(&self) -> bool {
         self.elevator.is_moving()
+            || self.decor.is_moving()
             || self
                 .leavers
                 .iter()
@@ -925,6 +929,7 @@ impl Sim {
     pub fn update(&mut self, seconds: f32) {
         let seconds = seconds.min(STEP_LIMIT);
         self.elevator.update(seconds);
+        self.decor.update(seconds);
         let (map, elevator) = (&self.map, &mut self.elevator);
         self.leavers
             .retain_mut(|leaver| leaver.update(map, elevator, seconds));

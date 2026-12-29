@@ -12,6 +12,7 @@ use office_core::ids::{AgentId, FloorId, MachineId};
 use office_core::machine::{self, MachineApproval, MachineStatus, MachineView};
 use office_core::theme::{ThemeColors, Themes};
 use office_sim::cues::{Cue, OpenWindows, Pointer, RoomCues};
+use office_sim::light::light_at;
 use office_sim::map::{PropKind, RoomMap, View};
 use office_sim::sim::{Gathering, Sim};
 
@@ -657,6 +658,8 @@ impl App {
         let view = floor.pan.update(&self.ui, is_free);
         let tickets = floor.tickets.look(&floor.view, self.ui.clock.elapsed);
         let mails = floor.mailbox.look(self.ui.clock.elapsed);
+        let light = light_at(self.ui.clock.day_seconds());
+        floor.sim.decor.follow_day(light.lamps);
         floor.plates = Room {
             ui: &mut self.ui,
             view,
@@ -842,6 +845,9 @@ impl App {
                 .is_some_and(|bubble| bubble.contains(mouse));
         let speaker = floor.toasts.at(mouse).filter(|_| is_free);
         floor.sim.hold_toast(speaker);
+        if !is_free || speaker.is_some() {
+            floor.sim.decor.hover(None);
+        }
         if !is_free {
             return Tooltip::default();
         }
@@ -883,6 +889,11 @@ impl App {
         if let Some(target) = &target {
             room.highlight(target);
         }
+        let below = match &target {
+            Some(Target::Prop(prop)) => Some(prop),
+            _ => None,
+        };
+        floor.sim.decor.hover(below);
         if !clicked {
             return tooltip;
         }
@@ -925,17 +936,20 @@ impl App {
                 PropKind::Fridge
                 | PropKind::Kitchenette(_)
                 | PropKind::SnackMachine
-                | PropKind::Table
+                | PropKind::Bookshelf
+                | PropKind::Lamp
+                | PropKind::Dartboard
+                | PropKind::Picture(_) => {
+                    let lamps = light_at(self.ui.clock.day_seconds()).lamps;
+                    self.cues.extend(floor.sim.decor.click(prop, lamps));
+                }
+                PropKind::Table
                 | PropKind::Sofa(_)
                 | PropKind::Beanbag(_)
                 | PropKind::Counter(_)
-                | PropKind::Bookshelf
                 | PropKind::Planter
                 | PropKind::Plant
-                | PropKind::Lamp
                 | PropKind::Window
-                | PropKind::Dartboard
-                | PropKind::Picture(_)
                 | PropKind::Partition(_) => {}
             }
         }

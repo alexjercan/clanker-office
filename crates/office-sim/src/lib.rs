@@ -3,6 +3,7 @@
 //! This crate draws nothing. The caller gives the time, so the same calls have the same result each time.
 
 pub mod cues;
+pub mod decor;
 pub mod elevator;
 pub mod light;
 pub mod map;

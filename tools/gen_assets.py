@@ -1118,7 +1118,8 @@ def counter(kind):
     return c
 
 
-def bookshelf():
+def bookshelf(pulled):
+    """One book in the middle comes out of its row, in two steps."""
     c = Canvas(64, 64)
     c.rounded(4, 14, 56, 45, WOOD)
     c.rect(5, 14, 54, 2, WOOD_LIGHT)
@@ -1136,6 +1137,8 @@ def bookshelf():
             color = colors[(i * 3 + row * 2) % 8]
             c.rect(x, y + 11 - h, w, h, color)
             c.rect(x, y + 13 - h, w, 1, shade(color, -40))
+            if row == 1 and i == 5:
+                book = x, y + 11 - h, w, h, color
             x += w
     c.rounded(12, 5, 10, 10, STEEL_LIGHT)
     c.rect(14, 7, 6, 5, BLUE)
@@ -1143,6 +1146,14 @@ def bookshelf():
     c.ellipse(39, 2, 15, 9, GREEN)
     c.outline()
     c.under(3, 55, 58, 8)
+    if pulled:
+        x, y, w, h, color = book
+        c.rect(x, y, w, h, shade(WOOD_DARK, -50))
+        x, y, w, h = x - pulled, y + 2 * pulled, w + 2 * pulled, h + pulled
+        c.rect(x - 1, y - 1, w + 2, h + 2, OUTLINE)
+        c.rect(x, y, w, h, shade(color, 20))
+        c.rect(x, y, w, 1, PAPER)
+        c.rect(x, y + 3, w, 1, shade(color, -40))
     return c
 
 
@@ -1220,7 +1231,8 @@ def kitchenette(cupboard):
     return c
 
 
-def fridge():
+def fridge(opened=0):
+    """The door is closed, a little open, or open. Its hinges are at the right."""
     c = Canvas(32, 64)
     body = (120, 188, 196)
     c.rounded(4, 8, 25, 51, body)
@@ -1236,6 +1248,27 @@ def fridge():
     c.rect(18, 34, 5, 1, STEEL)
     c.rect(18, 36, 4, 1, STEEL)
     c.dot(20, 31, RED)
+    if opened:
+        width = (8, 19)[opened - 1]
+        c.rect(5, 10, width, 47, (224, 240, 244))
+        c.rect(5, 10, width, 1, WHITE)
+        c.rect(5, 25, width, 2, STEEL)
+        for y in (18, 37, 47):
+            c.rect(5, y, width, 1, STEEL_LIGHT)
+        food = ((7, 13, 3, 5, RED), (12, 14, 6, 4, GREEN_LIGHT), (20, 12, 3, 6, WOOD), (6, 20, 5, 5, BLUE_LIGHT),
+                (14, 21, 7, 4, YELLOW), (7, 29, 4, 8, GREEN), (13, 31, 5, 6, RED_LIGHT), (19, 28, 3, 9, BLUE),
+                (6, 42, 7, 5, YELLOW_DARK), (15, 41, 6, 6, WHITE), (7, 51, 5, 6, GREEN), (14, 51, 8, 6, RED))
+        for x, y, w, h, color in food:
+            if x + w <= 5 + width:
+                c.rect(x, y, w, h, color)
+        # The door, from its side. The ajar door still shows a part of its front.
+        c.rect(5 + width, 9, 1, 49, OUTLINE)
+        if opened == 1:
+            c.rect(6 + width, 25, 28 - 6 - width, 1, shade(body, -60))
+            c.rect(7 + width, 29, 2, 10, WHITE)
+        else:
+            c.rect(6 + width, 9, 4, 49, shade(body, -20))
+            c.rect(6 + width, 9, 1, 49, shade(body, 40))
     c.rect(6, 57, 21, 2, STEEL_DARK)
     c.outline()
     c.under(3, 55, 26, 8)
@@ -1258,7 +1291,8 @@ def small_table():
     return c
 
 
-def snack_machine():
+def snack_machine(step):
+    """It rests, its button lights up, a can falls, and the can is in the tray."""
     c = Canvas(32, 64)
     body = (196, 78, 96)
     c.rounded(3, 6, 27, 53, body)
@@ -1269,10 +1303,23 @@ def snack_machine():
         c.rect(6, y + 5, 16, 1, STEEL_DARK)
         for i in range(4):
             c.rect(7 + i * 4, y, 2, 5, (YELLOW, GREEN_LIGHT, BLUE_LIGHT, WHITE, RED_LIGHT)[(i + r * 2) % 5])
-    c.rect(24, 14, 3, 4, CYAN)
+    c.rect(24, 14, 3, 4, YELLOW_LIGHT if step == 1 else CYAN)
     c.rect(24, 20, 3, 6, DARK)
+    if step == 1:
+        c.rect(24, 22, 3, 2, GREEN_LIGHT)
     c.rect(6, 46, 16, 7, DARKER)
     c.rect(6, 46, 16, 1, STEEL_DARK)
+    if step >= 2:
+        # The place of the can in the third row stays empty until it is gone from the tray.
+        c.rect(15, 27, 2, 5, (30, 38, 60))
+    if step == 2:
+        c.rect(14, 35, 3, 6, RED_LIGHT)
+        c.rect(14, 37, 3, 1, WHITE)
+    if step == 3:
+        c.rect(11, 49, 7, 4, RED_LIGHT)
+        c.rect(11, 49, 7, 1, shade(RED_LIGHT, 22))
+        c.rect(14, 49, 1, 4, WHITE)
+        c.rect(17, 49, 1, 4, STEEL_LIGHT)
     c.rect(4, 57, 25, 2, STEEL_DARK)
     c.outline()
     c.under(2, 55, 28, 8)
@@ -1367,6 +1414,39 @@ def dartboard():
     c.rect(20, 10, 5, 1, STEEL_LIGHT)
     c.rect(24, 8, 3, 2, BLUE)
     c.outline()
+    return c
+
+
+def dart(flies):
+    """Its tip is at the lower left. A dart that flies is nearer, so it is larger."""
+    c = Canvas(12, 12)
+    if flies:
+        for i in range(4):
+            c.rect(1 + i, 9 - i, 2, 1, STEEL_LIGHT)
+        for i in range(3):
+            c.rect(5 + i, 5 - i, 2, 2, DARK)
+        c.rect(7, 1, 4, 3, YELLOW)
+        c.rect(7, 1, 4, 1, YELLOW_LIGHT)
+        c.outline()
+    else:
+        c.dot(0, 11, OUTLINE)
+        for i in range(1, 5):
+            c.dot(i, 11 - i // 2, STEEL_LIGHT)
+            c.dot(i, 12 - i // 2, OUTLINE)
+        c.rect(5, 7, 3, 3, YELLOW)
+        c.rect(5, 7, 3, 1, YELLOW_LIGHT)
+        c.rect(5, 10, 3, 1, OUTLINE)
+    return c
+
+
+def steam(frame):
+    """Two threads of steam above the coffee machine. They go up, and get weaker at the top."""
+    c = Canvas(16, 14)
+    for x, start in ((4, 0), (10, 2)):
+        for y in range(13):
+            wave = (0, 1, 1, 0, -1, -1)[(y + start + frame * 2) % 6]
+            if (y + start - frame) % 7 < 5:
+                c.rect(x + wave, y, 2, 1, (*WHITE, 60 + 11 * y))
     return c
 
 
@@ -1726,16 +1806,18 @@ def assets():
         "sofa_back.png": sofa_back(),
         "sofa_back_wide.png": widen(sofa_back(), 45, 50),
         "counter.png": sheet([counter(kind) for kind in ("trays", "bell")]),
-        "bookshelf.png": bookshelf(),
+        "bookshelf.png": sheet([bookshelf(pulled) for pulled in range(3)]),
         "planter.png": planter(),
         "beanbag.png": sheet([beanbag(color) for color in (BLUE, YELLOW_DARK)]),
         "kitchenette.png": sheet([kitchenette(cupboard) for cupboard in (True, False)]),
-        "fridge.png": fridge(),
+        "fridge.png": sheet([fridge(opened) for opened in range(3)]),
         "small_table.png": small_table(),
-        "snack_machine.png": snack_machine(),
+        "snack_machine.png": sheet([snack_machine(step) for step in range(4)]),
         "pictures.png": pictures(),
         "picture.png": sheet([picture(kind) for kind in ("planet", "mountain", "cat", "rocket")]),
         "dartboard.png": dartboard(),
+        "dart.png": sheet([dart(flies) for flies in (False, True)]),
+        "steam.png": sheet([steam(frame) for frame in range(4)]),
         "partition.png": sheet([partition(kind) for kind in ("left", "middle", "right")]),
         "box.png": box(),
         "tool_icons.png": tool_icons(),

@@ -9,7 +9,7 @@ use office_core::ids::TodoId;
 use office_core::machine::Bay;
 use office_core::machine::Facing;
 use office_sim::cues::{Cue, OpenWindows, Pointer, RoomCues, WindowCues};
-use office_sim::map::{Area, RoomMap, Tile};
+use office_sim::map::{Area, PropKind, RoomMap, Tile};
 use office_sim::sim::{Errand, Leaver, LeaverStage, Place, Sim, Visit, Worker};
 
 const FRAME: f32 = 0.05;
@@ -312,6 +312,19 @@ fn each_approval_makes_the_stamp_sound() {
     room.expect(&[Cue::AgentHire]);
     approve(&mut room);
     room.expect(&[Cue::WorkStamp]);
+}
+
+#[test]
+fn a_dart_sounds_when_it_hits() {
+    let mut room = Room::new();
+    room.expect(&[]);
+    let mut props = room.sim.map().props().iter();
+    let board = props.find(|prop| prop.kind == PropKind::Dartboard);
+    let board = board.unwrap().clone();
+    room.sim.decor.click(&board, 0);
+    room.expect(&[]);
+    room.sim.decor.update(1.0);
+    room.expect(&[Cue::DartHit]);
 }
 
 #[test]

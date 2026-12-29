@@ -143,6 +143,46 @@ SOUNDS = {
         *tune([67, 71, 74], 0.1, "triangle", 0.3, 0.3, attack=0.008, low=2200),
         tone("triangle", midi(72), 0.5, at=0.32, attack=0.01, decay=4, low=2200),
         tone("sine", midi(60), 0.5, at=0.32, attack=0.01, decay=4, gain=0.6)]),
+    # The seal lets go, the fridge hums, and the door falls shut.
+    "fridge_door": (0.09, [
+        noise(0.05, attack=0.008, decay=4, band=(700, 1500), resonance=1.5, gain=0.8),
+        tone("sine", (110, 80), 0.09, gain=0.8),
+        tone("triangle", 100, 0.8, at=0.12, attack=0.1, decay=1, low=420, gain=0.22),
+        tone("sine", (130, 62), 0.13, at=0.95, attack=0.001, decay=5),
+        noise(0.04, at=0.95, low=650, gain=0.9)]),
+    # Steam, then coffee that runs into a cup. The cup gets full, so the pitch goes up.
+    "coffee_pour": (0.075, [
+        noise(0.35, attack=0.05, decay=2.5, band=(3800, 2600), resonance=1, gain=0.6),
+        noise(1.0, at=0.3, attack=0.08, decay=0.8, band=(700, 1300), resonance=3, gain=0.8),
+        *repeat([(0.4, 1, 0.8), (0.53, 1.12, 0.6), (0.69, 0.95, 0.8), (0.86, 1.25, 0.6), (1.02, 1.1, 0.7),
+                 (1.18, 1.35, 0.5)], tone("sine", (380, 620), 0.05, decay=3, gain=0.5))]),
+    # Two beeps of the button, the spiral turns, and the can falls into the tray.
+    "snack_drop": (0.11, [
+        *repeat([(0, 1, 1), (0.2, 1.25, 1)], tone("square", 1050, 0.05, decay=1, low=3000, gain=0.25)),
+        noise(0.14, at=0.28, attack=0.03, decay=1, band=(500, 800), resonance=3, gain=0.5),
+        noise(0.03, at=0.42, attack=0.001, low=1100),
+        tone("sine", (210, 85), 0.14, at=0.42, attack=0.001, decay=5),
+        *repeat([(0.42, 1, 0.5), (0.53, 1.08, 0.3), (0.6, 1.03, 0.18)],
+                tone("sine", 1420, 0.07, attack=0.001, decay=5, fm=(2.7, 0.8)))]),
+    # The tip goes into the board.
+    "dart_hit": (0.12, [
+        noise(0.008, attack=0.001, band=2800, resonance=2, gain=0.8),
+        tone("sine", (260, 110), 0.07, attack=0.001, decay=6),
+        noise(0.03, attack=0.001, decay=6, low=1300, gain=0.8),
+        tone("triangle", 190, 0.12, at=0.01, decay=5, vibrato=(38, 0.05), gain=0.3)]),
+    # A book slides out, and back to its place.
+    "book_slide": (0.07, [
+        noise(0.16, attack=0.05, decay=1.5, band=(900, 1900), resonance=1.2),
+        noise(0.12, at=0.52, attack=0.04, decay=1.5, band=(1700, 900), resonance=1.2, gain=0.8),
+        tone("sine", (170, 95), 0.07, at=0.64, attack=0.001, decay=5, gain=0.9),
+        noise(0.02, at=0.64, low=1000, gain=0.7)]),
+    "lamp_switch": (0.08, [
+        noise(0.007, attack=0.001, band=3000, resonance=3), tone("sine", 1500, 0.014, attack=0.001, gain=0.4),
+        noise(0.009, at=0.045, attack=0.001, band=2100, resonance=3, gain=0.8)]),
+    # A finger moves the frame, and it touches the wall again.
+    "picture_tap": (0.05, [
+        tone("triangle", (420, 300), 0.04, attack=0.001, decay=5), noise(0.012, low=1800, gain=0.5),
+        tone("triangle", (340, 260), 0.035, at=0.2, attack=0.001, decay=5, gain=0.45)]),
     "clock_tick": (0.07, [noise(0.006, band=3400, resonance=5), tone("sine", 2100, 0.018, gain=0.4)]),
     "agent_hire": (0.17, tune([67, 72, 76], 0.13, "saw", 0.14, 0.42, attack=0.012, decay=1.5, low=(900, 3200))),
     "agent_unpack": (0.12, [tone("sine", (130, 65), 0.13), noise(0.05, low=550, gain=0.8)]),
