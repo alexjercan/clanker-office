@@ -379,6 +379,11 @@ pub fn start_with(world: &World, screen: &Screen, variables: &[(&str, &str)]) ->
         .env("DISPLAY", &screen.display)
         // Many tests run at the same time. More threads for each picture only slow them down.
         .env("LP_NUM_THREADS", "1")
+        // Without a device, the first sound gives a notice, and it covers the settings.
+        .env(
+            "ALSA_CONFIG_PATH",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/window/silent.conf"),
+        )
         .env("TZ", noon())
         .env(
             "OFFICE_RESOURCES",
