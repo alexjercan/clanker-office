@@ -7,6 +7,7 @@ mod back;
 mod coffee;
 #[path = "../../tests/common/mod.rs"]
 mod common;
+mod compact;
 mod compare;
 mod computer;
 mod depth;
@@ -60,6 +61,7 @@ use raylib::prelude::{
 use crate::back::BACK_SCENES;
 use crate::coffee::COFFEE_SCENES;
 use crate::common::{agent, agent_id};
+use crate::compact::COMPACT_SCENES;
 use crate::compare::{Comparison, Reference};
 use crate::computer::{COMPUTER_SCENES, FORM_SCENES, LARGE};
 use crate::depth::DEPTH_SCENES;
@@ -798,6 +800,7 @@ fn all_scenes() -> impl Iterator<Item = &'static Scene> {
         .chain(REFERENCE_SCENES)
         .chain(FEEDBACK_SCENES)
         .chain(STATION_SCENES)
+        .chain(COMPACT_SCENES)
         .chain(WORK_SCENES)
         .chain(DEPTH_SCENES)
         .chain(FLOOR_SCENES)
@@ -854,6 +857,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .chain(REFERENCE_SCENES)
             .chain(FEEDBACK_SCENES)
             .chain(STATION_SCENES)
+            .chain(COMPACT_SCENES)
             // The rack of version 1 has no commands.
             .chain(RACK_SCENES)
             .chain(WORK_SCENES)

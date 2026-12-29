@@ -397,6 +397,7 @@ impl Prop {
                 Page::Printer => !memory.printer.keep(),
                 Page::ServerRack(jobs) => !jobs.keep(&mut memory.command),
                 Page::Git(git) => !git.keep(),
+                Page::Machine(inspector) => !inspector.keep(),
                 _ => true,
             };
         }

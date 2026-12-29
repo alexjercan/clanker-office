@@ -5,6 +5,7 @@ mod building;
 mod coffee;
 #[path = "../common/mod.rs"]
 mod common;
+mod compact;
 mod computer;
 mod decor;
 mod depth;

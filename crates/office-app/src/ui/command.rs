@@ -84,6 +84,11 @@ pub fn is_low(ui: &Ui, area: Rect) -> bool {
     area.height < (ROWS * ui.line) as f32
 }
 
+/// A window with less width than this shows one thing at a time.
+pub fn is_narrow(ui: &Ui, area: Rect, columns: i32) -> bool {
+    area.width < (columns * ui.cell) as f32
+}
+
 /// A length of the design, at the size of the text.
 pub fn scaled(ui: &Ui, length: i32) -> f32 {
     (length as f32 * ui.scale).round()
@@ -194,16 +199,17 @@ impl Form {
         fields[next].focus(elapsed);
     }
 
-    /// `header` is the row above the area, at the same place from left to right.
+    /// `header` is the row above the area, at the same place from left to right. In a narrow window it has
+    /// the buttons, and two boxes are in one row.
     pub fn update(
         &mut self,
         ui: &mut Ui,
         place: &Place,
         (header, area): (Rect, Rect),
+        narrow: bool,
         is_active: bool,
         message: &mut Message,
     ) -> Option<Act> {
-        let mut act = None;
         match poll(&mut self.waits) {
             Some(Ok(command)) => {
                 message.clear();
@@ -217,12 +223,11 @@ impl Form {
         ui.accept = accept && self.menu.is_none();
         let low = is_low(ui, area);
         let line = ui.line as f32;
-        let heading = ui.theme.heading;
         let title = if self.command.is_some() { EDIT } else { NEW };
-        ui.label(title, header, heading);
-
         let button = ui.button_height() as f32;
-        let bottom = area.bottom() - button;
+        let act = self.draw_buttons(ui, place, (title, header, area), narrow, is_active);
+
+        let bottom = area.bottom() - if narrow { 0.0 } else { button };
         let step = ui.border as f32 / 2.0;
         let (label, one, gap) = if low {
             (line - 5.0 * step, line + 2.0 * step, 2.0 * step)
@@ -230,9 +235,19 @@ impl Form {
             (line, line + 8.0 * step, 4.0 * step)
         };
         let about = if low { one } else { 2.0 * line + 6.0 * step };
-        let top = if low { area.y - 10.0 * step } else { area.y };
-        let end = bottom - if low { 5.0 } else { 7.0 } * step;
-        let others = 2.0 * (label + one + gap) + (label + about + gap) + (label + gap);
+        let top = match (narrow, low) {
+            // The buttons are above the first label.
+            (true, true) => area.y - 4.0 * step,
+            (false, true) => area.y - 10.0 * step,
+            (_, false) => area.y,
+        };
+        let end = match (narrow, low) {
+            (true, _) => bottom,
+            (false, true) => bottom - 5.0 * step,
+            (false, false) => bottom - 7.0 * step,
+        };
+        let singles = if narrow { 1.0 } else { 2.0 };
+        let others = singles * (label + one + gap) + (label + about + gap) + (label + gap);
         let rest = end - top - others - (label + button);
         let mut y = top;
         let mut row = |ui: &mut Ui, name: &str, height: f32| {
@@ -243,7 +258,16 @@ impl Form {
             field
         };
         let values = &mut self.values;
-        let field = row(ui, NAME, one);
+        let mut field = row(ui, NAME, one);
+        let folder = narrow.then(|| {
+            let half = ((field.width - GAP as f32) / 2.0).trunc();
+            let x = field.right() - half;
+            field.width = half;
+            let muted = ui.theme.muted;
+            let title = Rect::new(x, field.y - label, half, label);
+            ui.label(FOLDER, title, muted);
+            Rect { x, ..field }
+        });
         ui.line_field(NAME, &mut self.name, &mut values.name, field, "");
         let field = row(ui, DESCRIPTION, about);
         if low {
@@ -255,31 +279,13 @@ impl Form {
         }
         let field = row(ui, COMMAND, rest);
         ui.wrapped_field(COMMAND, &mut self.line, &mut values.line, field);
-        let field = row(ui, FOLDER, one);
+        let field = folder.unwrap_or_else(|| row(ui, FOLDER, one));
         ui.line_field(FOLDER, &mut self.folder, &mut values.cwd, field, "");
         if ui.accept && ui.input.pressed(Key::KEY_TAB) {
             self.focus_next(ui.clock.elapsed);
         }
         let open = self.draw_choices(ui, Rect::new(area.x, y, area.width, button), label, low);
 
-        let mut right = area.right();
-        let save = ui.from_right(&mut right, bottom, SAVE);
-        let cancel = ui.from_right(&mut right, bottom, CANCEL);
-        if ui.button(SAVE, "", save, self.can_save(), ButtonKind::Primary) {
-            let form = self.values.clone();
-            self.waits = Some(place.floor.save_command(self.command, form));
-        }
-        if ui.button(CANCEL, "", cancel, true, ButtonKind::Plain) {
-            act = Some(Act::Cancel);
-        }
-        if self.command.is_some() {
-            let width = ui.button_width(ASK_DELETE) as f32;
-            let area = Rect::new(area.x, bottom, width, button);
-            let enabled = !is_active && self.waits.is_none();
-            if ui.button(ASK_DELETE, "", area, enabled, ButtonKind::Danger) {
-                act = Some(Act::AskDelete);
-            }
-        }
         ui.accept = accept;
         if std::mem::take(&mut self.is_new) && self.command.is_none() {
             // That click took the focus away.
@@ -288,6 +294,55 @@ impl Form {
         if let Some((menu, place)) = open {
             self.draw_menu(ui, menu, place, area);
         }
+        act
+    }
+
+    /// The title and the buttons.
+    fn draw_buttons(
+        &mut self,
+        ui: &mut Ui,
+        place: &Place,
+        (title, header, area): (&str, Rect, Rect),
+        narrow: bool,
+        is_active: bool,
+    ) -> Option<Act> {
+        let mut act = None;
+        let row = if narrow {
+            header
+        } else {
+            let height = ui.button_height() as f32;
+            let y = area.bottom() - height;
+            Rect { y, height, ..area }
+        };
+        let mut right = row.right();
+        let save = ui.from_right(&mut right, row.y, SAVE);
+        let cancel = ui.from_right(&mut right, row.y, CANCEL);
+        if ui.button(SAVE, "", save, self.can_save(), ButtonKind::Primary) {
+            let form = self.values.clone();
+            self.waits = Some(place.floor.save_command(self.command, form));
+        }
+        if ui.button(CANCEL, "", cancel, true, ButtonKind::Plain) {
+            act = Some(Act::Cancel);
+        }
+        if self.command.is_some() {
+            let delete = if narrow {
+                ui.from_right(&mut right, row.y, ASK_DELETE)
+            } else {
+                let width = ui.button_width(ASK_DELETE) as f32;
+                Rect { width, ..row }
+            };
+            let enabled = !is_active && self.waits.is_none();
+            if ui.button(ASK_DELETE, "", delete, enabled, ButtonKind::Danger) {
+                act = Some(Act::AskDelete);
+            }
+        }
+        let width = if narrow {
+            right - header.x
+        } else {
+            header.width
+        };
+        let heading = ui.theme.heading;
+        ui.label(title, Rect { width, ..header }, heading);
         act
     }
 

@@ -3,13 +3,16 @@
 use office_core::utilization::{DiskUsage, ProcessOwner, ProcessUsage, UtilizationView};
 
 use super::canvas::{Color, Rect};
-use super::command::{is_low, scaled};
+use super::command::{is_low, is_narrow, scaled};
 use super::computer::Place;
-use super::controls::{ButtonKind, ListState};
+use super::controls::{ButtonKind, ListState, Scroll};
 use super::prop::Frame;
 use super::{GAP, Ui, columns};
 
 const LEFT_PERCENT: f32 = 47.0;
+const NARROW_LEFT_PERCENT: f32 = 44.0;
+/// With less columns, the values are close together.
+const WIDE_COLUMNS: i32 = 92;
 const PROJECT: &str = "This project";
 const OTHER: &str = "Other";
 const CPU: &str = "CPU";
@@ -40,9 +43,11 @@ const BLOCK: i32 = 4;
 const BLOCK_SPACE: i32 = 2;
 /// Of the values beside a bar in a low window.
 const VALUE_COLUMNS: i32 = 14;
+const NARROW_VALUE_COLUMNS: i32 = 12;
 const NAME_COLUMNS: i32 = 5;
 /// The columns of the table, from its right end.
 const TABLE: [(&str, i32, i32); 3] = [(CPU, 22, 4), (RAM, 12, 8), (GPU, 3, 4)];
+const NARROW_TABLE: [(&str, i32, i32); 3] = [(CPU, 14, 4), (RAM, 6, 7), (GPU, 1, 4)];
 
 const GIB: f64 = (1u64 << 30) as f64;
 const MIB: f64 = (1u64 << 20) as f64;
@@ -144,6 +149,14 @@ fn draw_mark(ui: &mut Ui, name: &str, x: f32, y: f32, color: Color) -> f32 {
     x + space + width
 }
 
+/// The height of the left side in a low window: the meters, the disk and its parts.
+fn low_height(ui: &Ui) -> i32 {
+    const METERS: i32 = 4;
+    let step = (ui.border / 2).max(1);
+    let parts = DISK_PARTS.len() as i32;
+    (METERS + 1) * (ui.line + 3 * step) + parts * (ui.line - step)
+}
+
 /// A text that ends at the right end of an area.
 pub fn label_right(ui: &mut Ui, text: &str, area: Rect, color: Color) {
     let width = ((columns(text) * ui.cell) as f32).min(area.width);
@@ -196,6 +209,8 @@ pub struct Utilization {
     /// The first scan starts when the window opens.
     asked: bool,
     list: ListState,
+    /// Of the left side, if the window is too low for it.
+    scroll: Scroll,
 }
 
 /// The rows of the left side.
@@ -204,6 +219,8 @@ struct Column {
     y: f32,
     width: f32,
     low: bool,
+    /// Of the values beside a bar.
+    value_columns: i32,
 }
 
 impl Column {
@@ -222,7 +239,7 @@ impl Column {
         label_right(ui, value.unwrap_or(UNAVAILABLE), row, color);
         let bar = if self.low {
             let start = (NAME_COLUMNS * ui.cell) as f32;
-            let width = self.width - start - ((VALUE_COLUMNS + 1) * ui.cell) as f32;
+            let width = self.width - start - ((self.value_columns + 1) * ui.cell) as f32;
             Rect::new(
                 self.x + start,
                 self.y + 2.0 * step,
@@ -339,12 +356,30 @@ impl Utilization {
         let end = draw_mark(ui, PROJECT, header.x, y, own);
         draw_mark(ui, OTHER, end + 2.0 * ui.cell as f32, y, other);
 
-        let width = (body.width * LEFT_PERCENT / 100.0).trunc();
+        let narrow = is_narrow(ui, body, WIDE_COLUMNS);
+        let (percent, value_columns) = if narrow {
+            (NARROW_LEFT_PERCENT, NARROW_VALUE_COLUMNS)
+        } else {
+            (LEFT_PERCENT, VALUE_COLUMNS)
+        };
+        let width = (body.width * percent / 100.0).trunc();
+        let low = is_low(ui, body);
+        // Only a low window can be too low.
+        let content = if low { low_height(ui) } else { 0 };
+        let area = Rect { width, ..body };
+        let left = ui.pane(area, content, &mut self.scroll);
+        // The edge of a glyph can be one pixel after its cell.
+        let width_of_text = left.width + ui.border as f32;
+        ui.begin_clip(Rect {
+            width: width_of_text,
+            ..left
+        });
         let mut column = Column {
-            x: body.x,
-            y: body.y,
-            width,
-            low: is_low(ui, body),
+            x: left.x,
+            y: left.y - self.scroll.offset as f32,
+            width: left.width,
+            low,
+            value_columns,
         };
         let (host, project) = (view.host, view.project);
         let cpu = Meter::percent(host.cpu, project.cpu);
@@ -356,12 +391,20 @@ impl Utilization {
         column.meter(ui, GPU, gpu.as_ref(), Unit::Percent);
         column.meter(ui, VRAM, gpu_memory.as_ref(), Unit::Bytes);
         column.disk(ui, view.disk.as_ref());
+        ui.end_clip();
         let x = body.x + width + (2 * GAP) as f32;
         let area = Rect::new(x, body.y, body.right() - x, body.height);
-        self.draw_processes(ui, &processes(place, &view), area);
+        let table = if narrow { NARROW_TABLE } else { TABLE };
+        self.draw_processes(ui, &processes(place, &view), table, area);
     }
 
-    fn draw_processes(&mut self, ui: &mut Ui, rows: &[(String, ProcessUsage)], area: Rect) {
+    fn draw_processes(
+        &mut self,
+        ui: &mut Ui,
+        rows: &[(String, ProcessUsage)],
+        table: [(&str, i32, i32); 3],
+        area: Rect,
+    ) {
         let line = ui.line as f32;
         let cell = ui.cell as f32;
         let (heading, muted, text) = (ui.theme.heading, ui.theme.muted, ui.theme.text);
@@ -381,7 +424,7 @@ impl Utilization {
             width: columns as f32 * cell,
             ..row
         };
-        for (name, from_right, columns) in TABLE {
+        for (name, from_right, columns) in table {
             let place = part(row, from_right, columns);
             label_right(
                 ui,
@@ -406,12 +449,12 @@ impl Utilization {
                     .map(|bytes| format!("{mark}{}", size_text(bytes))),
                 usage.gpu.map(percent_text),
             ];
-            for ((_, from_right, columns), value) in TABLE.into_iter().zip(values) {
+            for ((_, from_right, columns), value) in table.into_iter().zip(values) {
                 let place = part(row, from_right, columns);
                 let color = if value.is_some() { text } else { muted };
                 label_right(ui, value.as_deref().unwrap_or(NOTHING), place, color);
             }
-            let (_, from_right, columns) = TABLE[0];
+            let (_, from_right, columns) = table[0];
             let end = part(row, from_right, columns).x;
             let area = Rect {
                 x: row.x + cell,

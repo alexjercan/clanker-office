@@ -77,7 +77,7 @@ fn files(stage: &mut Stage) {
     stage.ticket(4, CARD, "", vec![bytes(SHOT, cards())], source);
 }
 
-fn used(stage: &mut Stage) {
+pub fn used(stage: &mut Stage) {
     files(stage);
     stage.open_printer();
 }
@@ -134,7 +134,7 @@ fn chart() -> Vec<u8> {
     png.into_inner()
 }
 
-fn image_page(stage: &mut Stage) {
+pub fn image_page(stage: &mut Stage) {
     files(stage);
     stage.present(CLEO, 6, CHART, &chart());
     stage.open_printer();

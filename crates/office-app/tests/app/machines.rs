@@ -32,7 +32,7 @@ fn approval() -> MachineApproval {
     }
 }
 
-fn toaster() -> MachineView {
+pub fn toaster() -> MachineView {
     let mut machine = machine(Bay::all().next().unwrap(), Sprite::Skin(Skin::Terminal));
     machine.name = "Toaster".into();
     let tools = ["toast", "clean"].map(|name| MachineTool {
@@ -54,7 +54,7 @@ fn toaster() -> MachineView {
     machine
 }
 
-fn call(tool: &str, agent: Option<u32>, result: &str) -> MachineCall {
+pub fn call(tool: &str, agent: Option<u32>, result: &str) -> MachineCall {
     MachineCall {
         agent: agent.map(agent_id),
         tool: format!("{}_{tool}", toaster().id),
@@ -66,7 +66,7 @@ fn call(tool: &str, agent: Option<u32>, result: &str) -> MachineCall {
     }
 }
 
-fn install(floor: &FakeFloor, machine: MachineView) {
+pub fn install(floor: &FakeFloor, machine: MachineView) {
     floor.change(|view| {
         view.machines = Arc::new(MachinesView {
             machines: vec![machine],

@@ -79,7 +79,7 @@ fn open(stage: &mut Stage) {
     stage.open_prop(machine_point(Bay::TICKETS));
 }
 
-fn idle(stage: &mut Stage) {
+pub fn idle(stage: &mut Stage) {
     install(stage, toaster());
     open(stage);
 }
@@ -105,7 +105,7 @@ fn with_calls(stage: &mut Stage) -> MachineView {
     toaster
 }
 
-fn calls(stage: &mut Stage) {
+pub fn calls(stage: &mut Stage) {
     let machine = with_calls(stage);
     install(stage, machine);
     open(stage);
@@ -116,7 +116,7 @@ fn markdown_call(stage: &mut Stage) {
     stage.choose("Call", "report");
 }
 
-fn failed(stage: &mut Stage) {
+pub fn failed(stage: &mut Stage) {
     let mut machine = with_calls(stage);
     let error = "The program of the machine ended with exit code 1.\n\
                  Traceback: No module named 'bread'";
@@ -161,7 +161,7 @@ fn approval_changed(stage: &mut Stage) {
     }));
 }
 
-const TEAM: &[Stand] = &[lounge(ADA), lounge(BOB)];
+pub const TEAM: &[Stand] = &[lounge(ADA), lounge(BOB)];
 
 pub const MACHINE_SCENES: &[Scene] = &[
     scene("v2-approval-changed", 1.0, approval_changed, &[]),

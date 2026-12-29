@@ -7,19 +7,24 @@ use office_core::machine::{MachineCall, MachineStatus, MachineTool, MachineView,
 use super::approval::needs_answer;
 use super::canvas::{Color, Rect};
 use super::clock::TimeFormat;
+use super::command::is_narrow;
 use super::computer::Place;
 use super::controls::{ButtonKind, ListState, Scroll};
 use super::editor::Editor;
 use super::files::{LIST_PERCENT, OWNER_COLUMNS, TIME_COLUMNS};
 use super::history::Ink;
 use super::markdown::{self, Rows};
-use super::prop::{Frame, Message, agent_name};
+use super::prop::{Frame, Message, agent_name, draw_back};
 use super::selection::{Sheet, TextId};
 use super::{GAP, Ui, columns};
 
 const DOT: i32 = 6;
-/// The part of the window for the arguments of a test.
+/// With less columns, the window shows the list or the details.
+const WIDE_COLUMNS: i32 = 76;
+/// The most rows for the arguments of a test.
 const ARGUMENT_ROWS: i32 = 8;
+/// Of a tool, before the arguments get smaller.
+const ABOUT_ROWS: i32 = 2;
 const FAILURE_ROWS: usize = 3;
 const TAB: &str = "Tab";
 const REFRESH: &str = "Refresh";
@@ -82,6 +87,8 @@ struct Shown {
 pub struct Inspector {
     machine: MachineId,
     tab: Tab,
+    /// In a narrow window, the details have the complete page.
+    is_open: bool,
     /// `None` is the newest call.
     call: Option<MachineCall>,
     call_list: ListState,
@@ -104,6 +111,9 @@ struct Window<'a, 'b> {
     message: &'a mut Message,
     left: Rect,
     right: Rect,
+    /// A narrow window has only one of them.
+    shows_list: bool,
+    shows_details: bool,
 }
 
 impl Window<'_, '_> {
@@ -178,6 +188,7 @@ impl Inspector {
         Self {
             machine,
             tab: Tab::default(),
+            is_open: false,
             call: None,
             call_list: ListState::default(),
             shown: None,
@@ -190,6 +201,17 @@ impl Inspector {
             value: SecretValue(String::new()),
             value_field: Editor::secret(),
         }
+    }
+
+    /// Escape goes back to the list of a narrow window. Returns false if the window must close.
+    pub fn keep(&mut self) -> bool {
+        self.is_open && self.go_back()
+    }
+
+    /// Show the list again. A value that the user did not save goes away.
+    fn go_back(&mut self) -> bool {
+        self.clear_value();
+        std::mem::take(&mut self.is_open)
     }
 
     pub fn machine(&self) -> &MachineId {
@@ -210,12 +232,56 @@ impl Inspector {
         let Some(machine) = machine.filter(|machine| !needs_answer(machine)) else {
             return false;
         };
+        let narrow = is_narrow(ui, body, WIDE_COLUMNS);
+        self.is_open &= narrow && self.has_rows(machine);
+        if self.is_open {
+            self.draw_open(ui, (header, body), place, machine, message);
+            return true;
+        }
+        if narrow {
+            // The list has the keys, not the hidden details.
+            self.arguments_field.focused = false;
+            self.value_field.focused = false;
+        }
         let mut right = header.right();
-        let revoke = ui.from_right(&mut right, header.y, REVOKE);
+        // A narrow window has a second row for the tabs.
+        let tabs = if narrow {
+            let row = Rect {
+                y: body.y,
+                width: body.width,
+                ..header
+            };
+            let used = row.height + GAP as f32;
+            body.y += used;
+            body.height -= used;
+            row
+        } else {
+            header
+        };
+        let mut tabs_right = tabs.right();
+        let revoke = ui.from_right(&mut tabs_right, tabs.y, REVOKE);
+        if !narrow {
+            right = tabs_right;
+        }
         let has_failed = matches!(machine.status, MachineStatus::Failed(_));
         let start = if has_failed { START_AGAIN } else { REFRESH };
         let refresh = ui.from_right(&mut right, header.y, start);
-        self.draw_header(ui, machine, header, right);
+        let title = if narrow {
+            self.draw_tabs(ui, tabs, tabs.x);
+            right
+        } else {
+            let x = right - tabs_width(ui) as f32;
+            self.draw_tabs(ui, tabs, x);
+            x
+        };
+        draw_title(
+            ui,
+            machine,
+            Rect {
+                width: title - header.x,
+                ..header
+            },
+        );
         if let MachineStatus::Failed(error) = &machine.status {
             let at = (body.x as i32, body.y as i32);
             let width = body.width as i32;
@@ -225,8 +291,9 @@ impl Inspector {
             body.y += used as f32;
             body.height -= used as f32;
         }
+        let percent = if narrow { 100.0 } else { LIST_PERCENT };
         let left = Rect {
-            width: (body.width * LIST_PERCENT / 100.0).trunc(),
+            width: (body.width * percent / 100.0).trunc(),
             ..body
         };
         let x = left.right() + (2 * GAP) as f32;
@@ -236,6 +303,8 @@ impl Inspector {
             message,
             left,
             right: Rect::new(x, body.y, body.right() - x, body.height),
+            shows_list: true,
+            shows_details: !narrow,
         };
         let is_idle = machine.status != MachineStatus::Starting;
         if ui.button(start, "", refresh, is_idle, ButtonKind::Plain)
@@ -249,33 +318,54 @@ impl Inspector {
         {
             return false;
         }
-        match self.tab {
-            Tab::Calls => self.draw_calls(ui, &mut window),
-            Tab::Tools => self.draw_tools(ui, &mut window),
-            Tab::Secrets => self.draw_secrets(ui, &mut window),
-        }
+        self.draw_tab(ui, &mut window);
         true
     }
 
-    fn draw_header(&mut self, ui: &mut Ui, machine: &MachineView, header: Rect, right: f32) {
-        let tabs: i32 = Tab::ALL
-            .iter()
-            .map(|tab| ui.button_width(tab.label()) + GAP)
-            .sum();
-        let mut x = right - tabs as f32;
-        let title = Rect {
-            width: x - header.x,
-            ..header
+    /// The tab has something to open.
+    fn has_rows(&self, machine: &MachineView) -> bool {
+        match self.tab {
+            Tab::Calls => !machine.calls.is_empty(),
+            Tab::Tools => !machine.tools.is_empty(),
+            Tab::Secrets => !machine.secrets.is_empty(),
+        }
+    }
+
+    /// The details in a narrow window, with a button to the list.
+    fn draw_open(
+        &mut self,
+        ui: &mut Ui,
+        (mut header, body): (Rect, Rect),
+        place: &Place,
+        machine: &MachineView,
+        message: &mut Message,
+    ) {
+        let goes_back = draw_back(ui, self.tab.label(), &mut header);
+        draw_title(ui, machine, header);
+        let mut window = Window {
+            place,
+            machine,
+            message,
+            left: body,
+            right: body,
+            shows_list: false,
+            shows_details: true,
         };
-        dot(ui, title, status_color(ui, &machine.status));
-        let title = Rect {
-            x: title.x + 2.0 * ui.cell as f32,
-            width: title.width - 2.0 * ui.cell as f32,
-            ..title
-        };
-        let color = ui.theme.heading;
-        let text = format!("{}: {}", machine.name, machine.status.label());
-        ui.label(&text, title, color);
+        self.draw_tab(ui, &mut window);
+        if goes_back {
+            self.go_back();
+        }
+    }
+
+    fn draw_tab(&mut self, ui: &mut Ui, window: &mut Window) {
+        match self.tab {
+            Tab::Calls => self.draw_calls(ui, window),
+            Tab::Tools => self.draw_tools(ui, window),
+            Tab::Secrets => self.draw_secrets(ui, window),
+        }
+    }
+
+    fn draw_tabs(&mut self, ui: &mut Ui, header: Rect, mut x: f32) {
         for tab in Tab::ALL {
             let width = ui.button_width(tab.label()) as f32;
             let area = Rect { x, width, ..header };
@@ -308,6 +398,10 @@ impl Inspector {
             self.call = None;
         }
         self.call_list.selected = known.or((!calls.is_empty()).then_some(0));
+        if !window.shows_list {
+            self.draw_call(ui, window, calls[known.unwrap_or(0)]);
+            return;
+        }
         let list = ui.list(window.left, calls.len(), false, true, &mut self.call_list);
         if calls.is_empty() {
             empty(ui, list.row(0), NO_CALLS);
@@ -321,13 +415,16 @@ impl Inspector {
             draw_call_row(ui, window, call, row, is_selected);
             if ui.is_clicked(CALL, short_name(window.machine, &call.tool), row) {
                 selected = i;
+                self.is_open = true;
             }
         }
         if selected != known.unwrap_or(0) {
             self.call = Some(calls[selected].clone());
             self.scroll = Scroll::default();
         }
-        self.draw_call(ui, window, calls[selected]);
+        if window.shows_details {
+            self.draw_call(ui, window, calls[selected]);
+        }
     }
 
     fn draw_call(&mut self, ui: &mut Ui, window: &Window, call: &MachineCall) {
@@ -388,6 +485,10 @@ impl Inspector {
         let last = tools.len().checked_sub(1);
         let selected = self.tool_list.selected.unwrap_or(0);
         self.tool_list.selected = last.map(|last| selected.min(last));
+        if !window.shows_list {
+            self.draw_tool(ui, window, &tools[selected.min(tools.len() - 1)]);
+            return;
+        }
         let keys = !self.arguments_field.focused;
         let before = self.tool_list.selected;
         let list = ui.list(window.left, tools.len(), false, keys, &mut self.tool_list);
@@ -407,6 +508,7 @@ impl Inspector {
             ui.label(name, row, color);
             if clicked {
                 selected = i;
+                self.is_open = true;
             }
         }
         self.tool_list.selected = Some(selected);
@@ -416,7 +518,9 @@ impl Inspector {
             self.arguments_field = Editor::default();
             window.message.clear();
         }
-        self.draw_tool(ui, window, &tools[selected]);
+        if window.shows_details {
+            self.draw_tool(ui, window, &tools[selected]);
+        }
     }
 
     fn draw_tool(&mut self, ui: &mut Ui, window: &mut Window, tool: &MachineTool) {
@@ -430,8 +534,11 @@ impl Inspector {
         };
         ui.label(&tool.name, row, heading);
         let button = ui.button_height() as f32;
-        let field = (ARGUMENT_ROWS * ui.line) as f32;
         let bottom = Rect::new(area.x, area.bottom() - button, area.width, button);
+        // The names of the tool and of the field, and the start of the description, stay visible.
+        let others = (2 + ABOUT_ROWS) as f32 * line + 3.0 * gap;
+        let space = bottom.y - area.y - others;
+        let field = ((ARGUMENT_ROWS * ui.line) as f32).min(space).max(line);
         let field = Rect::new(area.x, bottom.y - gap - field, area.width, field);
         let title = Rect {
             y: field.y - line,
@@ -476,6 +583,7 @@ impl Inspector {
             self.call = None;
             self.scroll = Scroll::default();
             self.tab = Tab::Calls;
+            self.is_open = false;
         }
     }
 
@@ -484,6 +592,10 @@ impl Inspector {
         let last = secrets.len().checked_sub(1);
         let selected = self.secret_list.selected.unwrap_or(0);
         self.secret_list.selected = last.map(|last| selected.min(last));
+        if !window.shows_list {
+            self.draw_secret(ui, window, selected.min(secrets.len() - 1));
+            return;
+        }
         let keys = !self.value_field.focused;
         let before = self.secret_list.selected;
         let state = &mut self.secret_list;
@@ -492,7 +604,6 @@ impl Inspector {
             empty(ui, list.row(0), NO_SECRETS);
             return;
         };
-        let state = |is_set| if is_set { IS_SET } else { NOT_SET };
         for (i, secret) in secrets.iter().enumerate().take(list.end).skip(list.first) {
             let row = list.row(i);
             let is_selected = i == selected;
@@ -506,7 +617,7 @@ impl Inspector {
             };
             dot(ui, row, mark);
             let cell = ui.cell as f32;
-            let state = state(secret.is_set);
+            let state = secret_state(secret.is_set);
             let width = columns(state) as f32 * cell;
             let at = Rect {
                 x: row.right() - width - cell,
@@ -522,6 +633,7 @@ impl Inspector {
             ui.label(&secret.name, name, color);
             if ui.is_clicked(SECRET, &secret.name, row) {
                 selected = i;
+                self.is_open = true;
             }
         }
         self.secret_list.selected = Some(selected);
@@ -529,8 +641,13 @@ impl Inspector {
             self.clear_value();
             window.message.clear();
         }
-        let secret = &secrets[selected];
+        if window.shows_details {
+            self.draw_secret(ui, window, selected);
+        }
+    }
 
+    fn draw_secret(&mut self, ui: &mut Ui, window: &mut Window, index: usize) {
+        let secret = &window.machine.secrets[index];
         let area = window.right;
         let (line, gap) = (ui.line as f32, GAP as f32);
         let (heading, muted) = (ui.theme.heading, ui.theme.muted);
@@ -538,7 +655,7 @@ impl Inspector {
             height: line,
             ..area
         };
-        let title = format!("{} {}", secret.name, state(secret.is_set));
+        let title = format!("{} {}", secret.name, secret_state(secret.is_set));
         ui.label(&title, row, heading);
         row.y += line + gap;
         let (at, width) = ((area.x as i32, row.y as i32), area.width as i32);
@@ -575,6 +692,29 @@ impl Inspector {
             }
         }
     }
+}
+
+fn secret_state(is_set: bool) -> &'static str {
+    if is_set { IS_SET } else { NOT_SET }
+}
+
+fn tabs_width(ui: &Ui) -> i32 {
+    let widths = Tab::ALL.iter().map(|tab| ui.button_width(tab.label()));
+    widths.map(|width| width + GAP).sum()
+}
+
+/// The name of the machine and its state.
+fn draw_title(ui: &mut Ui, machine: &MachineView, area: Rect) {
+    dot(ui, area, status_color(ui, &machine.status));
+    let start = 2.0 * ui.cell as f32;
+    let title = Rect {
+        x: area.x + start,
+        width: area.width - start,
+        ..area
+    };
+    let color = ui.theme.heading;
+    let text = format!("{}: {}", machine.name, machine.status.label());
+    ui.label(&text, title, color);
 }
 
 fn caller<'a>(place: &Place<'a>, call: &MachineCall) -> &'a str {

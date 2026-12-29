@@ -28,7 +28,7 @@ fn team(stage: &mut Stage) {
     }
 }
 
-fn rack(stage: &mut Stage) {
+pub fn rack(stage: &mut Stage) {
     team(stage);
     let now = stage.now();
     station::add_commands(&stage.floor, now);
@@ -88,7 +88,7 @@ fn add(stage: &mut Stage) {
     stage.press("+ Add");
 }
 
-fn utilization(stage: &mut Stage) {
+pub fn utilization(stage: &mut Stage) {
     team(stage);
     let now = stage.now();
     station::add_commands(&stage.floor, now);
@@ -117,7 +117,7 @@ fn unknown(stage: &mut Stage) {
     stage.floor.set_utilization(view);
 }
 
-fn git(stage: &mut Stage) {
+pub fn git(stage: &mut Stage) {
     team(stage);
     let now = stage.now();
     station::add_repository(&stage.floor, now);
@@ -132,7 +132,7 @@ fn push(stage: &mut Stage) {
     stage.steps.push(Step::Wait(0.1));
 }
 
-fn github(stage: &mut Stage) {
+pub fn github(stage: &mut Stage) {
     git(stage);
     stage.press("GitHub");
     stage.steps.push(Step::Wait(0.1));

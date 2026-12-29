@@ -967,6 +967,9 @@ added it ("You", the name of the agent, or the name of the source, for example "
 
 Empty list: "The printer is empty."
 
+With less than 76 columns, the window shows the list or the file. A click on a row opens the file, with its
+name in the top row. `< Files` and Escape go back to the list.
+
 ### 4.2 File
 
 The right side has the name, the facts, the preview and the buttons.
@@ -1120,6 +1123,9 @@ starts and stops them. 4 rows are visible, or 2 in a low window.
 - Another row or "+ Add" does not drop changes: "Save or cancel your changes first.". The form keeps
   its text if the window closes.
 - Escape closes an open list, then the question, then the form, then the window.
+- With less than 92 columns, the window shows the two lists or the details of one row. A click on a row
+  opens the details, with Edit in the top row. `< Jobs` and Escape go back. The form has its buttons in
+  the top row, and Name and Folder side by side.
 
 ## 6. Coffee table
 
@@ -1993,6 +1999,7 @@ in the lounge opens it. The pictures are
 - **Processes:** the agents, jobs and commands with CPU, RAM and GPU, the busiest first. An agent and a
   command have their names, and a job of an agent has its description. A `-` is a value that the
   computer does not tell. A `>` before the RAM means that the system did not show all processes.
+- With less than 92 columns, the columns of the table are closer. The left side scrolls if it is too high.
 
 ## 19. Git
 
@@ -2007,6 +2014,8 @@ commits, and the end of the list reads 200 more.
 - Below the list is the selected commit: title, Commit, Author, Date, and the changed files with `+41 -6`
   or "binary". It has no text of the changes. In a low window, a click opens the commit alone, with
   `< Commits`.
+- With less than 92 columns, the author and the ID are only in the details, and the files are below the
+  facts of the commit.
 - A click on an ID copies the complete one, in the list and in the details. A click on the title in the details
   copies the title.
 - Sync gets the commits of the remote. Push asks first: "Push master to origin/master?" with the commit

@@ -12,13 +12,13 @@ use office_core::todo::TodoPriority;
 
 use super::canvas::{Color, Rect};
 use super::clock::{Clock, TimeFormat};
-use super::command::{Act as FormAct, Form, is_low, load_label, scaled, timeout_label};
+use super::command::{Act as FormAct, Form, is_low, is_narrow, load_label, scaled, timeout_label};
 use super::computer::Place;
 use super::controls::{ButtonKind, FIELD_PAD, ListState};
 use super::editor::Editor;
 use super::files::{LIST_PERCENT, OWNER_COLUMNS, TIME_COLUMNS};
 use super::load::poll;
-use super::prop::{Frame, Message, agents_by_desk};
+use super::prop::{Frame, Message, agents_by_desk, draw_back};
 use super::question::{Decision, Question};
 use super::todos::UNSAVED;
 use super::tooltip::{job_duration, job_state};
@@ -46,6 +46,11 @@ const LOW_COMMAND_ROWS: i32 = 2;
 const DESCRIPTION_ROWS: usize = 3;
 /// Of the name of a value in the details of a command.
 const NAME_COLUMNS: i32 = 9;
+/// With less columns, the window shows the lists or the details.
+const WIDE_COLUMNS: i32 = 92;
+const TO_JOBS: &str = "Jobs";
+/// In a narrow window, the description and the command have this part of the height.
+const NARROW_PART: i32 = 6;
 
 /// The jobs and the saved commands of the floor now.
 struct Rack {
@@ -262,6 +267,8 @@ enum Choice {
 pub struct Jobs {
     /// `None` is the first job, or the first command if there is no job.
     selected: Option<Choice>,
+    /// In a narrow window, the details have the complete page.
+    is_open: bool,
     commands: ListState,
     list: ListState,
     /// The question before the deletion of a command.
@@ -280,6 +287,7 @@ impl Default for Jobs {
     fn default() -> Self {
         Self {
             selected: None,
+            is_open: false,
             commands: ListState::default(),
             list: ListState::default(),
             deletes: None,
@@ -299,6 +307,7 @@ impl Jobs {
         Self {
             selected: Some(Choice::Job(agent, job)),
             reveals: true,
+            is_open: true,
             ..Self::default()
         }
     }
@@ -311,18 +320,19 @@ impl Jobs {
     }
 
     /// Escape goes back one step in the window. Returns false if the window must close.
-    pub fn keep(&self, form: &mut Option<Form>) -> bool {
+    pub fn keep(&mut self, form: &mut Option<Form>) -> bool {
         if self.deletes.is_some() || form.as_ref().is_some_and(Form::has_menu) {
             // They read the key themselves.
             return true;
         }
-        form.take().is_some()
+        form.take().is_some() || std::mem::take(&mut self.is_open)
     }
 
     fn select(&mut self, choice: Choice) {
         if self.selected != Some(choice) {
             *self = Self {
                 selected: Some(choice),
+                is_open: self.is_open,
                 commands: self.commands,
                 list: self.list,
                 acts: std::mem::take(&mut self.acts),
@@ -351,8 +361,21 @@ impl Jobs {
         // An open list of the form gets the input alone.
         let page_accept = ui.accept;
         ui.accept = page_accept && !form.as_ref().is_some_and(Form::has_menu);
+        let narrow = is_narrow(ui, body, WIDE_COLUMNS);
+        self.is_open &= narrow;
+        if narrow && (self.is_open || form.is_some()) {
+            ui.accept = page_accept;
+            self.draw_alone(ui, place, (rack, &rows), (header, body), form, message);
+            self.finish(ui, place, rack, (header, body), message, (accept, asks));
+            return;
+        }
+        if narrow {
+            // The list has the keys, not the hidden output.
+            self.viewer.focused = false;
+        }
+        let percent = if narrow { 100.0 } else { LIST_PERCENT };
         let left = Rect {
-            width: (body.width * LIST_PERCENT / 100.0).trunc(),
+            width: (body.width * percent / 100.0).trunc(),
             ..body
         };
         let before = self.selected;
@@ -379,32 +402,83 @@ impl Jobs {
                 self.select(choice);
             }
         }
-        let x = left.right() + (2 * GAP) as f32;
-        let area = Rect::new(x, body.y, body.right() - x, body.height);
-        if let Some(open) = form {
-            let command = open.command;
-            let is_active = rack
-                .commands
-                .iter()
-                .any(|row| Some(row.command.id) == command && !row.active.is_empty());
+        if !narrow {
+            let x = left.right() + (2 * GAP) as f32;
+            let area = Rect::new(x, body.y, body.right() - x, body.height);
             let row = Rect {
                 x,
                 width: header.right() - x,
                 ..header
             };
-            match open.update(ui, place, (row, area), is_active, message) {
-                Some(FormAct::Cancel) => *form = None,
-                Some(FormAct::AskDelete) => self.deletes = command,
-                Some(FormAct::Saved(command)) => {
-                    *form = None;
-                    self.select(Choice::Command(command));
-                    self.draw_right(ui, place, (rack, &rows), area, form);
-                }
-                None => {}
+            if form.is_none()
+                || self.update_form(ui, place, rack, (row, area, false), form, message)
+            {
+                self.draw_right(ui, place, (rack, &rows), (None, area), form);
             }
-        } else {
-            self.draw_right(ui, place, (rack, &rows), area, form);
         }
+        self.finish(ui, place, rack, (header, body), message, (accept, asks));
+    }
+
+    /// The form or the details in a narrow window.
+    fn draw_alone(
+        &mut self,
+        ui: &mut Ui,
+        place: &Place,
+        (rack, rows): (&Rack, &[Row]),
+        (mut header, body): (Rect, Rect),
+        form: &mut Option<Form>,
+        message: &mut Message,
+    ) {
+        if form.is_some() {
+            if !self.update_form(ui, place, rack, (header, body, true), form, message) {
+                return;
+            }
+            self.is_open = true;
+        }
+        let goes_back = draw_back(ui, TO_JOBS, &mut header);
+        self.draw_right(ui, place, (rack, rows), (Some(header), body), form);
+        self.is_open = !goes_back;
+    }
+
+    /// Returns true if the command is saved. Its details take the place of the form.
+    fn update_form(
+        &mut self,
+        ui: &mut Ui,
+        place: &Place,
+        rack: &Rack,
+        (header, area, narrow): (Rect, Rect, bool),
+        form: &mut Option<Form>,
+        message: &mut Message,
+    ) -> bool {
+        let Some(open) = form else { return false };
+        let command = open.command;
+        let is_active = rack
+            .commands
+            .iter()
+            .any(|row| Some(row.command.id) == command && !row.active.is_empty());
+        match open.update(ui, place, (header, area), narrow, is_active, message) {
+            Some(FormAct::Cancel) => *form = None,
+            Some(FormAct::AskDelete) => self.deletes = command,
+            Some(FormAct::Saved(command)) => {
+                *form = None;
+                self.select(Choice::Command(command));
+                return true;
+            }
+            None => {}
+        }
+        false
+    }
+
+    /// The question and the problem are in front of the page.
+    fn finish(
+        &mut self,
+        ui: &mut Ui,
+        place: &Place,
+        rack: &Rack,
+        (header, body): (Rect, Rect),
+        message: &mut Message,
+        (accept, asks): (bool, bool),
+    ) {
         ui.accept = accept;
         if asks {
             self.ask_delete(ui, place, rack, (header, body), message);
@@ -456,8 +530,14 @@ impl Jobs {
             .map(|row| Choice::Job(row.agent.id, row.job.id));
         let command = || Some(Choice::Command(rack.commands.first()?.command.id));
         match job.or_else(command) {
-            Some(choice) => self.select(choice),
-            None => self.selected = None,
+            Some(choice) => {
+                self.is_open &= self.selected.is_none();
+                self.select(choice);
+            }
+            None => {
+                self.is_open = false;
+                self.selected = None;
+            }
         }
     }
 
@@ -508,7 +588,7 @@ impl Jobs {
     ) -> Option<Choice> {
         let color = ui.theme.heading;
         ui.label(COMMANDS, header, color);
-        let mut right = left.right();
+        let mut right = left.right().min(header.right());
         let add = ui.from_right(&mut right, header.y, ADD);
         if ui.button(ADD, "", add, true, ButtonKind::Plain) {
             if form.as_ref().is_some_and(Form::is_changed) {
@@ -575,6 +655,7 @@ impl Jobs {
                 }
             }
             if ui.is_clicked(COMMAND, name, row) {
+                self.is_open = true;
                 clicked = Some(Choice::Command(id));
             }
         }
@@ -644,6 +725,7 @@ impl Jobs {
                 acts_on = Some(*entry);
             }
             if ui.is_clicked(JOB, &command, row) {
+                self.is_open = true;
                 clicked = Some(Choice::Job(entry.agent.id, entry.job.id));
             }
         }
@@ -659,25 +741,26 @@ impl Jobs {
         clicked
     }
 
+    /// The details of the selected row. In a narrow window, `header` has the title and the button.
     fn draw_right(
         &mut self,
         ui: &mut Ui,
         place: &Place,
         (rack, rows): (&Rack, &[Row]),
-        area: Rect,
+        (header, area): (Option<Rect>, Rect),
         form: &mut Option<Form>,
     ) {
         match self.selected {
             Some(Choice::Job(agent, job)) => {
                 let mut rows = rows.iter();
                 if let Some(row) = rows.find(|row| row.agent.id == agent && row.job.id == job) {
-                    self.draw_details(ui, place, row, area);
+                    self.draw_details(ui, place, row, (header, area));
                 }
             }
             Some(Choice::Command(id)) => {
                 let mut commands = rack.commands.iter();
                 if let Some(command) = commands.find(|row| row.command.id == id) {
-                    self.draw_command_details(ui, place, (rack, command), area, form);
+                    self.draw_command_details(ui, place, (rack, command), (header, area), form);
                 }
             }
             None => {}
@@ -747,7 +830,7 @@ impl Jobs {
         ui: &mut Ui,
         place: &Place,
         (rack, row): (&Rack, &CommandRow),
-        area: Rect,
+        (header, area): (Option<Rect>, Rect),
         form: &mut Option<Form>,
     ) {
         let command = &row.command;
@@ -756,15 +839,17 @@ impl Jobs {
         let width = area.width as i32;
         let theme = &ui.theme;
         let (heading, muted, text) = (theme.heading, theme.muted, theme.text);
-        let first = Rect {
-            height: line,
-            ..area
-        };
+        let button = ui.button_height() as f32;
+        let bottom = area.bottom() - button;
+        let (mut right, top) = header.map_or((area.right(), bottom), |row| (row.right(), row.y));
+        let edit = ui.from_right(&mut right, top, EDIT);
+        let (first, y) = title_place(ui, header, area, right);
         ui.label(&command.name, first, heading);
         // A long description cannot hide the output.
-        let limit = (area.height / 4.0) as i32 / ui.line;
-        let limit = Some(limit.max(1) as usize);
-        let y = area.y + line;
+        let limit = Some(match header {
+            Some(_) => narrow_rows(ui, area),
+            None => ((area.height / 4.0) as i32 / ui.line).max(1) as usize,
+        });
         let at = (area.x as i32, y as i32);
         ui.paragraph(&command.description, at, width, limit, text);
         let gap = (2 * ui.border) as f32;
@@ -774,8 +859,6 @@ impl Jobs {
         if command.gpu {
             load.push_str(", GPU");
         }
-        let half = (area.width / 2.0).trunc();
-        let name_width = (NAME_COLUMNS * ui.cell) as f32;
         let priority: TodoPriority = command.priority;
         let timeout = timeout_label(command.timeout());
         let status = run.map(|run| (run.label(), run.color(ui)));
@@ -783,33 +866,45 @@ impl Jobs {
         let time = time
             .filter(|time| !time.is_empty())
             .map(|time| (time, text));
-        let values = [
-            ("Load", Some((load, text)), "Status", status),
-            (
-                "Priority",
-                Some((priority.label().to_owned(), text)),
-                "Time",
-                time,
-            ),
-            ("Timeout", Some((timeout, text)), "", None),
-        ];
-        for (name, value, second_name, second) in values {
-            for (x, name, value) in [(area.x, name, value), (area.x + half, second_name, second)] {
-                if let Some((value, color)) = value {
-                    let place = Rect::new(x, y, half, line);
-                    ui.label(name, place, muted);
-                    let place = Rect {
-                        x: x + name_width,
-                        width: half - name_width,
-                        ..place
-                    };
-                    ui.label(&value, place, color);
-                }
+        let load = ("Load", Some((load, text)));
+        let priority = ("Priority", Some((priority.label().to_owned(), text)));
+        let timeout = ("Timeout", Some((timeout, text)));
+        let (status, time) = (("Status", status), ("Time", time));
+        // The parts of the width for each value.
+        let (rows, parts) = if header.is_some() {
+            let first = vec![(load, 1.0), (priority, 1.0), (timeout, 1.0)];
+            (vec![first, vec![(status, 2.0), (time, 1.0)]], 3.0)
+        } else {
+            let first = vec![(load, 1.0), (status, 1.0)];
+            let second = vec![(priority, 1.0), (time, 1.0)];
+            (vec![first, second, vec![(timeout, 1.0)]], 2.0)
+        };
+        let part = (area.width / parts).trunc();
+        for row in rows {
+            let mut x = area.x;
+            for ((name, value), parts) in row {
+                let place = Rect::new(x, y, part * parts, line);
+                x = place.right();
+                let Some((value, color)) = value else {
+                    continue;
+                };
+                ui.label(name, place, muted);
+                let columns = if header.is_some() {
+                    columns(name) + 1
+                } else {
+                    NAME_COLUMNS
+                };
+                let start = (columns * ui.cell) as f32;
+                let place = Rect {
+                    x: place.x + start,
+                    width: place.width - start,
+                    ..place
+                };
+                ui.label(&value, place, color);
             }
             y += line;
         }
         y += gap;
-        let button = ui.button_height() as f32;
         let place_of_line = Rect::new(area.x, y, area.width, button);
         ui.sunken(place_of_line, false);
         let pad = (ui.border + FIELD_PAD) as f32;
@@ -832,17 +927,26 @@ impl Jobs {
         y += button + GAP as f32;
 
         self.read_command_output(place, run);
-        let mut right = area.right();
-        let edit = ui.from_right(&mut right, area.bottom() - button, EDIT);
         if ui.button(EDIT, "", edit, true, ButtonKind::Plain) {
             *form = Some(Form::edit(command));
         }
-        let output = Rect::new(area.x, y, area.width, edit.y - GAP as f32 - y);
+        let bottom = if header.is_some() {
+            area.bottom()
+        } else {
+            bottom - GAP as f32
+        };
+        let output = Rect::new(area.x, y, area.width, bottom - y);
         let follow = Some(&mut self.follow);
         ui.viewer(OUTPUT, &mut self.viewer, &self.output, output, follow);
     }
 
-    fn draw_details(&mut self, ui: &mut Ui, place: &Place, row: &Row, area: Rect) {
+    fn draw_details(
+        &mut self,
+        ui: &mut Ui,
+        place: &Place,
+        row: &Row,
+        (header, area): (Option<Rect>, Rect),
+    ) {
         let (job, line) = (row.job, ui.line as f32);
         let mut title = format!(
             "{}, job #{} {}",
@@ -856,45 +960,69 @@ impl Jobs {
         let theme = &ui.theme;
         let (heading, muted, text, danger) =
             (theme.heading, theme.muted, theme.text, theme.danger_text);
-        let first = Rect {
-            height: line,
-            ..area
-        };
+        let right = header.map_or(area.right(), |row| row.right());
+        let (first, mut y) = title_place(ui, header, area, right);
         ui.label(&title, first, heading);
         let times = times(row, &ui.clock);
-        let second = Rect {
-            y: area.y + line,
-            ..first
-        };
-        ui.label(&times, second, muted);
-        let mut y = area.y + 2.0 * line;
+        let row_at = |y: f32| Rect::new(area.x, y, area.width, line);
+        ui.label(&times, row_at(y), muted);
+        y += line;
         let width = area.width as i32;
         let description = row.entry.map(|entry| entry.description.as_str());
         if let Some(description) = description.filter(|text| !text.is_empty()) {
-            let limit = Some(DESCRIPTION_ROWS);
+            let limit = Some(match header {
+                Some(_) => narrow_rows(ui, area),
+                None => DESCRIPTION_ROWS,
+            });
             let at = (area.x as i32, y as i32);
             ui.paragraph(description, at, width, limit, heading);
             y += ui.text_height(description, width, limit) as f32;
         }
         let command = job.command_line();
         // A long command cannot hide the output.
-        let limit = (area.height / 3.0) as i32 / ui.line * ui.line;
-        let height = ui.text_height(&command, width, None).min(limit);
         let at = (area.x as i32, y as i32);
-        ui.canvas.begin_clip(Rect::at(at.0, at.1, width, height));
-        ui.paragraph(&command, at, width, None, text);
-        ui.canvas.end_clip();
-        y += height as f32;
-        if let Some(error) = &job.error {
-            ui.label(error, Rect { y, ..first }, danger);
+        if header.is_some() {
+            let limit = Some(narrow_rows(ui, area));
+            ui.paragraph(&command, at, width, limit, text);
+            y += ui.text_height(&command, width, limit) as f32;
+        } else {
+            let limit = (area.height / 3.0) as i32 / ui.line * ui.line;
+            let height = ui.text_height(&command, width, None).min(limit);
+            ui.canvas.begin_clip(Rect::at(at.0, at.1, width, height));
+            ui.paragraph(&command, at, width, None, text);
+            ui.canvas.end_clip();
+            y += height as f32;
         }
-        // The line of the error stays free, so that the output does not move.
-        y += line + GAP as f32;
+        if let Some(error) = &job.error {
+            ui.label(error, row_at(y), danger);
+        }
+        // The line of the error stays free, so that the output does not move. A narrow window has no
+        // space for that.
+        if header.is_none() || job.error.is_some() {
+            y += line;
+        }
+        y += GAP as f32;
         self.read_output(place, row);
         let place = Rect::new(area.x, y, area.width, area.bottom() - y);
         let follow = Some(&mut self.follow);
         ui.viewer(OUTPUT, &mut self.viewer, &self.output, place, follow);
     }
+}
+
+/// The place of the title of the details, and the start of the rest. A narrow window has it in the header.
+fn title_place(ui: &Ui, header: Option<Rect>, area: Rect, right: f32) -> (Rect, f32) {
+    match header {
+        Some(row) => (Rect::new(row.x, row.y, right - row.x, row.height), area.y),
+        None => {
+            let height = ui.line as f32;
+            (Rect { height, ..area }, area.y + height)
+        }
+    }
+}
+
+/// The rows of the description and of the command in a narrow window.
+fn narrow_rows(ui: &Ui, area: Rect) -> usize {
+    (area.height as i32 / NARROW_PART / ui.line).max(1) as usize
 }
 
 /// The part of the window for a question.

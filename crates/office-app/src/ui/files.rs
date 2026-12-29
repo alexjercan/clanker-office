@@ -9,6 +9,7 @@ use office_core::printer::{FileData, FileView, NewFile, PrinterView};
 
 use super::canvas::Rect;
 use super::clock::TimeFormat;
+use super::command::is_narrow;
 use super::composer::PASTED_NAME;
 use super::computer::Place;
 use super::controls::{ButtonKind, LIST_BAR_SPACE, ListState};
@@ -16,7 +17,7 @@ use super::document::{Document, NOT_READABLE, Paper};
 use super::editor::Editor;
 use super::image_viewer::{self, ImageViewer};
 use super::player::{self, Player};
-use super::prop::{Frame, Go, Message};
+use super::prop::{Frame, Go, Message, draw_back};
 use super::refs::Reference;
 use super::scroll::Drag;
 use super::selection::TextId;
@@ -32,6 +33,9 @@ pub const OWNER_COLUMNS: i32 = 8;
 /// The columns of a short time.
 pub const TIME_COLUMNS: i32 = 6;
 const FILES_PERCENT: f32 = 48.0;
+/// With less columns, the window shows the list or the file.
+const WIDE_COLUMNS: i32 = 76;
+const TO_FILES: &str = "Files";
 /// The number of a ticket.
 const TICKET_COLUMNS: i32 = 5;
 const LEADING: i32 = 7;
@@ -71,6 +75,8 @@ type Adding = Receiver<Result<Vec<FileId>, String>>;
 pub struct View {
     /// `None` is the first file of the list.
     selected: Option<FileId>,
+    /// In a narrow window, the file has the complete page.
+    is_open: bool,
     list: ListState,
     uses: Uses,
     viewer: Editor,
@@ -118,6 +124,7 @@ impl Files {
     pub fn open(&mut self) {
         self.view.player = Player::default();
         self.view.image = None;
+        self.view.is_open = false;
         self.select(None);
     }
 
@@ -125,6 +132,7 @@ impl Files {
         self.view.player = Player::default();
         self.view.image = None;
         self.select(Some(file));
+        self.view.is_open = true;
     }
 
     pub fn view(&self) -> &View {
@@ -165,9 +173,12 @@ impl Files {
         self.confirms_delete = false;
     }
 
-    /// Escape answers an open question first, or closes the large image. Returns false if there is none.
+    /// Escape answers an open question first, or closes the large image, or goes back to the list of a
+    /// narrow window. Returns false if there is none.
     pub fn keep(&mut self) -> bool {
-        std::mem::take(&mut self.confirms_delete) || self.close_image()
+        std::mem::take(&mut self.confirms_delete)
+            || self.close_image()
+            || std::mem::take(&mut self.view.is_open)
     }
 
     pub fn close_image(&mut self) -> bool {
@@ -229,6 +240,12 @@ impl Files {
             return;
         }
         let files = floor.printer.newest();
+        if is_narrow(ui, body, WIDE_COLUMNS) {
+            let reply = &mut Reply { message, go };
+            self.draw_narrow(ui, place, &files, (header, body), reply);
+            return;
+        }
+        self.view.is_open = false;
         let left = Rect {
             width: (body.width * FILES_PERCENT / 100.0).trunc(),
             ..body
@@ -247,7 +264,39 @@ impl Files {
             ..area
         };
         let reply = &mut Reply { message, go };
-        self.draw_file(ui, place, &files, index, (title, area), reply);
+        self.draw_file(ui, place, &files, index, (Some(title), area), reply);
+    }
+
+    /// The list, or the open file with a button to the list.
+    fn draw_narrow(
+        &mut self,
+        ui: &mut Ui,
+        place: &Place,
+        files: &[&FileView],
+        (mut header, body): (Rect, Rect),
+        reply: &mut Reply,
+    ) {
+        // The button that closes the window is at the right end of the header.
+        let top = body.y.max(header.bottom() + GAP as f32);
+        let page = Rect::new(body.x, top, body.width, body.bottom() - top);
+        let selected = self.view.selected;
+        let open = files.iter().position(|view| Some(view.file.id) == selected);
+        let Some(index) = open.filter(|_| self.view.is_open) else {
+            self.view.is_open = false;
+            // The list has the keys, not the hidden text.
+            self.view.viewer.focused = false;
+            // Nothing shows the preview, so nothing would take its answer.
+            self.view.previewer = Previewer::default();
+            self.draw_list(ui, files, page, reply.message);
+            return;
+        };
+        if draw_back(ui, TO_FILES, &mut header) {
+            self.view.is_open = false;
+            self.confirms_delete = false;
+        }
+        let color = ui.theme.heading;
+        ui.label(&files[index].file.name, header, color);
+        self.draw_file(ui, place, files, index, (None, page), reply);
     }
 
     fn finish(&mut self, message: &mut Message) {
@@ -308,6 +357,7 @@ impl Files {
         self.view.list.selected = selected.or((!files.is_empty()).then_some(0));
         let keys = !self.view.viewer.focused;
         let mut next = draw_files(ui, files, area, keys, &mut self.view.list);
+        let clicked = next.is_some();
         next = next.or(self.view.list.selected);
         let id = next.map(|index| files[index].file.id);
         if id != self.view.selected {
@@ -317,16 +367,19 @@ impl Files {
             }
             self.select(id);
         }
+        // A wide window forgets it in the next frame.
+        self.view.is_open = clicked;
         next
     }
 
+    /// Without a place for the title, the caller drew it.
     fn draw_file(
         &mut self,
         ui: &mut Ui,
         place: &Place,
         files: &[&FileView],
         index: usize,
-        (title, area): (Rect, Rect),
+        (title, area): (Option<Rect>, Rect),
         reply: &mut Reply,
     ) {
         let view = files[index];
@@ -335,13 +388,15 @@ impl Files {
         let preview = self.view.previewer.show(&view.path, ui.clock.elapsed);
 
         let mut space = area;
-        let color = ui.theme.heading;
-        let width = title.width as i32;
-        let height = ui.text_height(&file.name, width, Some(NAME_ROWS)) as f32;
-        let row = take_row(&mut space, height.max(title.height), gap);
-        let y = row.y + ((title.height - height) / 2.0).max(0.0).trunc();
-        let at = (row.x as i32, y as i32);
-        ui.paragraph(&file.name, at, width, Some(NAME_ROWS), color);
+        if let Some(title) = title {
+            let color = ui.theme.heading;
+            let width = title.width as i32;
+            let height = ui.text_height(&file.name, width, Some(NAME_ROWS)) as f32;
+            let row = take_row(&mut space, height.max(title.height), gap);
+            let y = row.y + ((title.height - height) / 2.0).max(0.0).trunc();
+            let at = (row.x as i32, y as i32);
+            ui.paragraph(&file.name, at, width, Some(NAME_ROWS), color);
+        }
 
         let added = ui.clock.text(file.at, TimeFormat::Day);
         let mut facts = vec![
@@ -436,6 +491,7 @@ impl Files {
             if confirmed && message.execute(place, change).is_some() {
                 let next = files.get(index + 1).or(files[..index].last());
                 self.select(next.map(|view| view.file.id));
+                self.view.is_open = false;
             }
             return false;
         }

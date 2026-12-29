@@ -11,9 +11,9 @@ use office_core::work::{FileChange, path_text};
 
 use super::canvas::{Color, Rect};
 use super::clock::TimeFormat;
-use super::command::{is_low, scaled};
+use super::command::{is_low, is_narrow, scaled};
 use super::computer::Place;
-use super::controls::{ButtonKind, ListState, Pill, Scroll};
+use super::controls::{ButtonKind, LIST_BAR_SPACE, ListState, Pill, Scroll};
 use super::graph::{Graph, Line};
 use super::jobs::page_area;
 use super::load::{Load, poll};
@@ -46,6 +46,12 @@ const COMMITS_PART: usize = 200;
 const ID_COLUMNS: usize = 7;
 const REF_COLUMNS: usize = 20;
 const LIST_ROWS: i32 = 9;
+/// With less columns, only the details have the author and the commit ID.
+const WIDE_COLUMNS: i32 = 92;
+/// With less columns, the name of a release starts directly after its tag.
+const NAME_COLUMNS: i32 = 16;
+/// The least columns for the branch of a check.
+const BRANCH_COLUMNS: i32 = 6;
 /// Lengths of the design at the smallest size of the text.
 const LANE: i32 = 14;
 const GRAPH_WIDTH: i32 = 64;
@@ -516,7 +522,8 @@ impl Git {
             top += (LIST_ROWS * row_height + 2 * ui.border) as f32 + 8.0 * step;
         }
         let area = Rect::new(body.x, top, body.width, body.bottom() - top);
-        self.draw_commit(ui, commit, area, low);
+        let stacked = low || is_narrow(ui, body, WIDE_COLUMNS);
+        self.draw_commit(ui, commit, area, stacked);
     }
 
     fn select(&mut self, commit: &Commit) {
@@ -544,11 +551,12 @@ impl Git {
             .min(first.width * LANES_PERCENT / 100.0);
         // Three lanes have the space of the design.
         let start = graph_width.max(scaled(ui, GRAPH_WIDTH));
+        let narrow = is_narrow(ui, area, WIDE_COLUMNS);
         for index in list.first..end {
             let commit = &commits[index];
             let row = list.row(index);
             let is_selected = self.list.selected == Some(index);
-            if draw_commit_row(ui, commit, row, start, is_selected) {
+            if draw_commit_row(ui, commit, (row, start), narrow, is_selected) {
                 clicked = Some(index);
             }
             draw_separator(ui, row, index + 1 == commits.len());
@@ -578,7 +586,7 @@ impl Git {
         clicked
     }
 
-    fn draw_commit(&mut self, ui: &mut Ui, commit: &Commit, area: Rect, low: bool) {
+    fn draw_commit(&mut self, ui: &mut Ui, commit: &Commit, area: Rect, stacked: bool) {
         let step = ui.border as f32 / 2.0;
         let line = ui.line;
         ui.sunken(area, false);
@@ -588,8 +596,8 @@ impl Git {
             area.width - 2.0 * (PAD + ui.border) as f32,
             area.height - 2.0 * ui.border as f32,
         );
-        let half = if low {
-            inner.width
+        let half = if stacked {
+            inner.width - LIST_BAR_SPACE as f32
         } else {
             (area.width * 0.5).trunc() - 20.0 * step
         };
@@ -598,7 +606,11 @@ impl Git {
         let count = files.len() as i32;
         let info = title_height + 3 * line + (9.0 * step) as i32;
         let table = (5.0 * step) as i32 + count.max(1) * line;
-        let content = if low { info + table } else { info.max(table) };
+        let content = if stacked {
+            info + table
+        } else {
+            info.max(table)
+        };
         let view = ui.pane(inner, content, &mut self.details);
         // The bar takes some space of the files.
         ui.begin_clip(view);
@@ -635,7 +647,7 @@ impl Git {
             }
             y += line as f32;
         }
-        let (left, mut y) = if low {
+        let (left, mut y) = if stacked {
             (x, y + 5.0 * step)
         } else {
             let left = area.x + (area.width * 0.5).trunc();
@@ -763,7 +775,13 @@ fn draw_id(ui: &mut Ui, hash: &str, area: Rect, color: Color) -> bool {
 }
 
 /// Returns true for a click that selects the commit.
-fn draw_commit_row(ui: &mut Ui, commit: &Commit, row: Rect, start: f32, is_selected: bool) -> bool {
+fn draw_commit_row(
+    ui: &mut Ui,
+    commit: &Commit,
+    (row, start): (Rect, f32),
+    narrow: bool,
+    is_selected: bool,
+) -> bool {
     let theme = &ui.theme;
     let (background, mark) = (theme.memo_out, theme.run_border);
     let (text, muted, id_color) = if is_selected {
@@ -780,12 +798,20 @@ fn draw_commit_row(ui: &mut Ui, commit: &Commit, row: Rect, start: f32, is_selec
         ui.fill(Rect { width, ..row }, mark);
     }
     let mut x = row.x + start;
-    let author = row.right() - scaled(ui, AUTHOR_LEFT);
+    let time_left = row.right() - scaled(ui, TIME_LEFT);
     let gap = ui.cell as f32;
+    // The right end of the title.
+    let end = if narrow {
+        time_left - gap
+    } else {
+        row.right() - scaled(ui, AUTHOR_LEFT) - gap
+    };
+    // The branches cannot hide the title of a narrow window.
+    let refs_end = if narrow { (x + end) / 2.0 } else { end };
     for CommitRef { kind, name } in &commit.refs {
         let label = cut(name, REF_COLUMNS);
         let width = (columns(&label) * ui.cell) as f32 + 4.0 * ui.border as f32;
-        if x + width > author - gap {
+        if x + width > refs_end {
             break;
         }
         let look = ref_look(ui, *kind);
@@ -799,11 +825,12 @@ fn draw_commit_row(ui: &mut Ui, commit: &Commit, row: Rect, start: f32, is_selec
         width: (right - x).max(0.0),
         ..row
     };
-    ui.label(&commit.title, place(x, author - gap), text);
-    let id = row.right() - scaled(ui, ID_LEFT);
-    ui.label(&commit.author, place(author, id - gap), muted);
-    let time_left = row.right() - scaled(ui, TIME_LEFT);
-    let copies = draw_id(ui, &commit.hash, place(id, time_left - gap), id_color);
+    ui.label(&commit.title, place(x, end), text);
+    let copies = !narrow && {
+        let id = row.right() - scaled(ui, ID_LEFT);
+        ui.label(&commit.author, place(end + gap, id - gap), muted);
+        draw_id(ui, &commit.hash, place(id, time_left - gap), id_color)
+    };
     let time = ui.clock.text(commit.at, TimeFormat::Short);
     ui.label(&time, place(time_left, row.right()), muted);
     ui.is_clicked(COMMIT, &commit.title, row) && !copies
@@ -899,15 +926,18 @@ fn draw_check_run(ui: &mut Ui, check: &CheckRun, row: Rect) {
     let end = area.right() - (columns(&time) + 1) as f32 * cell;
     let x = row.x + scaled(ui, 26);
     let branch = row.x + scaled(ui, 152);
-    let width = branch - x - cell;
+    // Without space for the branch, the name has all of it.
+    let has_branch = end - branch >= BRANCH_COLUMNS as f32 * cell;
+    let width = if has_branch { branch - cell } else { end } - x;
     ui.label(&check.name, Rect { x, width, ..row }, text);
-    let width = (end - branch).max(0.0);
-    let place = Rect {
-        x: branch,
-        width,
-        ..row
-    };
-    ui.label(&check.branch, place, muted);
+    if has_branch {
+        let place = Rect {
+            x: branch,
+            width: end - branch,
+            ..row
+        };
+        ui.label(&check.branch, place, muted);
+    }
 }
 
 fn draw_release(ui: &mut Ui, release: &Release, row: Rect) {
@@ -923,7 +953,10 @@ fn draw_release(ui: &mut Ui, release: &Release, row: Rect) {
     label_right(ui, &time, area, muted);
     let end = area.right() - (columns(&time) + 1) as f32 * cell;
     let x = row.x + scaled(ui, 8);
-    let title = row.x + scaled(ui, 86);
+    let mut title = row.x + scaled(ui, 86);
+    if end - title < NAME_COLUMNS as f32 * cell {
+        title = title.min(x + (columns(&release.tag) + 1) as f32 * cell);
+    }
     let width = title - x - cell;
     ui.label(&release.tag, Rect { x, width, ..row }, heading);
     let width = (end - title).max(0.0);
