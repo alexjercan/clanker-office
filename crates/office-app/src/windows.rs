@@ -380,7 +380,7 @@ impl Windows {
         id
     }
 
-    /// The front window that stays gets the keyboard.
+    /// If the window has the keyboard, the front window that stays gets it.
     fn remove(&mut self, id: WindowId) {
         self.list.retain(|window| window.id != id);
         self.leave(id);
@@ -474,17 +474,17 @@ impl Windows {
     /// Go to the next window in the order of opening.
     fn cycle(&mut self, step: isize, elapsed: f64) {
         let mut ids: Vec<_> = self.open().map(|window| window.id).collect();
-        ids.sort_unstable();
-        let front = self.open().next().map(|window| window.id);
-        let Some(front) = front else {
+        let Some(front) = ids.first().copied() else {
             return;
         };
-        let next = if self.focus.is_none() {
-            front
-        } else {
-            let index = ids.iter().position(|id| *id == front).unwrap_or_default();
-            let count = ids.len() as isize;
-            ids[(index as isize + step).rem_euclid(count) as usize]
+        ids.sort_unstable();
+        let focus = self.focus;
+        let next = match ids.iter().position(|id| focus == Some(*id)) {
+            Some(index) => {
+                let count = ids.len() as isize;
+                ids[(index as isize + step).rem_euclid(count) as usize]
+            }
+            None => front,
         };
         self.raise(next);
         self.list_until = Some(elapsed + LIST_TIME);
@@ -549,6 +549,16 @@ impl Windows {
             }
         }
         self.pointer = self.pressed.unwrap_or(below);
+        // Without a move, a new window keeps the keyboard. The question about a recording is for the window
+        // with the keyboard, and the way to its buttons can cross another window.
+        let is_free = self.pressed.is_none() && ui.microphone.request.is_none();
+        if let Pointer::Window(id) = below
+            && ui.input.is_move()
+            && is_free
+            && !small
+        {
+            self.focus = Some(id);
+        }
         self.follow_pointer(ui);
     }
 
@@ -735,6 +745,7 @@ impl Windows {
                 floor: scene.floor,
                 settings: scene.settings,
                 sim: scene.sim,
+                has_focus: self.focus == Some(window.id),
             };
             let agent = scene.view.agent(bubble.agent());
             let moved = window.at.filter(|_| !small);
@@ -760,8 +771,8 @@ impl Windows {
                     title: &title,
                     seconds: ui.microphone.duration(ui.clock.elapsed),
                 });
-            let is_front = self.focus == Some(window.id);
-            ui.window_case(&title, window.area, is_front, recording)
+            let has_focus = self.focus == Some(window.id);
+            ui.window_case(&title, window.area, has_focus, recording)
         };
         let place = scene.place();
         let recording = self.recording_page(ui);

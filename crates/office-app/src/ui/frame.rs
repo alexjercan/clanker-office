@@ -75,7 +75,7 @@ impl Ui {
         &mut self,
         title: &str,
         outer: Rect,
-        is_front: bool,
+        has_focus: bool,
         recording: Option<Recording>,
     ) -> (Case, bool) {
         let theme = self.theme.clone();
@@ -87,7 +87,7 @@ impl Ui {
             ..outer
         };
         self.fill(shadow, BLACK.fade(SHADOW_ALPHA));
-        let (edge, casing) = if is_front {
+        let (edge, casing) = if has_focus {
             (theme.border_active, theme.casing)
         } else {
             (theme.casing_shadow, theme.casing_dark)

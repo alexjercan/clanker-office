@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use office_app::input::{Key, Modifiers};
-use office_app::ui::canvas::Point;
+use office_app::ui::canvas::{Draw, Point};
 use office_app::ui::jobs::Jobs;
 use office_app::ui::prop::Page;
 use office_app::ui::refs::REFERENCE;
@@ -27,6 +27,8 @@ const ALT: Modifiers = Modifiers {
 const SMALL: (i32, i32) = (640, 360);
 const NORMAL: (i32, i32) = (960, 512);
 const RECORDING: &str = "Recording in Boss";
+/// The room beside a bubble in the middle.
+const FLOOR_BESIDE: Point = Point::new(150.0, 800.0);
 
 impl Desktop {
     /// Open the window of a prop that another window can cover.
@@ -52,9 +54,24 @@ impl Desktop {
         self.app.window_area(title).expect(title)
     }
 
-    fn click_title(&mut self, title: &str) {
+    fn title(&self, title: &str) -> Point {
         let area = self.area(title);
-        self.click_at(Point::new(area.x + 40.0, area.y + 6.0));
+        Point::new(area.x + 40.0, area.y + 6.0)
+    }
+
+    fn click_title(&mut self, title: &str) {
+        self.click_at(self.title(title));
+    }
+
+    /// The edge of the window shows that it has the keyboard.
+    fn is_marked(&self, title: &str) -> bool {
+        let area = self.area(title);
+        let active = self.app.ui.theme.border_active;
+        self.app.ui.canvas.commands.iter().any(|command| {
+            matches!(command, Draw::Fill { area: fill, color }
+                if *color == active && fill.y == area.y && fill.width > area.width / 2.0
+                    && area.contains(fill.center()))
+        })
     }
 }
 
@@ -164,6 +181,132 @@ fn a_click_brings_a_window_to_the_front() {
     desktop.click_at(FLOOR);
     assert_eq!(desktop.focused(), None);
     assert_eq!(desktop.app.windows(), ["Printer", "Boss", "Whiteboard"]);
+}
+
+/// The user points at a window to use it, and clicks it to have it in front.
+#[test]
+fn the_pointer_selects_a_window_and_a_click_raises_it() {
+    let mut desktop = three();
+    let order = ["Boss", "Printer", "Whiteboard"];
+    desktop.point(desktop.title("Boss"));
+    assert_eq!(desktop.focused().as_deref(), Some("Boss"));
+    assert_eq!(desktop.app.windows(), order);
+    assert!(desktop.is_marked("Boss") && !desktop.is_marked("Whiteboard"));
+    desktop.write("Hello");
+    assert_eq!(desktop.typed(), "Hello");
+
+    // The room does not take the keyboard until a click.
+    desktop.point(FLOOR);
+    assert_eq!(desktop.focused().as_deref(), Some("Boss"));
+    desktop.point(desktop.title("Printer"));
+    assert_eq!(desktop.app.windows(), order);
+    desktop.click_at(desktop.title("Printer"));
+    assert_eq!(desktop.app.windows(), ["Boss", "Whiteboard", "Printer"]);
+    desktop.click_at(FLOOR);
+    assert_eq!(desktop.focused(), None);
+}
+
+#[test]
+fn escape_closes_the_window_at_the_pointer() {
+    let mut desktop = three();
+    desktop.point(desktop.title("Printer"));
+    desktop.key(Key::KEY_ESCAPE);
+    assert_eq!(desktop.app.windows(), ["Boss", "Whiteboard"]);
+    assert_eq!(desktop.focused().as_deref(), Some("Whiteboard"));
+    // The next Escape is for the front window, until the pointer moves.
+    desktop.point(desktop.title("Boss"));
+    desktop.key(Key::KEY_ESCAPE);
+    assert_eq!(desktop.app.windows(), ["Whiteboard"]);
+}
+
+#[test]
+fn a_pointer_that_rests_does_not_select() {
+    let mut desktop = three();
+    // The keys start at the selected window, not at the front one.
+    desktop.point(desktop.title("Boss"));
+    desktop.key_with(Key::KEY_RIGHT, ALT);
+    assert_eq!(desktop.focused().as_deref(), Some("Printer"));
+    desktop.wait(0.5);
+    assert_eq!(desktop.focused().as_deref(), Some("Printer"));
+
+    desktop.point(desktop.title("Boss"));
+    desktop.app.show(Page::ServerRack(Jobs::default()));
+    desktop.wait(0.5);
+    assert_eq!(desktop.focused().as_deref(), Some("Server Rack"));
+    desktop.key(Key::KEY_ESCAPE);
+
+    // The end of the directory is no move either.
+    desktop.click_title("Printer");
+    desktop.key_with(Key::KEY_SPACE, HELD);
+    desktop.key(Key::KEY_S);
+    desktop.point(desktop.title("Boss"));
+    desktop.key(Key::KEY_ESCAPE);
+    desktop.wait(0.5);
+    assert_eq!(desktop.focused().as_deref(), Some("Printer"));
+}
+
+/// A notice hides the pointer from the windows. Its end is no move.
+#[test]
+fn a_notice_that_goes_away_does_not_select() {
+    let floor = alpha();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.key(Key::KEY_ONE);
+    floor.notice("The disk is full.");
+    desktop.frame();
+    let dismiss = desktop.control("Dismiss", "").unwrap().center();
+    desktop.app.show(Page::Whiteboard);
+    desktop.frame();
+    desktop.move_window("Whiteboard", Point::new(dismiss.x - 300.0, dismiss.y - 3.0));
+    desktop.click_title("Boss");
+    assert!(desktop.area("Whiteboard").contains(dismiss));
+    desktop.point(dismiss);
+    assert_eq!(desktop.focused().as_deref(), Some("Boss"));
+    desktop.press("Dismiss", "");
+    desktop.wait(0.5);
+    assert!(!desktop.offers("Dismiss"));
+    assert_eq!(desktop.focused().as_deref(), Some("Boss"));
+    desktop.point(Point::new(dismiss.x + 1.0, dismiss.y));
+    assert_eq!(desktop.focused().as_deref(), Some("Whiteboard"));
+}
+
+#[test]
+fn the_way_back_to_a_floor_does_not_select() {
+    let mut desktop = Desktop::new(&[alpha(), floor(2, "/projects/beta", &["Mira"])]);
+    desktop.key(Key::KEY_ONE);
+    desktop.put_aside("Boss");
+    desktop.app.show(Page::Whiteboard);
+    desktop.frame();
+    let boss = desktop.title("Boss");
+    desktop.click_title("Whiteboard");
+    desktop.app.visit(floor_id(2));
+    desktop.point(boss);
+    desktop.app.visit(floor_id(1));
+    desktop.wait(0.5);
+    assert_eq!(desktop.focused().as_deref(), Some("Whiteboard"));
+}
+
+#[test]
+fn a_drag_over_another_window_does_not_select_it() {
+    let mut desktop = three();
+    desktop.hold(desktop.title("Boss"));
+    desktop.drag_to(desktop.title("Whiteboard"));
+    assert_eq!(desktop.focused().as_deref(), Some("Boss"));
+}
+
+/// The outline of a bubble is on its paper.
+#[test]
+fn the_pointer_selects_a_bubble() {
+    let mut desktop = Desktop::new(&[alpha()]);
+    desktop.click_worker(2);
+    desktop.frame();
+    assert!(desktop.is_marked("Helper"));
+    desktop.click_at(FLOOR_BESIDE);
+    assert_eq!(desktop.focused(), None);
+    assert!(!desktop.is_marked("Helper"));
+    desktop.point(desktop.area("Helper").center());
+    assert!(desktop.is_marked("Helper"));
+    desktop.key(Key::KEY_ESCAPE);
+    assert!(desktop.app.windows().is_empty());
 }
 
 #[test]
@@ -406,6 +549,10 @@ fn control_r_works_only_in_the_window_that_records() {
     let mut desktop = records();
     desktop.key_with(Key::KEY_R, HELD);
     assert!(desktop.is_recording());
+    desktop.sees(&[RECORDING]);
+    // The way to the buttons of the question crosses another window.
+    desktop.point(desktop.title("Boss"));
+    assert_eq!(desktop.focused().as_deref(), Some("Printer"));
     desktop.sees(&[RECORDING]);
     // Escape answers the question, and the printer stays.
     desktop.key(Key::KEY_ESCAPE);

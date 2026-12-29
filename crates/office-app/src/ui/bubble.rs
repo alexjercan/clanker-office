@@ -163,6 +163,7 @@ pub struct Place<'a> {
     pub floor: &'a dyn FloorApi,
     pub settings: &'a dyn SettingsApi,
     pub sim: &'a Sim,
+    pub has_focus: bool,
 }
 
 impl Bubble {
@@ -241,8 +242,12 @@ impl Bubble {
         let size = (width, fixed + history);
         let at = moved.unwrap_or_else(|| ui.middle(size));
         self.area = Rect::new(at.x, at.y, size.0 as f32, size.1 as f32);
-        // The paper has no tail, because it is not at its employee.
-        ui.paper(self.area, self.area, 1.0);
+        let edge = if place.has_focus {
+            ui.theme.border_active
+        } else {
+            INK
+        };
+        ui.paper_card(self.area, edge, 1.0);
 
         let (x, mut y) = (self.area.x as i32 + pad, self.area.y as i32 + pad);
         let close_width = ui.button_width(CLOSE);

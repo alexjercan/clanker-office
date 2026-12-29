@@ -119,6 +119,14 @@ impl Ui {
     /// Paper with an outline of one block, a dark edge at the bottom right, and a shadow on the floor.
     /// The tail is missing if the paper covers the anchor.
     pub fn paper(&mut self, area: Rect, anchor: Rect, alpha: f32) {
+        self.paper_card(area, INK, alpha);
+        if !area.overlaps(&anchor) {
+            self.paper_tail_at(area, anchor, alpha);
+        }
+    }
+
+    /// The same without a tail, and with another color of its edge.
+    pub fn paper_card(&mut self, area: Rect, edge: Color, alpha: f32) {
         let size = self.paper_block() as f32;
         let mut inner = area.shrink(size);
         let shadow = Rect {
@@ -126,14 +134,11 @@ impl Ui {
             ..area
         };
         self.paper_steps(shadow, &OUTLINE, BLACK.fade(SHADOW_ALPHA * alpha));
-        self.paper_steps(area, &OUTLINE, INK.fade(alpha));
+        self.paper_steps(area, &OUTLINE, edge.fade(alpha));
         self.paper_steps(inner, &INSIDE, PAPER_SHADE.fade(alpha));
         inner.width -= size;
         inner.height -= size;
         self.paper_steps(inner, &INSIDE, PAPER.fade(alpha));
-        if !area.overlaps(&anchor) {
-            self.paper_tail_at(area, anchor, alpha);
-        }
     }
 }
 

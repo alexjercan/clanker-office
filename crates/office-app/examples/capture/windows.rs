@@ -26,6 +26,8 @@ const FLOOR: (f32, f32) = (850.0, 115.0);
 /// The title of the mail in the middle, and its place at the lower right.
 const MAIL_TITLE: (f32, f32) = (246.0, 96.0);
 const MAIL_ASIDE: (f32, f32) = (445.0, 178.0);
+/// A place of the mail that no other window covers.
+const MAIL_BEHIND: (f32, f32) = (850.0, 440.0);
 const SMALL: Step = Step::Resize(640, 360);
 
 /// Press the key of a desk while another window is open.
@@ -45,6 +47,24 @@ fn windows(stage: &mut Stage) {
     stage.open_board();
     open_mail(stage);
     open_ada(stage);
+}
+
+/// The pointer selects the mail, and it stays behind the computer.
+fn hover(stage: &mut Stage) {
+    windows(stage);
+    stage.move_to(MAIL_BEHIND.0, MAIL_BEHIND.1);
+}
+
+/// The pointer selects a bubble, or leaves it for another window.
+fn bubble(stage: &mut Stage) {
+    mails(stage);
+    open_mail(stage);
+    stage.open(80.0, 170.0);
+}
+
+fn bubble_behind(stage: &mut Stage) {
+    bubble(stage);
+    stage.move_to(MAIL_BEHIND.0, MAIL_BEHIND.1);
 }
 
 /// The user speaks to Ada, and reads a mail.
@@ -91,6 +111,9 @@ fn small_question(stage: &mut Stage) {
 
 pub const WINDOW_SCENES: &[Scene] = themes! {
     "v2-windows", windows, TEAM;
+    "v2-windows-hover", hover, TEAM;
+    "v2-windows-bubble", bubble, TEAM;
+    "v2-windows-bubble-behind", bubble_behind, TEAM;
     "v2-windows-recording", recording, TEAM;
     "v2-windows-question", question, TEAM;
     "v2-windows-list", list, TEAM;

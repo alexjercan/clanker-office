@@ -195,6 +195,7 @@ struct Frame {
     modifiers: Option<Modifiers>,
     wheel: Wheel,
     files: Vec<PathBuf>,
+    has_moved: bool,
 }
 
 impl Input {
@@ -292,7 +293,7 @@ impl Input {
 
     /// Take the events of the next frame.
     pub fn begin_frame(&mut self) {
-        self.has_moved = false;
+        let has_moved = std::mem::take(&mut self.has_moved);
         let distance = std::mem::take(&mut self.wheel);
         // The other direction starts a new step.
         if distance * self.wheel_rest < 0.0 {
@@ -308,6 +309,7 @@ impl Input {
             },
             button_down: self.frame.button_down && self.frame.release.is_none(),
             files: std::mem::take(&mut self.files),
+            has_moved,
             ..Frame::default()
         };
         while let Some(event) = self.queue.front().copied() {
@@ -396,6 +398,11 @@ impl Input {
     /// The pointer moved after the last frame.
     pub fn has_moved(&self) -> bool {
         self.has_moved
+    }
+
+    /// The pointer moved for this frame. This is about the real pointer, also if something in front hides it.
+    pub fn is_move(&self) -> bool {
+        self.frame.has_moved
     }
 
     pub const fn has_mouse(&self) -> bool {
@@ -766,7 +773,9 @@ mod tests {
         assert!(input.has_moved() && !input.has_news());
         input.begin_frame();
         input.add(poll);
-        assert!(!input.has_moved());
+        assert!(!input.has_moved() && input.is_move());
+        input.begin_frame();
+        assert!(!input.is_move());
     }
 
     #[test]

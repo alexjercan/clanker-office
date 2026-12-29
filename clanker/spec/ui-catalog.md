@@ -255,7 +255,7 @@ Many toasts at the same time.
 ### 1.7 Speech bubble
 
 A click on an employee opens a short conversation without the computer. It is a
-paper card in the middle of the office, in front of the other windows.
+paper card in the middle of the office, in front of the other windows. Its edge has the active color while it has the keyboard.
 
 - Width 66 columns. Maximum height is 60% of the window, but a long question
   can use more. A minimum of 3 history rows stays visible if there is space.
@@ -2062,8 +2062,14 @@ New in v2. Sources: `windows.rs` and `ui/frame.rs`. The pictures are
   same time. Each floor keeps its own windows while the user is on another floor.
 - An employee has one window, and each prop or machine has one. A second click on it in the room brings its
   window to the front.
-- One window has the keyboard: the one in front that the user clicked. A click on the room takes the
-  keyboard away, and no window closes.
+- One window has the keyboard, and its edge has the active color. A move of the pointer onto a window gives
+  it the keyboard, and the windows keep their order. A click also brings the window to the front.
+- Escape closes the window with the keyboard, also if it is behind another one. The front window gets the
+  keyboard then.
+- Without a move of the pointer, a new window and the window of Alt+Left or Alt+Right keep the keyboard. A
+  drag and an open question about a recording keep it too.
+- The keyboard stays with its window while the pointer is on the room. A click on the room takes it away,
+  and no window closes.
 - A window is 57% of the width and 65% of the height of the office, the Whiteboard 64% x 65%, up to its
   largest screen.
 - Each new window opens in the middle of the office and in front, also if it covers other windows. A window
