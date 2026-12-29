@@ -206,13 +206,15 @@ impl State {
             .agent(id)
             .filter(|agent| agent.is_ready())
             .and_then(|agent| self.todo_candidate(agent));
-        let Some(todo) = todo else { return };
+        let (Some(todo), Ok(author)) = (todo, self.author(id)) else {
+            return;
+        };
         match self.change_todos(
             TodoChange::Claim {
                 id: todo,
                 agent: id,
             },
-            "agent",
+            author,
         ) {
             Ok(_) => {
                 let mark = self.new_mark();

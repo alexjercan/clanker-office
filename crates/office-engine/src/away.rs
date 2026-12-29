@@ -49,12 +49,12 @@ impl State {
         let is_open = self.todos.get(todo).is_some_and(|task| {
             task.record.status == TodoStatus::InProgress && task.record.assigned_to == Some(id)
         });
-        if is_open {
+        if is_open && let Ok(author) = self.author(id) {
             let fields = TodoFields {
                 status: Some(TodoStatus::Pending),
                 ..TodoFields::default()
             };
-            if let Err(error) = self.change_todos(TodoChange::Update { id: todo, fields }, "user") {
+            if let Err(error) = self.change_todos(TodoChange::Update { id: todo, fields }, author) {
                 self.notice(format!("Could not release to-do #{todo}: {error}"));
             }
         }
@@ -353,4 +353,99 @@ impl State {
 
 fn agent_starts(agent: Option<&Agent>) -> bool {
     agent.is_some_and(|agent| agent.process == ProcessState::Starting)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{path::PathBuf, time::Duration};
+
+    use office_core::ids::FloorId;
+    use office_core::mail::MailAuthor;
+    use office_core::todo::TodoEventKind;
+    use serde_json::json;
+
+    use crate::agent::Claim;
+    use crate::hooks::Event;
+    use crate::state::Loaded;
+
+    #[test]
+    fn going_away_records_the_agent_that_loses_the_claim() {
+        let record = serde_json::from_value(json!({
+            "id": 1, "desk": 1, "avatar": 1, "name": "Ada", "collapsed": false,
+            "config": {"harness": "claude", "model": "opus", "thinking": "high"},
+            "compact_threshold": 0, "auto_claim_todos": true,
+        }))
+        .unwrap();
+        let ada = Agent::load(record, Default::default(), Default::default());
+        let id = ada.id;
+        let mut state = State::new(
+            FloorId::FIRST,
+            PathBuf::from("project"),
+            Loaded {
+                rack: Default::default(),
+                file: Default::default(),
+                todos: Default::default(),
+                mails: Default::default(),
+                tickets: Default::default(),
+                files: Default::default(),
+                files_folder: PathBuf::from("files"),
+                agents: vec![ada],
+            },
+            Duration::from_secs(60),
+        );
+        let todo = state
+            .change_todos(
+                TodoChange::Create {
+                    fields: TodoFields {
+                        title: Some("Review".into()),
+                        ..TodoFields::default()
+                    },
+                    parent: None,
+                    created_by: None,
+                },
+                MailAuthor::User,
+            )
+            .unwrap()
+            .unwrap();
+        let author = MailAuthor::Agent {
+            id,
+            name: "Ada".into(),
+        };
+        state
+            .change_todos(
+                TodoChange::Claim {
+                    id: todo,
+                    agent: id,
+                },
+                author.clone(),
+            )
+            .unwrap();
+        let mark = state.new_mark();
+        state.agent_mut(id).unwrap().claim = Some(Claim {
+            work: Work::Todo(todo),
+            mark,
+        });
+
+        state.set_away(id, AwayReason::SignedOut, None);
+
+        let snapshot = state.snapshot();
+        let saved = snapshot.saved_todos();
+        let task = saved.tasks.iter().find(|task| task.id == todo).unwrap();
+        assert_eq!(task.status, TodoStatus::Pending);
+        let release = task.history.last().unwrap();
+        assert_eq!(release.author, author);
+        assert_eq!(
+            release.kind,
+            TodoEventKind::StatusChanged {
+                from: TodoStatus::InProgress,
+                to: TodoStatus::Pending,
+            }
+        );
+        state.saved(snapshot.saved());
+        let hooks = state.take_hooks();
+        let hook = hooks.last().unwrap();
+        assert!(matches!(hook.event, Event::TodoUpdated));
+        assert_eq!(hook.origin, "agent");
+    }
 }

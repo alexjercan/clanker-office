@@ -186,6 +186,7 @@ pub fn todos(list: &[Task]) -> TodoTree {
             collapsed: false,
             work: None,
             files: Vec::new(),
+            history: Vec::new(),
         });
     TodoTree::load(TodoFile {
         last_id: list.iter().map(|task| id(task.0)).max(),

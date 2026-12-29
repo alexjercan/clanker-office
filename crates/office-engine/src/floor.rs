@@ -1027,7 +1027,7 @@ impl Shared {
                 state.check_removal(id)?;
             }
             state
-                .change_todos(change, "external")
+                .change_todos(change, MailAuthor::External("External".into()))
                 .map_err(|error| error.to_string())
         })
     }
@@ -1281,7 +1281,7 @@ impl FloorApi for Shared {
                 .map(|()| Outcome::Done),
             Command::TakeUnsent { agent } => self.with(|state| state.take_unsent(agent)),
             Command::Todo(change) => self
-                .with(|state| state.change_todos(change, "user"))
+                .with(|state| state.change_todos(change, MailAuthor::User))
                 .map(Outcome::Todo)
                 .map_err(|error| error.to_string()),
             Command::Ticket(change) => self
@@ -1600,12 +1600,12 @@ impl FloorHost for Shared {
         change: TodoChange,
     ) -> Result<(Arc<TodoTree>, Option<TodoId>), String> {
         let (todos, id, mark) = self.with(|state| {
-            state.agent(agent).ok_or(text::UNKNOWN_AGENT)?;
+            let author = state.author(agent)?;
             if let TodoChange::Delete { id, .. } = change {
                 state.check_removal(id)?;
             }
             let id = state
-                .change_todos(change, "agent")
+                .change_todos(change, author)
                 .map_err(|error| error.to_string())?;
             Ok::<_, String>((Arc::clone(&state.todos), id, state.new_mark()))
         })?;

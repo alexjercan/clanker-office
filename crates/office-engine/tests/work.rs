@@ -19,7 +19,9 @@ use office_core::mail::{MailAuthor, Topic};
 use office_core::state::StateFolder;
 use office_core::ticket::TicketStatus;
 use office_core::todo::TODOS_FILE;
-use office_core::todo::{TodoChange, TodoFields, TodoStatus};
+use office_core::todo::{
+    TodoAssignee, TodoChange, TodoEventKind, TodoFields, TodoPriority, TodoStatus,
+};
 use office_core::transcript::{MAIL_RECEIVED, WORK_RECEIVED};
 use office_core::work::{
     ChangePart, Changes, FileLines, FileMode, LineKind, LinePlace, LineSide, WorkNotice,
@@ -264,6 +266,36 @@ fn a_team_takes_work_from_the_start_to_the_approval() {
         Activity::Todo { tool } if tool == "work_approve"
     )));
     assert_eq!(status(&floor, id), TodoStatus::Completed);
+    let view = floor.view();
+    let history = &view.todos.get(id).unwrap().record.history;
+    let work_events: Vec<_> = history
+        .iter()
+        .filter_map(|event| {
+            use TodoEventKind::*;
+            matches!(
+                event.kind,
+                WorkStarted | WorkSubmitted | WorkSentBack | WorkApproved
+            )
+            .then_some((&event.kind, event.author.agent()))
+        })
+        .collect();
+    use TodoEventKind::*;
+    assert_eq!(
+        work_events,
+        [
+            (&WorkStarted, Some(ada)),
+            (&WorkSubmitted, Some(ada)),
+            (&WorkSentBack, Some(lead)),
+            (&WorkSubmitted, Some(ada)),
+            (&WorkApproved, Some(lead)),
+        ]
+    );
+    assert!(history.iter().any(|event| event.kind
+        == StatusChanged {
+            from: TodoStatus::InProgress,
+            to: TodoStatus::Completed,
+        }
+        && event.author.agent() == Some(lead)));
     // The lead knows it already.
     assert_eq!(work(&floor, id).notice, None);
     let approval = work(&floor, id).approval.unwrap();
@@ -781,4 +813,117 @@ fn a_decision_of_the_user_answers_the_questions_about_the_work() {
     floor.wait_state(lead, AgentState::Idle);
     std::thread::sleep(QUIET);
     assert_eq!(prompts(&world, Harness::Claude, APPROVED), 0);
+}
+
+#[test]
+fn todo_history_keeps_actors_attachments_and_mail_on_disk() {
+    let world = World::new();
+    let floor = world.open();
+    let ada = floor.hire("Ada", Harness::Claude, None);
+    let tools = world.mcp(Harness::Claude);
+    let id = floor.todo(TodoFields {
+        title: Some("History".into()),
+        tags: Some(vec!["backlog".into()]),
+        ..TodoFields::default()
+    });
+    let author = MailAuthor::Agent {
+        id: ada,
+        name: "Ada".into(),
+    };
+    tools.ok("todo_claim", json!({"id": id}));
+    fs::write(world.project().join("notes.txt"), "Review notes").unwrap();
+    tools.ok(
+        "todo_update",
+        json!({"id": id, "priority": "high", "paths": ["notes.txt"]}),
+    );
+    let attachment = floor.view().todos.get(id).unwrap().record.files[0].clone();
+    assert_eq!(attachment.name, "notes.txt");
+    let mail = tools.ok(
+        "mail_send",
+        json!({"todo_id": id, "subject": "Review", "body": "See notes."}),
+    );
+    let mail: MailId = serde_json::from_value(mail["id"].clone()).unwrap();
+    tools.ok(
+        "todo_update",
+        json!({"id": id, "assigned_to": null, "file_ids": []}),
+    );
+    tools.error(
+        "todo_update",
+        json!({"id": id, "priority": "low", "paths": ["absent.txt"]}),
+    );
+
+    use TodoEventKind::*;
+    let ada_snapshot = TodoAssignee {
+        id: ada,
+        name: "Ada".into(),
+    };
+    let expected = [
+        Created,
+        StatusChanged {
+            from: TodoStatus::Pending,
+            to: TodoStatus::InProgress,
+        },
+        AssignmentChanged {
+            from: None,
+            to: Some(ada_snapshot.clone()),
+        },
+        PriorityChanged {
+            from: TodoPriority::Normal,
+            to: TodoPriority::High,
+        },
+        FileAttached {
+            attachment: attachment.clone(),
+        },
+        MailSent {
+            mail,
+            subject: "Review".into(),
+        },
+        AssignmentChanged {
+            from: Some(ada_snapshot.clone()),
+            to: None,
+        },
+        FileDetached { attachment },
+    ];
+    let view = floor.view();
+    let history = &view.todos.get(id).unwrap().record.history;
+    assert_eq!(
+        history.iter().map(|event| &event.kind).collect::<Vec<_>>(),
+        expected.each_ref()
+    );
+    assert_eq!(history[0].author, MailAuthor::User);
+    assert!(
+        history[1..]
+            .iter()
+            .all(|event| event.author == author && event.at > 0)
+    );
+    let bytes = fs::read(world.state(&world.project()).join(TODOS_FILE)).unwrap();
+    let saved: office_core::todo::TodoFile = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(saved.tasks[0].history, *history);
+
+    let assigned = floor.todo(TodoFields {
+        title: Some("Assigned when fired".into()),
+        assigned_to: Some(Some(ada)),
+        tags: Some(vec!["backlog".into()]),
+        ..TodoFields::default()
+    });
+    floor.run(Command::Fire { agent: ada });
+    let view = until("the agent and the assignment are removed", || {
+        let view = floor.view();
+        (view.agents.is_empty() && view.todos.get(assigned)?.record.assigned_to.is_none())
+            .then_some(view)
+    });
+    let task = &view.todos.get(assigned).unwrap().record;
+    assert_eq!(
+        task.history.last().unwrap().kind,
+        AssignmentChanged {
+            from: Some(ada_snapshot),
+            to: None
+        }
+    );
+    let bytes = fs::read(world.state(&world.project()).join(TODOS_FILE)).unwrap();
+    let saved: office_core::todo::TodoFile = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        saved.tasks.iter().find(|row| row.id == assigned),
+        Some(task)
+    );
 }

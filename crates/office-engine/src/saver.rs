@@ -83,11 +83,12 @@ impl Saver {
         if !snapshot.leaving.is_empty() {
             let mut todos = self.disk.todos.clone();
             for task in &mut todos.tasks {
-                if task
-                    .assigned_to
-                    .is_some_and(|agent| snapshot.leaving.contains(&agent))
+                if let Some(agent) = snapshot
+                    .leaving
+                    .iter()
+                    .find(|agent| Some(agent.id) == task.assigned_to)
                 {
-                    task.assigned_to = None;
+                    task.unassign_departing(agent, snapshot.at);
                 }
             }
             if let Err(error) = self.save_todos(todos) {
@@ -305,6 +306,7 @@ mod tests {
             disk,
         );
         let snapshot = |mails: &MailList, tickets: &TicketList| Snapshot {
+            at: 0,
             jobs: None,
             change: 1,
             floor: FloorFile::default(),

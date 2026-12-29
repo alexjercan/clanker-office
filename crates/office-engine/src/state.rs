@@ -16,14 +16,15 @@ use office_core::floor::{AgentRecord, FloorFile, VERSION, draft_file, job_log_fi
 use office_core::harness::{AgentConfig, Harness};
 use office_core::ids::{AgentId, FileId, FloorId, MessageId, QuestionId, TicketId, TodoId};
 use office_core::machine::MachinesView;
-use office_core::mail::{Mail, MailList, MailsView};
+use office_core::mail::{Mail, MailAuthor, MailList, MailsView};
 use office_core::printer::{FileError, FileList, FileOwner, PrinterView};
 use office_core::ticket::{
     Attachment, AttachmentData, NewAttachment, TicketList, TicketsView, attachment_name,
 };
 use office_core::time;
 use office_core::todo::{
-    TodoChange, TodoError, TodoFile, TodoForm, TodoStatus, TodoTarget, TodoTree,
+    TodoAssignee, TodoChange, TodoError, TodoEvent, TodoEventKind, TodoFile, TodoForm, TodoRecord,
+    TodoStatus, TodoTarget, TodoTree,
 };
 use office_core::transcript::{RecordBody, RecordId, ToolState, UnsavedRecords};
 use office_core::work::WorkRecord;
@@ -99,17 +100,19 @@ struct SaveMark {
 
 /// A state that is on the disk now.
 pub(crate) struct Saved {
+    pub at: i64,
     pub change: u64,
     pub todos: Arc<TodoTree>,
     pub files: Arc<FileList>,
     pub mails: Arc<MailList>,
     pub tickets: Arc<TicketList>,
-    pub leaving: Vec<AgentId>,
+    pub leaving: Vec<TodoAssignee>,
 }
 
 /// All that the saver writes for one change.
 pub(crate) struct Snapshot {
     pub jobs: Option<crate::rack_store::JobsFile>,
+    pub at: i64,
     pub change: u64,
     pub floor: FloorFile,
     pub todos: Arc<TodoTree>,
@@ -117,7 +120,7 @@ pub(crate) struct Snapshot {
     pub mails: Arc<MailList>,
     pub tickets: Arc<TicketList>,
     /// Their to-dos lose the assignment.
-    pub leaving: Vec<AgentId>,
+    pub leaving: Vec<TodoAssignee>,
     pub transcripts: Vec<(AgentId, UnsavedRecords)>,
     /// The small files by name. An empty text removes the file.
     pub texts: BTreeMap<String, String>,
@@ -129,6 +132,7 @@ impl Snapshot {
     /// The part that the state needs after the save.
     pub fn saved(&self) -> Saved {
         Saved {
+            at: self.at,
             change: self.change,
             todos: Arc::clone(&self.todos),
             files: Arc::clone(&self.files),
@@ -144,9 +148,54 @@ impl Snapshot {
             return self.todos.save();
         }
         let mut todos = TodoTree::clone(&self.todos);
-        self.leaving.iter().for_each(|agent| todos.unassign(*agent));
+        self.leaving
+            .iter()
+            .for_each(|agent| todos.unassign(agent, self.at));
         todos.save()
     }
+}
+
+fn todo_changes(
+    old: Option<&TodoRecord>,
+    new: &TodoRecord,
+    assignee: impl Fn(AgentId) -> TodoAssignee,
+) -> Vec<TodoEventKind> {
+    let mut events = Vec::new();
+    if let Some(old) = old {
+        if old.status != new.status {
+            events.push(TodoEventKind::StatusChanged {
+                from: old.status,
+                to: new.status,
+            });
+        }
+        if old.priority != new.priority {
+            events.push(TodoEventKind::PriorityChanged {
+                from: old.priority,
+                to: new.priority,
+            });
+        }
+    } else {
+        events.push(TodoEventKind::Created);
+    }
+    let from = old.and_then(|old| old.assigned_to);
+    if from != new.assigned_to {
+        events.push(TodoEventKind::AssignmentChanged {
+            from: from.map(&assignee),
+            to: new.assigned_to.map(assignee),
+        });
+    }
+    let before = old.map_or(&[][..], |old| old.files.as_slice());
+    for attachment in before.iter().filter(|file| !new.files.contains(file)) {
+        events.push(TodoEventKind::FileDetached {
+            attachment: attachment.clone(),
+        });
+    }
+    for attachment in new.files.iter().filter(|file| !before.contains(file)) {
+        events.push(TodoEventKind::FileAttached {
+            attachment: attachment.clone(),
+        });
+    }
+    events
 }
 
 pub(crate) struct State {
@@ -391,6 +440,21 @@ impl State {
         self.agent(id).map(|agent| agent.name.clone())
     }
 
+    pub fn author(&self, id: AgentId) -> Result<MailAuthor, String> {
+        let name = self.name_of(id).ok_or(text::UNKNOWN_AGENT)?;
+        Ok(MailAuthor::Agent { id, name })
+    }
+
+    pub fn record_todo_event(
+        &mut self,
+        todo: TodoId,
+        at: i64,
+        author: MailAuthor,
+        kind: TodoEventKind,
+    ) {
+        Arc::make_mut(&mut self.todos).record_events(todo, [TodoEvent { at, author, kind }]);
+    }
+
     pub fn set_peer_state(&mut self, agent: AgentId, record: Option<RecordId>, new: ToolState) {
         if let (Some(agent), Some(record)) = (self.agent_mut(agent), record) {
             agent.transcript.update(record, |body| {
@@ -463,7 +527,15 @@ impl State {
         let hook_count = self.hooks.len();
         let ids = self.attached(&form.attach, copies, origin);
         let change = form.change(target, &present, ids, agent);
-        let result = self.change_todos(change, origin);
+        let author = match owner {
+            FileOwner::User => MailAuthor::User,
+            FileOwner::Agent { id, name } => MailAuthor::Agent {
+                id: *id,
+                name: name.clone(),
+            },
+            FileOwner::Source(name) => MailAuthor::External(name.clone()),
+        };
+        let result = self.change_todos(change, author);
         if result.is_err() {
             self.hooks.truncate(hook_count);
         }
@@ -473,8 +545,9 @@ impl State {
     pub fn change_todos(
         &mut self,
         change: TodoChange,
-        origin: &'static str,
+        author: MailAuthor,
     ) -> Result<Option<TodoId>, TodoError> {
+        let origin = author.id();
         let created = matches!(change, TodoChange::Create { .. });
         let mut removed_items = Vec::new();
         let mut files_changed = false;
@@ -516,6 +589,28 @@ impl State {
             _ => Vec::new(),
         };
         let result = Arc::make_mut(&mut self.todos).apply(change)?;
+        let old = changed.as_ref().map(|(_, record)| record);
+        if (created || old.is_some())
+            && let Some(todo) = result.and_then(|id| self.todos.get(id))
+        {
+            let at = time::now();
+            let events = todo_changes(old, &todo.record, |id| {
+                let name = self
+                    .agents
+                    .iter()
+                    .find(|agent| agent.id == id)
+                    .map_or_else(|| format!("Agent #{id}"), |agent| agent.name.clone());
+                TodoAssignee { id, name }
+            })
+            .into_iter()
+            .map(|kind| TodoEvent {
+                at,
+                author: author.clone(),
+                kind,
+            });
+            let id = todo.id();
+            Arc::make_mut(&mut self.todos).record_events(id, events);
+        }
         self.touch();
         self.log_tickets(origin);
         if files_changed {
@@ -624,14 +719,18 @@ impl State {
                 transcripts.push((agent.id, agent.transcript.take_unsaved()));
             }
         }
-        let leaving: Vec<AgentId> = self
+        let leaving = self
             .agents
             .iter()
             .filter(|agent| agent.leaving)
-            .map(|agent| agent.id)
+            .map(|agent| TodoAssignee {
+                id: agent.id,
+                name: agent.name.clone(),
+            })
             .collect();
         let agents: Vec<AgentRecord> = self.agents().map(Agent::save).collect();
         Snapshot {
+            at: time::now(),
             jobs: self.rack.snapshot(self.agents()),
             change: self.change,
             floor: FloorFile {
@@ -667,6 +766,7 @@ impl State {
 
     pub fn saved(&mut self, saved: Saved) {
         let Saved {
+            at,
             change,
             todos,
             files,
@@ -686,8 +786,8 @@ impl State {
             }
         }
         for agent in leaving {
-            Arc::make_mut(&mut self.saved_todos).unassign(agent);
-            self.remove_agent(agent);
+            Arc::make_mut(&mut self.saved_todos).unassign(&agent, at);
+            self.remove_agent(agent, at);
         }
     }
 
@@ -735,13 +835,14 @@ impl State {
     }
 
     /// The disk does not have the agent any more.
-    fn remove_agent(&mut self, id: AgentId) {
+    fn remove_agent(&mut self, assignee: TodoAssignee, at: i64) {
+        let id = assignee.id;
         let Some(index) = self.agents.iter().position(|agent| agent.id == id) else {
             return;
         };
         self.abandon_jobs(id);
         let agent = self.agents.remove(index);
-        Arc::make_mut(&mut self.todos).unassign(id);
+        Arc::make_mut(&mut self.todos).unassign(&assignee, at);
         self.old_files
             .extend(agent.jobs.iter().map(|job| job_log_file(id, job.id)));
         self.old_files.extend([draft_file(id), unsent_file(id)]);

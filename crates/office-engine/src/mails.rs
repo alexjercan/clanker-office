@@ -14,7 +14,7 @@ use office_core::mail::{
 use office_core::text::first_line;
 use office_core::ticket::{NewAttachment, TicketList, TicketState, TicketStatus};
 use office_core::time;
-use office_core::todo::{Todo, TodoTree};
+use office_core::todo::{Todo, TodoEventKind, TodoTree};
 use office_core::transcript::{MAIL_RECEIVED, RecordBody, ToolCall, ToolState, preview};
 
 use crate::agent::{Agent, Origin};
@@ -169,6 +169,19 @@ impl State {
             }
         };
         let mail = mails.get(id).map(Arc::clone).ok_or(MailError::NotFound)?;
+        if matches!(event, HookEvent::MailSent)
+            && let Some(Topic::Todo(todo)) = mail.topic
+        {
+            self.record_todo_event(
+                todo,
+                now,
+                mail.last().author.clone(),
+                TodoEventKind::MailSent {
+                    mail: id,
+                    subject: mail.subject.clone(),
+                },
+            );
+        }
         if let Some(agent) = sender {
             if asks {
                 self.ask_about_ticket(agent, &mail);

@@ -12,6 +12,7 @@ use office_core::ticket::{
     TicketState, TicketStatus,
 };
 use office_core::time;
+use office_core::todo::TodoEventKind;
 use office_core::transcript::{RecordBody, TICKET_RECEIVED, ToolCall, ToolState, preview};
 
 use crate::agent::{Agent, Claim, Origin, Reading, Work};
@@ -147,7 +148,19 @@ impl State {
         match result {
             TicketResult::Plan(todos) => {
                 let tickets = Arc::make_mut(&mut self.tickets);
-                tickets.plan(ticket, id, todos, &self.todos, now)
+                tickets
+                    .plan(ticket, id, todos.clone(), &self.todos, now)
+                    .map_err(|error| error.to_string())?;
+                let author = self.author(id)?;
+                for todo in todos {
+                    self.record_todo_event(
+                        todo,
+                        now,
+                        author.clone(),
+                        TodoEventKind::TicketLinked { ticket },
+                    );
+                }
+                Ok(())
             }
             TicketResult::Decline(reason) => {
                 self.tickets
@@ -155,10 +168,11 @@ impl State {
                     .map_err(|error| error.to_string())?;
                 let mail = self.send_reason(id, ticket, &reason)?;
                 let tickets = Arc::make_mut(&mut self.tickets);
-                tickets.decline(ticket, id, reason, Some(mail), now)
+                tickets
+                    .decline(ticket, id, reason, Some(mail), now)
+                    .map_err(|error| error.to_string())
             }
-        }
-        .map_err(|error| error.to_string())?;
+        }?;
         self.touch();
         self.hook_ticket(event, ticket, "agent");
         self.log_tickets("agent");

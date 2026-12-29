@@ -466,6 +466,14 @@ writes and repairs the Whiteboard separately from `floor.json` v3. It saves the 
 index before the to-do links, and clears departing-agent assignments before it removes
 the agent from the floor file.
 
+Each task can store a chronological `history` array. Entries hold Unix seconds in `at`,
+an `author` (using the mail author format), and a typed `kind`. History records creation,
+ticket links, status, priority, assignment and attachment changes, new mail about the task,
+and work starts, submissions, returns and approvals. Older task records load with empty
+history. Assignment changes store both the ID and name of each assignee. History references
+retain their IDs and labels after the referenced item is removed.
+They do not keep Printer files alive.
+
 ### 3.5 Printer
 
 The printer is the store for all files that get into the office: files that agents

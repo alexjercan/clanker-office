@@ -14,12 +14,12 @@ use office_core::agent::{AgentState, ProcessState};
 use office_core::api::{Command, OfficeApi, OpenAnswer, OpenState, TicketChange};
 use office_core::event::TicketEvent;
 use office_core::harness::Harness;
-use office_core::ids::{AgentId, TicketId};
+use office_core::ids::{AgentId, TicketId, TodoId};
 use office_core::printer::FileOwner;
 use office_core::ticket::{
     NewAttachment, TICKETS_FILE, TicketHandler, TicketList, TicketOrigin, TicketState, TicketStatus,
 };
-use office_core::todo::TodoStatus;
+use office_core::todo::{TodoEventKind, TodoStatus};
 use office_mcp::browser::install::BrowserFolders;
 use office_mcp::browser::{CHROMIUM_ORIGIN, native};
 use serde_json::{Value, json};
@@ -247,6 +247,12 @@ fn a_browser_comment_becomes_a_ticket_and_its_to_dos_end_it() {
     tools.ok("todo_create", json!({"title": "Red", "assigned_to": ada}));
     let planned = tools.ok("ticket_plan", json!({"id": id, "todo_ids": [1]}));
     assert_eq!(planned["status"], "planned");
+    let view = second.view();
+    let todo_history = &view.todos.get(TodoId::FIRST).unwrap().record.history;
+    assert!(todo_history.iter().any(|event| {
+        event.kind == TodoEventKind::TicketLinked { ticket: ticket_id }
+            && event.author.agent() == Some(lead)
+    }));
     drop(hold);
     second.wait_reply(ada, "claimed project to-do #1 for you");
     second.wait_asleep(lead);

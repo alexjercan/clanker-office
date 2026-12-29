@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::ids::{AgentId, FileId, TodoId};
+use crate::ids::{AgentId, FileId, MailId, TicketId, TodoId};
 use crate::json;
+use crate::mail::MailAuthor;
 use crate::printer::PrinterView;
 use crate::text::{has_control_characters, has_line_control_characters};
 use crate::ticket::{
@@ -226,6 +227,58 @@ impl Progress {
     }
 }
 
+/// A change recorded when it happens. Names and references survive removal of their targets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TodoEvent {
+    pub at: i64,
+    pub author: MailAuthor,
+    pub kind: TodoEventKind,
+}
+
+/// The name and ID of an assignee when the assignment changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TodoAssignee {
+    pub id: AgentId,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TodoEventKind {
+    Created,
+    TicketLinked {
+        ticket: TicketId,
+    },
+    StatusChanged {
+        from: TodoStatus,
+        to: TodoStatus,
+    },
+    PriorityChanged {
+        from: TodoPriority,
+        to: TodoPriority,
+    },
+    AssignmentChanged {
+        from: Option<TodoAssignee>,
+        to: Option<TodoAssignee>,
+    },
+    FileAttached {
+        attachment: Attachment,
+    },
+    FileDetached {
+        attachment: Attachment,
+    },
+    MailSent {
+        mail: MailId,
+        subject: String,
+    },
+    WorkStarted,
+    WorkSubmitted,
+    WorkSentBack,
+    WorkApproved,
+}
+
 /// The saved fields of one to-do.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -250,6 +303,25 @@ pub struct TodoRecord {
     pub work: Option<WorkRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<TodoEvent>,
+}
+
+impl TodoRecord {
+    /// Clear a departing agent's assignment, including in the saver before it removes the agent.
+    pub fn unassign_departing(&mut self, agent: &TodoAssignee, at: i64) {
+        if self.assigned_to == Some(agent.id) {
+            self.assigned_to = None;
+            self.history.push(TodoEvent {
+                at,
+                author: MailAuthor::User,
+                kind: TodoEventKind::AssignmentChanged {
+                    from: Some(agent.clone()),
+                    to: None,
+                },
+            });
+        }
+    }
 }
 
 /// The saved form of a tree.
@@ -725,6 +797,7 @@ impl TodoTree {
                     collapsed: false,
                     work: None,
                     files: Vec::new(),
+                    history: Vec::new(),
                 };
                 fields.write(&mut record);
                 self.last_id = Some(id);
@@ -763,12 +836,17 @@ impl TodoTree {
         self.tasks.iter().filter(move |task| is_below(task))
     }
 
+    /// Record a change without rebuilding the tree.
+    pub fn record_events(&mut self, id: TodoId, events: impl IntoIterator<Item = TodoEvent>) {
+        if let Some(index) = self.index(id) {
+            self.tasks[index].record.history.extend(events);
+        }
+    }
+
     /// Remove an agent from all its to-dos.
-    pub fn unassign(&mut self, agent: AgentId) {
+    pub fn unassign(&mut self, agent: &TodoAssignee, at: i64) {
         for task in &mut self.tasks {
-            if task.record.assigned_to == Some(agent) {
-                task.record.assigned_to = None;
-            }
+            task.record.unassign_departing(agent, at);
         }
     }
 
@@ -979,6 +1057,21 @@ impl Todo {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn old_todo_records_load_with_empty_history() {
+        let json =
+            r#"{"id":1,"title":"Existing","status":"pending","priority":"normal","tags":[]}"#;
+        let mut record: TodoRecord = serde_json::from_str(json).unwrap();
+        assert!(record.history.is_empty());
+        record.history.push(TodoEvent {
+            at: 123,
+            author: MailAuthor::User,
+            kind: TodoEventKind::Created,
+        });
+        let saved = serde_json::to_string(&record).unwrap();
+        assert_eq!(serde_json::from_str::<TodoRecord>(&saved).unwrap(), record);
+    }
+
     use super::*;
 
     fn id(value: u32) -> TodoId {
@@ -1100,7 +1193,13 @@ mod tests {
         assert_eq!(tree.claim_candidate(agent(2), true), Some(id(5)));
         assert_eq!(tree.claim_candidate(agent(1), true), Some(id(3)));
         assert_eq!(tree.claim_candidate(agent(1), false), None);
-        tree.unassign(agent(2));
+        tree.unassign(
+            &TodoAssignee {
+                id: agent(2),
+                name: "Ada".into(),
+            },
+            123,
+        );
         assert_eq!(tree.claim_candidate(agent(2), false), None);
     }
 

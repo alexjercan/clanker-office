@@ -538,7 +538,9 @@ empty", "the text has control characters". N and M start at 1.
   Omitting both fields leaves the attachments in place. The Printer keeps each file while
   a to-do links to it. Names are unique within each to-do. Use the returned attachment
   name in Markdown links such as `![Example](attachment:example.png)`.
-- `todos.json` v1 holds the Whiteboard tree. `floor.json` v3 holds agent and floor data.
+- `todos.json` v1 holds the Whiteboard tree and each task's optional `history`. The engine
+  records changes in history as they happen, including explicit and automatic claims.
+  MCP to-do responses keep their existing fields. `floor.json` v3 holds agent and floor data.
 - Each change is applied to a copy, saved, and then made visible.
 - Errors: "To-do not found in this project."; "To-do cannot be claimed. It must be
   pending, unassigned or assigned to you, and ready to start."; "This to-do has

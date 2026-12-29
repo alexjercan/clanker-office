@@ -394,6 +394,7 @@ mod tests {
             collapsed: false,
             work: None,
             files: Vec::new(),
+            history: Vec::new(),
         };
         crate::todo::TodoFile {
             last_id: TodoId::new(2),

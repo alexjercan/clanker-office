@@ -11,7 +11,7 @@ use office_core::host::{MailTarget, WorkAction, WorkStatus};
 use office_core::ids::{AgentId, TodoId};
 use office_core::mail::{MailAuthor, MailForm, Topic};
 use office_core::time;
-use office_core::todo::{Todo, TodoError, TodoStatus};
+use office_core::todo::{Todo, TodoError, TodoEvent, TodoEventKind, TodoStatus};
 use office_core::transcript::{RecordBody, ToolCall, ToolState, WORK_RECEIVED, preview};
 use office_core::work::{
     Approval, ChangePart, Changes, FileChange, FileLines, FileMode, Landing, LinePlace, WorkError,
@@ -76,7 +76,7 @@ impl State {
     fn edit_work<T>(
         &mut self,
         todo: TodoId,
-        status: Option<TodoStatus>,
+        status: Option<(TodoStatus, MailAuthor)>,
         change: impl FnOnce(&mut WorkRecord) -> Result<T, String>,
     ) -> Result<T, String> {
         let mut work = self.task_work(todo)?.clone();
@@ -88,7 +88,7 @@ impl State {
     fn set_work(
         &mut self,
         todo: TodoId,
-        status: Option<TodoStatus>,
+        status: Option<(TodoStatus, MailAuthor)>,
         work: WorkRecord,
     ) -> Result<(), String> {
         let origin = work
@@ -97,7 +97,19 @@ impl State {
             .map_or("agent", |approval| approval.by.id());
         let change = |record: &mut office_core::todo::TodoRecord| {
             record.work = Some(work);
-            record.status = status.unwrap_or(record.status);
+            if let Some((to, author)) = status
+                && record.status != to
+            {
+                record.history.push(TodoEvent {
+                    at: time::now(),
+                    author,
+                    kind: TodoEventKind::StatusChanged {
+                        from: record.status,
+                        to,
+                    },
+                });
+                record.status = to;
+            }
         };
         let todos = Arc::make_mut(&mut self.todos);
         todos.edit(todo, change).map_err(error_text)?;
@@ -112,11 +124,6 @@ impl State {
             item["todo_id"] = serde_json::json!(todo);
             self.hook(event, origin, item);
         }
-    }
-
-    fn author(&self, id: AgentId) -> Result<MailAuthor, String> {
-        let name = self.name_of(id).ok_or(text::UNKNOWN_AGENT)?;
-        Ok(MailAuthor::Agent { id, name })
     }
 
     /// The agent of the to-do, or the team lead.
@@ -183,14 +190,20 @@ impl State {
         self.open_work(todo)?;
         let summary = self.hide_for(id, summary);
         let recipient = self.acting_team_lead();
-        self.edit_work(todo, Some(TodoStatus::InProgress), |work| {
-            work.state = WorkState::ReadyForReview;
-            work.head = Some(handed.head);
-            work.base = handed.base;
-            work.summary = summary;
-            work.notice = Some(WorkNotice::Review);
-            Ok(())
-        })?;
+        let author = self.author(id)?;
+        self.edit_work(
+            todo,
+            Some((TodoStatus::InProgress, author.clone())),
+            |work| {
+                work.state = WorkState::ReadyForReview;
+                work.head = Some(handed.head);
+                work.base = handed.base;
+                work.summary = summary;
+                work.notice = Some(WorkNotice::Review);
+                Ok(())
+            },
+        )?;
+        self.record_todo_event(todo, time::now(), author, TodoEventKind::WorkSubmitted);
         if recipient == Some(id) || self.work_reader(todo).is_none() {
             self.mail_review(id, todo)?;
         }
@@ -262,9 +275,10 @@ impl State {
         self.ready_work(todo)?;
         let origin = by.id();
         let by_user = by == MailAuthor::User;
-        self.edit_work(todo, Some(TodoStatus::InProgress), |work| {
-            work.send_back(by, text).map_err(error_text)
+        self.edit_work(todo, Some((TodoStatus::InProgress, by.clone())), |work| {
+            work.send_back(by.clone(), text).map_err(error_text)
         })?;
+        self.record_todo_event(todo, time::now(), by, TodoEventKind::WorkSentBack);
         if by_user {
             self.answer_with_review(todo);
         }
@@ -385,16 +399,29 @@ impl State {
 
     fn finish_landing(&mut self, todo: TodoId) -> Result<(), String> {
         let agent = self.task(todo)?.record.assigned_to;
-        let by_user = self.edit_work(todo, Some(TodoStatus::Completed), |work| {
-            let Some(landing) = work.landing.take() else {
-                return Err(text::work_not_ready(todo));
-            };
-            let by_user = landing.approval.by == MailAuthor::User;
-            work.state = WorkState::Approved;
-            work.approval = Some(landing.approval);
-            work.notice = None;
-            Ok(by_user)
-        })?;
+        let author = self
+            .task_work(todo)?
+            .landing
+            .as_ref()
+            .ok_or_else(|| text::work_not_ready(todo))?
+            .approval
+            .by
+            .clone();
+        let by_user = self.edit_work(
+            todo,
+            Some((TodoStatus::Completed, author.clone())),
+            |work| {
+                let Some(landing) = work.landing.take() else {
+                    return Err(text::work_not_ready(todo));
+                };
+                let by_user = landing.approval.by == MailAuthor::User;
+                work.state = WorkState::Approved;
+                work.approval = Some(landing.approval);
+                work.notice = None;
+                Ok(by_user)
+            },
+        )?;
+        self.record_todo_event(todo, time::now(), author, TodoEventKind::WorkApproved);
         if let Some(agent) = agent.or_else(|| self.acting_team_lead()) {
             self.emit(agent, Activity::ApproveWork { todo });
         }
@@ -551,7 +578,14 @@ impl Shared {
                     if old.is_some() {
                         return Err(text::WORK_CHANGED.to_owned());
                     }
-                    state.set_work(todo, Some(TodoStatus::InProgress), work.clone())
+                    let author = state.author(id)?;
+                    state.set_work(
+                        todo,
+                        Some((TodoStatus::InProgress, author.clone())),
+                        work.clone(),
+                    )?;
+                    state.record_todo_event(todo, time::now(), author, TodoEventKind::WorkStarted);
+                    Ok(())
                 })?;
                 Ok(WorkStatus::new(work, Some(path)))
             });
@@ -590,7 +624,8 @@ impl Shared {
         // The agent must hand it in again, because the review did not see this state.
         let work = self.change_saved(|state| {
             state.open_work(todo)?;
-            state.edit_work(todo, Some(TodoStatus::InProgress), |work| {
+            let author = state.author(id)?;
+            state.edit_work(todo, Some((TodoStatus::InProgress, author)), |work| {
                 work.state = WorkState::InProgress;
                 if work.notice == Some(WorkNotice::Review) {
                     work.notice = None;
@@ -709,7 +744,7 @@ impl Shared {
                 let error = CopyError::Conflict(files.clone()).to_string();
                 self.change_saved(|state| {
                     state.ready_work(todo)?;
-                    state.edit_work(todo, Some(TodoStatus::InProgress), |work| {
+                    state.edit_work(todo, Some((TodoStatus::InProgress, by.clone())), |work| {
                         work.state = WorkState::InProgress;
                         work.notice = Some(WorkNotice::Conflict { files });
                         Ok(())
