@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (fmt, clippy, full tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - name: Format check
+        run: nix develop .#ci --command cargo fmt --all --check
+      - name: Asset & sound generator checks
+        run: |
+          nix develop .#ci --command python3 tools/gen_assets.py --check
+          nix develop .#ci --command python3 tools/gen_sfx.py --check
+      - name: Workspace Clippy
+        run: nix develop .#ci --command cargo clippy --workspace --all-targets -- -D warnings
+      - name: Full workspace tests
+        run: nix develop .#ci --command cargo test --workspace --no-fail-fast
+
+  windows:
+    name: Windows (MinGW clippy & Wine tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - name: Windows Clippy
+        run: nix develop .#windows --command cargo clippy --workspace -- -D warnings
+      - name: Windows tests in Wine
+        run: nix develop .#windows --command tools/test_windows.sh
+
+  packages:
+    name: Packages (Nix, AppImage, Windows ZIP)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - name: Check raylib-sys
+        run: nix build .#checks.x86_64-linux.raylib-sys --no-link
+      - name: Build Linux, AppImage, and Windows packages
+        run: |
+          nix build .#office -o target/result-office
+          nix build .#appimage -o target/result-appimage
+          nix build .#windows -o target/result-windows
+      - name: Build fake harness helpers
+        run: |
+          nix develop .#ci --command cargo build -p office-harnesses --example fake_claude
+          nix develop .#windows --command cargo build -p office-harnesses --example fake_claude
+      - name: Smoke test Nix package
+        run: nix develop .#ci --command python3 tools/test_package.py nix target/result-office target/debug/examples/fake_claude
+      - name: Smoke test AppImage
+        run: nix develop .#ci --command python3 tools/test_package.py appimage target/result-appimage target/debug/examples/fake_claude
+      - name: Smoke test Windows ZIP in Wine
+        run: nix develop .#windows --command python3 tools/test_package.py windows target/result-windows target/x86_64-pc-windows-gnu/debug/examples/fake_claude.exe
