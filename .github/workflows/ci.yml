@@ -61,6 +61,12 @@ jobs:
           nix develop .#windows --command cargo build -p office-harnesses --example fake_claude
       - name: Smoke test Nix package
         run: nix develop .#ci --command python3 tools/test_package.py nix target/result-office target/debug/examples/fake_claude
+      # The AppImage mounts its files with FUSE, and then uses a user namespace. AppArmor of Ubuntu blocks the second.
+      - name: Prepare Ubuntu for the AppImage
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3
+          sudo sysctl -e -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Smoke test AppImage
         run: nix develop .#ci --command python3 tools/test_package.py appimage target/result-appimage target/debug/examples/fake_claude
       - name: Smoke test Windows ZIP in Wine

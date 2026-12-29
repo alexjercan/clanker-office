@@ -226,6 +226,16 @@ def session(work, display):
     return {name: str(value) for name, value in variables.items()}
 
 
+def software_driver():
+    """The Mesa of the ci shell, for the package of Nix. Only NixOS has a driver where that package looks.
+    The other libraries of the shell stay away, so a library that the package does not have is an error.
+    The AppImage has its own Mesa, so it gets nothing."""
+    drivers = os.environ.get("LIBGL_DRIVERS_PATH")
+    assert drivers, "Start this test in the shell ci of the flake."
+    return {"LD_LIBRARY_PATH": str(Path(drivers).parent), "LIBGL_DRIVERS_PATH": drivers, "LIBGL_ALWAYS_SOFTWARE": "1",
+            "__GLX_VENDOR_LIBRARY_NAME": "mesa"}
+
+
 def test_linux(program, screen, work, fake, name, more):
     env = session(work, screen.env["DISPLAY"]) | more
     shutil.copy(fake, work / "bin/claude")
@@ -344,7 +354,7 @@ def main():
                 else:
                     program = arguments.package / "bin/office"
                     test_missing_resources(program, work)
-                    test_linux(program, screen, work, arguments.fake, "nix", more)
+                    test_linux(program, screen, work, arguments.fake, "nix", software_driver())
             except BaseException:
                 log = work / "app.log"
                 print(log.read_text(errors="replace")[-4000:] if log.exists() else "no log")
