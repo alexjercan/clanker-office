@@ -895,7 +895,7 @@ fn bubble_markdown(stage: &mut Stage) {
     team(stage);
     long_talk(stage, 3);
     stage.open(80.0, 198.0);
-    stage.steps.push(Step::Point(200.0, 330.0));
+    stage.steps.push(Step::Point(480.0, 250.0));
 }
 
 fn mark(stage: &mut Stage) {

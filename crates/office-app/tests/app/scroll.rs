@@ -151,6 +151,7 @@ fn the_computer() {
     floor.set_draft(1, &lines("line"));
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
     desktop.key(Key::KEY_ONE);
+    desktop.put_aside("Boss");
     // The places of the bars in the computer of an office with 1440x900 pixels.
     let conversation = Rect::at(18, 431, 680, 312);
     drag_text(&mut desktop, "conversation", conversation);

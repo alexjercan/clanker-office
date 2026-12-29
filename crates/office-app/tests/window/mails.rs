@@ -22,10 +22,10 @@ const MAILBOX: (u32, u32) = (928, 82);
 /// The mailbox in the room.
 const BOX: ((usize, usize), (usize, usize)) = ((896, 20), (64, 85));
 /// The second row of the list of tickets.
-const SECOND_TICKET: (u32, u32) = (538, 280);
-const REPLY_FIELD: (u32, u32) = (805, 343);
+const SECOND_TICKET: (u32, u32) = (339, 198);
+const REPLY_FIELD: (u32, u32) = (606, 261);
 /// At the right of "Delete...".
-const ARCHIVE: (u32, u32) = (773, 454);
+const ARCHIVE: (u32, u32) = (574, 372);
 
 fn mails(world: &World) -> MailList {
     let data = fs::read(world.state(&world.project()).join(MAIL_FILE));

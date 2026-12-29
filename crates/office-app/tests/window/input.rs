@@ -12,13 +12,13 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 /// The first character of the message box.
-const TEXT: (u32, u32) = (24, 472);
+const TEXT: (u32, u32) = (222, 390);
 const CELL: u32 = 6;
 /// The first row of a high message box.
-const TOP_ROW: u32 = 388;
+const TOP_ROW: u32 = 306;
 /// A click without a time between down and up. The `click` of xdotool waits at its end.
 const SHORT_CLICK: &str = "mousedown 1\nmouseup 1";
-const SOUNDS: (u32, u32) = (704, 448);
+const SOUNDS: (u32, u32) = (480, 366);
 /// More than the queues of Raylib hold for one look at the input.
 const PANGRAM: &str = "the.quick.brown.fox.jumps.over.the.lazy.dog.0123456789.";
 const LINES: usize = 40;

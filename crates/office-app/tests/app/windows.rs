@@ -4,11 +4,13 @@ use std::sync::Arc;
 
 use office_app::input::{Key, Modifiers};
 use office_app::ui::canvas::Point;
+use office_app::ui::jobs::Jobs;
+use office_app::ui::prop::Page;
 use office_app::ui::refs::REFERENCE;
 use office_core::api::{FloorApi, SettingsApi};
 use office_core::ids::TodoId;
 use office_core::todo::{TodoChange, TodoFields};
-use office_sim::map::PropKind;
+use office_sim::map::{PropKind, View};
 
 use crate::common::{FakeFloor, SettingsCall, agent_id, floor_id};
 use crate::desktop::{Desktop, FLOOR, HELD, PROJECT, alpha, floor};
@@ -29,6 +31,11 @@ const RECORDING: &str = "Recording in Boss";
 impl Desktop {
     /// Open the window of a prop that another window can cover.
     fn show(&mut self, kind: &PropKind) {
+        if let Some(front) = self.app.windows().last()
+            && self.app.window_area(front).unwrap().contains(FLOOR)
+        {
+            self.put_aside(front);
+        }
         self.click_at(FLOOR);
         self.open(kind);
     }
@@ -48,6 +55,71 @@ impl Desktop {
     fn click_title(&mut self, title: &str) {
         let area = self.area(title);
         self.click_at(Point::new(area.x + 40.0, area.y + 6.0));
+    }
+}
+
+/// The click on the doors must not close the directory again, also if its box is not over them.
+#[test]
+fn the_doors_of_the_elevator_open_the_directory() {
+    for size in [
+        SMALL,
+        NORMAL,
+        (1280, 720),
+        (1440, 900),
+        (1920, 1080),
+        (2560, 1440),
+    ] {
+        for has_windows in [false, true] {
+            let mut desktop = Desktop::new(&[alpha()]);
+            desktop.size = size;
+            desktop.frame();
+            if has_windows {
+                // A new window can cover the doors.
+                desktop.key(Key::KEY_ONE);
+                desktop.press("Mic", "");
+                if size != SMALL {
+                    desktop.put_aside("Boss");
+                }
+                desktop.app.show(Page::Whiteboard);
+                desktop.frame();
+                if size != SMALL {
+                    desktop.put_aside("Whiteboard");
+                }
+            }
+            if size == SMALL {
+                // The other windows wait behind their tabs. The doors are at the end of the room.
+                if has_windows {
+                    desktop.press("Tab", "Room");
+                }
+                desktop.point(Point::new(size.0 as f32 / 2.0, 30.0));
+                desktop.wait(2.0);
+            }
+            let windows = desktop.app.windows();
+            let mut doors = desktop.prop(&PropKind::Elevator);
+            if size == SMALL {
+                let center = View::fit(size.0, size.1);
+                doors.y += (center.moved(size.0, size.1, 0, size.1).y - center.y) as f32;
+            }
+            desktop.click_at(doors);
+            assert!(desktop.app.directory().is_some(), "{size:?} {has_windows}");
+            desktop.wait(0.5);
+            assert!(desktop.app.directory().is_some(), "{size:?} {has_windows}");
+            assert_eq!(desktop.app.windows(), windows);
+            // The same as with the keys: the recording ends, and its last text arrives.
+            assert!(!desktop.is_recording());
+            if has_windows {
+                desktop.settings.say("the end");
+                desktop.settings.finish();
+                desktop.frame();
+                assert_eq!(
+                    desktop.settings.take_calls().last(),
+                    Some(&SettingsCall::StopDictation)
+                );
+            }
+            // The next click outside closes it.
+            desktop.click_at(Point::new(1.0, size.1 as f32 - 1.0));
+            assert!(desktop.app.directory().is_none(), "{size:?}");
+        }
     }
 }
 
@@ -131,21 +203,50 @@ fn a_window_moves_with_its_title() {
     assert!(area.right() > 0.0 && area.y >= 0.0, "{area:?}");
 }
 
+/// Also if another window is there.
 #[test]
-fn the_windows_fit_beside_each_other() {
+fn a_new_window_opens_in_the_middle_and_in_front() {
+    for size in [NORMAL, (1440, 900)] {
+        let mut desktop = Desktop::new(&[alpha()]);
+        desktop.size = size;
+        desktop.frame();
+        let is_new = |desktop: &Desktop, title: &str| {
+            let (area, focus) = (desktop.area(title), desktop.focused());
+            let middle = Point::new(size.0 as f32 / 2.0, size.1 as f32 / 2.0);
+            let (x, y) = (area.center().x - middle.x, area.center().y - middle.y);
+            assert!(x.abs() <= 1.0 && y.abs() <= 1.0, "{title}: {area:?}");
+            assert_eq!(focus.as_deref(), Some(title));
+            assert_eq!(desktop.app.windows().last().unwrap(), title);
+        };
+        desktop.key(Key::KEY_ONE);
+        is_new(&desktop, "Boss");
+        for page in [Page::Whiteboard, Page::ServerRack(Jobs::default())] {
+            desktop.app.show(page);
+            desktop.frame();
+            is_new(&desktop, &desktop.focused().unwrap());
+        }
+        assert_eq!(desktop.app.windows().len(), 3);
+        for title in ["Server Rack", "Whiteboard", "Boss"] {
+            assert_eq!(desktop.focused().as_deref(), Some(title));
+            desktop.press("X", "");
+        }
+        desktop.click_worker(2);
+        assert!(desktop.app.bubble().is_some());
+        is_new(&desktop, "Helper");
+        desktop.press("x", "");
+        desktop.open(&PropKind::Clock);
+        is_new(&desktop, "Office Settings");
+    }
+}
+
+/// A window that the user moved keeps its place.
+#[test]
+fn a_smaller_office_takes_its_windows_with_it() {
     let mut desktop = Desktop::new(&[alpha()]);
     desktop.size = NORMAL;
     desktop.key(Key::KEY_ONE);
     desktop.show(&PropKind::ServerRack);
-    let (width, height) = (NORMAL.0 as f32, NORMAL.1 as f32);
-    let (boss, rack) = (desktop.area("Boss"), desktop.area("Server Rack"));
-    for area in [boss, rack] {
-        assert!(area.width < width * 0.7 && area.height < height * 0.7);
-        assert!(area.x >= 0.0 && area.right() <= width && area.bottom() <= height);
-    }
-    assert!((boss.x - rack.x).abs() > width / 4.0);
-
-    // An office that gets smaller takes its windows with it.
+    desktop.move_window("Server Rack", Point::new(400.0, 170.0));
     desktop.size = (800, 420);
     desktop.frame();
     for title in ["Boss", "Server Rack"] {
@@ -404,7 +505,7 @@ fn linked() -> Arc<FakeFloor> {
 impl Desktop {
     /// Open the whiteboard with to-do #4, away from the place of a new window.
     fn show_todo(&mut self) {
-        self.open(&PropKind::Whiteboard);
+        self.show(&PropKind::Whiteboard);
         self.press("To-do", "Draw the clock");
         self.move_window("Whiteboard", Point::new(100.0, 40.0));
         let text = self.control("To-do text", "").unwrap();
@@ -507,7 +608,6 @@ fn show_work_keeps_the_recording_of_a_chat() {
         let name = desktop.focused().unwrap();
         desktop.settings.take_calls();
         desktop.press("Mic", "");
-        desktop.click_at(FLOOR);
         desktop.show_todo();
         desktop.go("Show work", "");
         desktop.keeps_recording(&name, &format!("Recording in {name}"));

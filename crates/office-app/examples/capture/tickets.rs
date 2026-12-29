@@ -274,7 +274,7 @@ pub fn window(stage: &mut Stage) {
 
 fn selected(stage: &mut Stage) {
     window(stage);
-    stage.mark((682.0, 381.0), (790.0, 381.0));
+    stage.mark((483.0, 299.0), (591.0, 299.0));
 }
 
 fn scrolled(stage: &mut Stage) {

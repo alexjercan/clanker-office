@@ -255,7 +255,7 @@ Many toasts at the same time.
 ### 1.7 Speech bubble
 
 A click on an employee opens a short conversation without the computer. It is a
-paper card that follows the employee.
+paper card in the middle of the office, in front of the other windows.
 
 - Width 66 columns. Maximum height is 60% of the window, but a long question
   can use more. A minimum of 3 history rows stays visible if there is space.
@@ -265,7 +265,6 @@ paper card that follows the employee.
   window of the entry, and the bubble stays. The way back of a new window is the computer of the agent.
 - The composer has Mic and a gold Send, or a red Stop while a turn runs.
 - A question from the employee shows as a yellow card with its options.
-- It opens below the employee if there is no space above.
 - `x` or Escape closes it. A click on the same employee brings it to the front. It is one of the open
   windows, see [20. Several windows](#20-several-windows). A drag of its header moves it.
 - `/btw` is refused: "/btw is available only on the computer of the agent."
@@ -2066,8 +2065,9 @@ New in v2. Sources: `windows.rs` and `ui/frame.rs`. The pictures are
 - One window has the keyboard: the one in front that the user clicked. A click on the room takes the
   keyboard away, and no window closes.
 - A window is 57% of the width and 65% of the height of the office, the Whiteboard 64% x 65%, up to its
-  largest screen. The computers open at the bottom left and the others at the bottom right. If a window is
-  there, the next one takes the corner where it covers the least.
+  largest screen.
+- Each new window opens in the middle of the office and in front, also if it covers other windows. A window
+  that is already open keeps its place.
 - The title moves the window. At least 10 columns of the window and its complete title bar stay in the
   office.
 - After Alt+Left or Alt+Right, a list of the windows shows for 1 second.

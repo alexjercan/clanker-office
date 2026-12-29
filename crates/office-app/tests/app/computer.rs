@@ -300,6 +300,7 @@ fn a_click_outside_keeps_the_computer() {
     desktop.frame();
     desktop.app.ui.input.add(drag(FLOOR, false));
     desktop.frame();
+    desktop.put_aside("Desk 4");
     desktop.point(FLOOR);
     assert_eq!(desktop.desk(), Some(4));
 

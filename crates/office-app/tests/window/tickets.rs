@@ -16,34 +16,34 @@ use crate::printer::{copy_path, stored};
 use crate::screen::*;
 use crate::world::*;
 
-pub const NEW_TICKET: (u32, u32) = (451, 217);
-const HIDE_DONE: (u32, u32) = (526, 217);
-const GOES_TO: (u32, u32) = (861, 217);
+pub const NEW_TICKET: (u32, u32) = (252, 135);
+const HIDE_DONE: (u32, u32) = (327, 135);
+const GOES_TO: (u32, u32) = (662, 135);
 /// The rows of the open selector.
-const FIRST_HANDLER: (u32, u32) = (840, 243);
+const FIRST_HANDLER: (u32, u32) = (641, 161);
 const HANDLER_STEP: u32 = 23;
 /// The tabs. A finished one is wider.
-const X_NEW: (u32, u32) = (695, 275);
-const X_PLANNING: (u32, u32) = (770, 275);
-pub const DESCRIPTION: (u32, u32) = (808, 353);
-const WRITE: (u32, u32) = (861, 283);
-const PREVIEW: (u32, u32) = (915, 283);
+const X_NEW: (u32, u32) = (496, 193);
+const X_PLANNING: (u32, u32) = (571, 193);
+pub const DESCRIPTION: (u32, u32) = (609, 271);
+const WRITE: (u32, u32) = (662, 201);
+const PREVIEW: (u32, u32) = (716, 201);
 /// The buttons at the bottom.
-pub const LEFT_BUTTON: (u32, u32) = (700, 454);
-pub const RIGHT_BUTTON: (u32, u32) = (924, 454);
+pub const LEFT_BUTTON: (u32, u32) = (501, 372);
+pub const RIGHT_BUTTON: (u32, u32) = (725, 372);
 /// Beside the reply.
-pub const TRY_AGAIN: (u32, u32) = (861, 454);
+pub const TRY_AGAIN: (u32, u32) = (662, 372);
 /// The end of "Delete...". Only a saved ticket or mail has it. The "Cancel" of a form is shorter.
-const DELETE: (u32, u32) = (730, 454);
-const KEEP: (u32, u32) = (840, 454);
+const DELETE: (u32, u32) = (531, 372);
+const KEEP: (u32, u32) = (641, 372);
 /// The first chip, and the button before the chips.
-const FIRST_CHIP: (u32, u32) = (780, 423);
-const ATTACH: (u32, u32) = (707, 423);
-const PATH: (u32, u32) = (853, 248);
-const FIRST_ENTRY: (u32, u32) = (808, 279);
+const FIRST_CHIP: (u32, u32) = (581, 341);
+const ATTACH: (u32, u32) = (508, 341);
+const PATH: (u32, u32) = (654, 166);
+const FIRST_ENTRY: (u32, u32) = (609, 197);
 /// The right part of the window.
-pub const PANE: ((usize, usize), (usize, usize)) = ((680, 240), (262, 220));
-const LIST: ((usize, usize), (usize, usize)) = ((418, 240), (240, 220));
+pub const PANE: ((usize, usize), (usize, usize)) = ((481, 158), (262, 220));
+const LIST: ((usize, usize), (usize, usize)) = ((219, 158), (240, 220));
 
 pub fn list(world: &World) -> TicketList {
     let data = fs::read(world.state(&world.project()).join(TICKETS_FILE));

@@ -22,7 +22,10 @@ const CONTROL: Modifiers = Modifiers {
     logo: false,
 };
 /// A free place of the room. A click there gives the keyboard to the room.
-const FLOOR: (f32, f32) = (665.0, 130.0);
+const FLOOR: (f32, f32) = (850.0, 115.0);
+/// The title of the mail in the middle, and its place at the lower right.
+const MAIL_TITLE: (f32, f32) = (246.0, 96.0);
+const MAIL_ASIDE: (f32, f32) = (445.0, 178.0);
 const SMALL: Step = Step::Resize(640, 360);
 
 /// Press the key of a desk while another window is open.
@@ -31,18 +34,23 @@ fn open_ada(stage: &mut Stage) {
     stage.open_desk(1);
 }
 
-/// The computer covers the mailbox, so its window opens last.
+/// A new window opens in the middle, so the user moves the mail away from it.
+fn open_mail(stage: &mut Stage) {
+    stage.open_mail();
+    stage.mark(MAIL_TITLE, MAIL_ASIDE);
+}
+
 fn windows(stage: &mut Stage) {
     mails(stage);
     stage.open_board();
-    stage.open_mail();
+    open_mail(stage);
     open_ada(stage);
 }
 
 /// The user speaks to Ada, and reads a mail.
 fn recording(stage: &mut Stage) {
     mails(stage);
-    stage.open_mail();
+    open_mail(stage);
     open_ada(stage);
     stage.press("Mic");
     stage.steps.push(Step::Hear(ANSWER));

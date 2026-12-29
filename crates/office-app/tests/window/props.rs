@@ -14,11 +14,11 @@ use std::path::Path;
 use std::thread::sleep;
 
 /// The description in the form of a to-do.
-const DESCRIPTION: (u32, u32) = (775, 330);
+const DESCRIPTION: (u32, u32) = (610, 248);
 /// Edit below a to-do, and Add or Save below its form.
-const LAST_BUTTON: (u32, u32) = (924, 454);
+const LAST_BUTTON: (u32, u32) = (759, 372);
 /// Only a saved to-do has it.
-const ADD_SUBTASK: (u32, u32) = (861, 454);
+const ADD_SUBTASK: (u32, u32) = (696, 372);
 
 #[test]
 fn an_agent_claims_a_todo_of_the_user() {

@@ -29,42 +29,42 @@ pub const FLOOR: (u32, u32) = (368, 176);
 pub const ELEVATOR: (u32, u32) = (480, 32);
 /// Opens the form for a new agent.
 pub const DESK_3: (u32, u32) = (112, 241);
-pub const FORM_NAME: (u32, u32) = (146, 296);
-pub const FORM_HIRE: (u32, u32) = (527, 481);
+pub const FORM_NAME: (u32, u32) = (344, 214);
+pub const FORM_HIRE: (u32, u32) = (725, 399);
 /// The message box of the computer.
-pub const COMPOSER: (u32, u32) = (240, 472);
+pub const COMPOSER: (u32, u32) = (438, 390);
 pub const FIRST_RECENT: (u32, u32) = (280, 130);
 pub const SECOND_RECENT: (u32, u32) = (280, 188);
 pub const ENTER_OFFICE: (u32, u32) = (826, 447);
 pub const WHITEBOARD: (u32, u32) = (256, 32);
-pub const NEW_TODO: (u32, u32) = (381, 217);
+pub const NEW_TODO: (u32, u32) = (216, 135);
 pub const PRINTER: (u32, u32) = (160, 64);
 
 pub const RACK: (u32, u32) = (640, 64);
-pub const STOP_JOB: (u32, u32) = (908, 345);
-pub const ADD_COMMAND: (u32, u32) = (921, 217);
+pub const STOP_JOB: (u32, u32) = (709, 263);
+pub const ADD_COMMAND: (u32, u32) = (722, 135);
 /// From the details of a job or a command to the lists.
-pub const BACK_TO_JOBS: (u32, u32) = (438, 217);
+pub const BACK_TO_JOBS: (u32, u32) = (239, 135);
 /// Starts and stops the first command.
-pub const FIRST_COMMAND: (u32, u32) = (925, 252);
-pub const SAVE_COMMAND: (u32, u32) = (924, 217);
+pub const FIRST_COMMAND: (u32, u32) = (726, 170);
+pub const SAVE_COMMAND: (u32, u32) = (725, 135);
 pub const COFFEE_TABLE: (u32, u32) = (672, 368);
-pub const RETRO_TAB: (u32, u32) = (577, 217);
-pub const START_RETRO: (u32, u32) = (895, 256);
+pub const RETRO_TAB: (u32, u32) = (378, 135);
+pub const START_RETRO: (u32, u32) = (696, 174);
 pub const CLOCK: (u32, u32) = (432, 16);
-pub const PHOSPHOR_THEME: (u32, u32) = (704, 292);
-pub const COZY_THEME: (u32, u32) = (704, 333);
-pub const AMBER_THEME: (u32, u32) = (704, 374);
+pub const PHOSPHOR_THEME: (u32, u32) = (480, 210);
+pub const COZY_THEME: (u32, u32) = (480, 251);
+pub const AMBER_THEME: (u32, u32) = (480, 292);
 /// The first bay for the machines of a project. The tickets and the mail are before it.
 pub const MACHINE: (u32, u32) = (416, 336);
 /// The lower part. No employee stands before it.
 pub const TICKETS: (u32, u32) = (864, 82);
 /// Inside each window of a prop, and inside the clock window.
-pub const CONTENT: ((usize, usize), (usize, usize)) = ((465, 230), (470, 230));
+pub const CONTENT: ((usize, usize), (usize, usize)) = ((241, 148), (470, 230));
 pub const APPROVE: (u32, u32) = (721, 447);
 /// The first reply in a computer, and an empty place in the same rows.
-pub const REPLY: (usize, usize) = (40, 365);
-pub const NO_REPLY: (usize, usize) = (200, 365);
+pub const REPLY: (usize, usize) = (238, 283);
+pub const NO_REPLY: (usize, usize) = (398, 283);
 pub const REPLY_SIZE: (usize, usize) = (100, 50);
 /// The rug of the lounge, in the rooms of the floors 1 and 2. A window of a prop covers it.
 pub const RUG: (usize, usize) = (598, 300);

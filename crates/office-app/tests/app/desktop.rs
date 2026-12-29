@@ -218,6 +218,13 @@ impl Desktop {
         self.point(Point::new(to.x + 40.0, to.y + 6.0));
     }
 
+    /// Move a window from the middle to the lower left corner, so that it covers less of the room.
+    pub fn put_aside(&mut self, title: &str) {
+        let area = self.app.window_area(title).expect(title);
+        let bottom = self.size.1 as f32 - area.height;
+        self.move_window(title, Point::new(8.0, bottom - 8.0));
+    }
+
     pub fn wheel(&mut self, mouse: Point, wheel: f32) {
         self.app.ui.input.add(Poll {
             mouse,

@@ -144,18 +144,18 @@ fn chat_rack_small(stage: &mut Stage) {
 
 fn chat_selected(stage: &mut Stage) {
     chat(stage);
-    stage.mark((100.0, 360.0), (230.0, 381.0));
+    stage.mark((298.0, 278.0), (428.0, 299.0));
 }
 
 fn bubble_selected(stage: &mut Stage) {
     talk(stage);
     stage.open(80.0, 185.0);
-    stage.mark((110.0, 362.0), (285.0, 383.0));
+    stage.mark((310.0, 262.0), (485.0, 283.0));
 }
 
 fn mail_selected(stage: &mut Stage) {
     mail(stage);
-    stage.mark((700.0, 324.0), (840.0, 366.0));
+    stage.mark((501.0, 242.0), (641.0, 284.0));
 }
 
 pub const REFERENCE_SCENES: &[Scene] = themes! {

@@ -17,15 +17,15 @@ use crate::screen::*;
 use crate::tickets::{self, PANE, changes, image_size, png, wait_ticket};
 use crate::world::*;
 
-const PREVIEW: (u32, u32) = (810, 370);
-const FIRST_USE: (u32, u32) = (733, 288);
+const PREVIEW: (u32, u32) = (611, 288);
+const FIRST_USE: (u32, u32) = (534, 206);
 /// The image in the text of a ticket. In the printer, this place is in the preview.
-const TICKET_IMAGE: (u32, u32) = (714, 346);
+const TICKET_IMAGE: (u32, u32) = (515, 264);
 /// The buttons of a file that no ticket uses.
-const DELETE: (u32, u32) = (712, 454);
-const KEEP: (u32, u32) = (882, 454);
-const OPEN: (u32, u32) = (924, 454);
-const YES_DELETE: (u32, u32) = (903, 454);
+const DELETE: (u32, u32) = (513, 372);
+const KEEP: (u32, u32) = (683, 372);
+const OPEN: (u32, u32) = (725, 372);
+const YES_DELETE: (u32, u32) = (704, 372);
 
 pub fn stored(world: &World) -> FileList {
     let data = fs::read(world.state(&world.project()).join(PRINTER_FILE));

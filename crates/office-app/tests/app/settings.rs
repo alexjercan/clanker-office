@@ -1,7 +1,6 @@
 //! The clock on the wall: themes, sounds, accounts, dictation and models.
 
 use office_app::input::Key;
-use office_app::ui::canvas::Point;
 use office_core::account::{Account, AccountState, AccountView, Quota};
 use office_core::api::{SettingsApi, VoiceCheck};
 use office_core::harness::Harness;
@@ -134,11 +133,14 @@ fn a_bad_saved_setting_opens_the_clock() {
 #[test]
 fn the_settings_stay_beside_the_other_windows() {
     let mut desktop = Desktop::new(&[alpha()]);
+    desktop.key(Key::KEY_ONE);
+    desktop.put_aside("Boss");
     desktop.open(&CLOCK);
-    desktop.click_at(desktop.room(Point::new(80.0, 145.0)));
+    desktop.put_aside("Office Settings");
     desktop.open(&PropKind::Whiteboard);
+    desktop.put_aside("Whiteboard");
     desktop.click_at(FLOOR);
-    let titles = ["Office Settings", "Boss", "Whiteboard"];
+    let titles = ["Boss", "Office Settings", "Whiteboard"];
     assert_eq!(desktop.app.windows(), titles);
     assert_eq!(desktop.app.focus(), None);
 }

@@ -255,6 +255,8 @@ pub struct App {
     active: Option<FloorId>,
     opening: Option<Opening>,
     directory: Option<Directory>,
+    /// The click of this frame opened the directory, so it must not use or close it.
+    is_door_click: bool,
     /// The time of Ctrl+Space, until the next key.
     prefix: Option<f64>,
     notices: Notices,
@@ -294,6 +296,7 @@ impl App {
             active: None,
             opening: None,
             directory: Some(directory),
+            is_door_click: false,
             prefix: None,
             notices: Notices::default(),
             banner: Banner::default(),
@@ -823,9 +826,9 @@ impl App {
                 PropKind::Desk(desk) => floor.open_computer(*desk, &*self.settings, elapsed),
                 PropKind::WaterDispenser => self.cues.push(Cue::WaterGlug),
                 PropKind::Elevator => {
+                    Floor::cover(&mut self.ui, &*self.settings);
                     self.directory = Some(Directory::switch(&*self.office, &floor.view.path));
-                    // The same click must not use a control of the window.
-                    self.ui.accept = false;
+                    self.is_door_click = true;
                 }
                 PropKind::Tv => {
                     let page = || Page::Utilization(Utilization::default());
@@ -860,6 +863,7 @@ impl App {
 
     fn draw_start(&mut self) {
         let elapsed = self.ui.clock.elapsed;
+        let is_door_click = std::mem::take(&mut self.is_door_click);
         let state = self
             .opening
             .as_ref()
@@ -881,7 +885,7 @@ impl App {
                 None => {}
             }
         } else if let Some(mut directory) = self.directory.take() {
-            self.ui.accept &= !self.waits_for_floor();
+            self.ui.accept &= !self.waits_for_floor() && !is_door_click;
             let choice = directory.update(&mut self.ui, &*self.office, self.active);
             self.directory = Some(directory);
             match choice {

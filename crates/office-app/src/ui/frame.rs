@@ -156,6 +156,13 @@ impl Ui {
         self.button(CLOSE, "", area, true, ButtonKind::Plain)
     }
 
+    /// The place of a new window: the middle of the office, or of the part below the tabs.
+    pub fn middle(&self, (width, height): (i32, i32)) -> Point {
+        let x = (self.width - width) / 2;
+        let y = self.top + (self.height - self.top - height) / 2;
+        Point::new(x as f32, y as f32)
+    }
+
     /// The part of a title that moves the window.
     pub fn window_grip(&self, outer: Rect) -> Rect {
         let close = (self.button_width(CLOSE) + 2 * self.border) as f32;

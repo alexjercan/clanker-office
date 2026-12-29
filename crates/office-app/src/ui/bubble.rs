@@ -2,13 +2,12 @@
 
 use office_core::api::{AgentView, FloorApi, SettingsApi};
 use office_core::ids::AgentId;
-use office_sim::map::View;
 use office_sim::sim::Sim;
 
 use super::canvas::{Color, Point, Rect, Shade, WHITE, rgb};
 use super::chat::{Chat, Context, Role, Style};
 use super::history::{Ink, MemoColors};
-use super::paper::{INK, PAPER, PAPER_SHADE, anchor};
+use super::paper::{INK, PAPER, PAPER_SHADE};
 use super::refs::{BoxColors, ChipColors};
 use super::tooltip::state_text;
 use super::{FieldColors, GAP, MARGIN, PAD, Ui, columns};
@@ -164,7 +163,6 @@ pub struct Place<'a> {
     pub floor: &'a dyn FloorApi,
     pub settings: &'a dyn SettingsApi,
     pub sim: &'a Sim,
-    pub view: View,
 }
 
 impl Bubble {
@@ -189,7 +187,7 @@ impl Bubble {
         }
     }
 
-    /// Draw the bubble at its employee, or where the user moved it. Returns false if it must close.
+    /// Draw the bubble in the middle of the office, or where the user moved it. Returns false if it must close.
     pub fn update(
         &mut self,
         ui: &mut Ui,
@@ -197,8 +195,9 @@ impl Bubble {
         agent: Option<&AgentView>,
         moved: Option<Point>,
     ) -> bool {
-        let worker = place.sim.worker(self.agent());
-        let (Some(worker), Some(agent)) = (worker, agent) else {
+        // An away agent has no bubble.
+        let agent = agent.filter(|_| place.sim.worker(self.agent()).is_some());
+        let Some(agent) = agent else {
             return false;
         };
         let enabled = ui.accept;
@@ -234,28 +233,16 @@ impl Bubble {
             .history
             .height(ui, false, &context.people(), inner);
 
-        // The history takes the space that is left at the employee. A long question can cover the
-        // employee.
-        let anchor = anchor(place.view, worker);
         let fixed = 2 * pad + header + GAP + notice + footer;
-        let tail = ui.paper_tail();
-        let above = anchor.y as i32 - tail - MARGIN - ui.top;
-        let below = ui.height - MARGIN - anchor.bottom() as i32 - tail;
+        let free = ui.height - ui.top - 2 * MARGIN;
         let part = (ui.height as f32 * PANEL_HEIGHT_PART) as i32;
-        let space = above.max(below).min(part) - fixed;
-        let minimum =
-            (HISTORY_ROWS_MIN * line).min((ui.height - ui.top - 2 * MARGIN - fixed).max(0));
-        let history = content.max(line).min(space).max(minimum);
-        self.area = ui.paper_place(anchor, width, fixed + history);
-        // Without its employee, the paper has no tail.
-        let anchor = match moved {
-            Some(at) => {
-                (self.area.x, self.area.y) = (at.x, at.y);
-                self.area
-            }
-            None => anchor,
-        };
-        ui.paper(self.area, anchor, 1.0);
+        let minimum = (HISTORY_ROWS_MIN * line).min((free - fixed).max(0));
+        let history = content.max(line).min(part.min(free) - fixed).max(minimum);
+        let size = (width, fixed + history);
+        let at = moved.unwrap_or_else(|| ui.middle(size));
+        self.area = Rect::new(at.x, at.y, size.0 as f32, size.1 as f32);
+        // The paper has no tail, because it is not at its employee.
+        ui.paper(self.area, self.area, 1.0);
 
         let (x, mut y) = (self.area.x as i32 + pad, self.area.y as i32 + pad);
         let close_width = ui.button_width(CLOSE);

@@ -33,8 +33,6 @@ const SCREEN: (i32, i32) = (116, 27);
 const BOARD_SCREEN: (i32, i32) = (148, 30);
 /// A window that the user moves keeps this part of its title in the office, in cells.
 const GRIP_COLUMNS: i32 = 10;
-/// The step to the next window at the same place, in borders.
-const STAGGER: i32 = 14;
 /// Seconds of the list of windows after a step with the keys.
 const LIST_TIME: f64 = 1.0;
 
@@ -219,12 +217,6 @@ impl Window {
             _ => part(SIZE, SCREEN),
         }
     }
-}
-
-/// The part of an area that another one covers.
-fn covered(area: Rect, other: Rect) -> f32 {
-    let common = area.common(&other);
-    common.width.max(0.0) * common.height.max(0.0)
 }
 
 fn is_small(ui: &Ui) -> bool {
@@ -592,7 +584,7 @@ impl Windows {
             return;
         };
         let at = Point::new(mouse.x - moves.from.x, mouse.y - moves.from.y);
-        // A click alone does not take a bubble away from its employee.
+        // A bubble that nobody moved stays in the middle while its text grows.
         if (at.x, at.y) != (window.area.x, window.area.y) {
             window.at = Some(at);
         }
@@ -622,52 +614,6 @@ impl Windows {
         }
     }
 
-    /// The corner that covers the least of the other windows. The lower corners leave the wall free.
-    fn first_place(&self, ui: &Ui, window: &Window, (width, height): (i32, i32)) -> Point {
-        let (left, right) = (MARGIN, ui.width - MARGIN - width);
-        let (top, bottom) = (
-            ui.title_height() + MARGIN,
-            (ui.height - MARGIN - height).max(0),
-        );
-        let is_chat = matches!(window.kind(), Some(Kind::Agent(_) | Kind::Desk(_)));
-        let (near, far) = if is_chat {
-            (left, right)
-        } else {
-            (right, left)
-        };
-        let corners = [(near, bottom), (far, bottom), (near, top), (far, top)];
-        let others: Vec<Rect> = self.open().map(|other| other.area).collect();
-        let cover = |(x, y): (i32, i32)| -> i64 {
-            let area = Rect::at(x, y, width, height);
-            let covered = others.iter().map(|other| covered(area, *other));
-            covered.sum::<f32>() as i64
-        };
-        // The first one of equal corners.
-        let (mut x, mut y) = corners
-            .into_iter()
-            .min_by_key(|corner| cover(*corner))
-            .unwrap_or((near, bottom));
-        let step = STAGGER * ui.border;
-        let is_used = |x: i32, y: i32| {
-            let near = |a: f32, b: i32| (a as i32 - b).abs() < step / 2;
-            others
-                .iter()
-                .any(|other| near(other.x, x) && near(other.y, y))
-        };
-        for _ in 0..others.len() {
-            if !is_used(x, y) {
-                break;
-            }
-            x += if x > ui.width / 2 - width / 2 {
-                -step
-            } else {
-                step
-            };
-            y += if y > top { -step } else { step };
-        }
-        Point::new(x as f32, y as f32)
-    }
-
     /// The place of a window with a title.
     fn arrange(&self, ui: &Ui, window: &mut Window, is_full: bool, small: bool) -> Rect {
         if small {
@@ -679,7 +625,7 @@ impl Windows {
         let size = window.size(ui);
         let at = match window.at {
             Some(at) => at,
-            None => self.first_place(ui, window, size),
+            None => ui.middle(size),
         };
         let at = Self::keep_inside(ui, at, size.0 as f32);
         window.at = Some(at);
@@ -789,7 +735,6 @@ impl Windows {
                 floor: scene.floor,
                 settings: scene.settings,
                 sim: scene.sim,
-                view: scene.room,
             };
             let agent = scene.view.agent(bubble.agent());
             let moved = window.at.filter(|_| !small);
@@ -1210,7 +1155,7 @@ impl Window {
             prop: None,
         };
         let old = std::mem::replace(&mut self.inside, pages);
-        // The computer has its own first place.
+        // The computer has another size, so it starts in the middle.
         self.at = None;
         self.is_new = true;
         if let (

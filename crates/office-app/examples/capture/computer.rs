@@ -36,7 +36,7 @@ const GROUP: &str = "Group";
 /// Rows of the wheel to the start of a form.
 const FORM_START: f32 = 99.0;
 /// A place in the conversation of the computer.
-const CHAT: (f32, f32) = (270.0, 360.0);
+const CHAT: (f32, f32) = (468.0, 278.0);
 
 impl Stage {
     /// Each theme had its own run of the tests: warm-amber, phosphor-green and retro-90s.
@@ -791,7 +791,7 @@ fn settings_small(stage: &mut Stage) {
     stage.press("Auto-compact at");
 }
 
-const HISTORY_BAR: f32 = 537.0;
+const HISTORY_BAR: f32 = 735.0;
 const SCROLL_ROWS: usize = 30;
 
 fn many_models(stage: &mut Stage) {
@@ -824,7 +824,7 @@ pub fn drag(stage: &mut Stage, x: f32, (top, bottom): (f32, f32)) {
 /// A click on the track of the conversation moves it to its start.
 fn scroll_to_start(stage: &mut Stage) {
     stage.open_desk(1);
-    stage.steps.push(Step::Hold(HISTORY_BAR, 302.0));
+    stage.steps.push(Step::Hold(HISTORY_BAR, 220.0));
     stage.steps.push(Step::Release);
 }
 
@@ -832,13 +832,13 @@ fn menu_up(stage: &mut Stage) {
     many_models(stage);
     stage.scroll("Reports to", "Model", "");
     stage.press("Model");
-    drag(stage, 271.0, (197.0, 382.0));
+    drag(stage, 469.0, (115.0, 300.0));
 }
 
 fn scroll_skills(stage: &mut Stage) {
     many_models(stage);
     stage.scroll("Reports to", "Skill", "a-03");
-    drag(stage, 535.0, (356.0, 454.0));
+    drag(stage, 733.0, (274.0, 372.0));
 }
 
 fn type_lines(stage: &mut Stage, end: Step) {
@@ -855,7 +855,7 @@ fn scroll_instructions(stage: &mut Stage) {
     type_lines(stage, Step::Key(Key::KEY_ENTER));
     stage.steps.push(Step::Hover("Reports to", ""));
     stage.steps.push(Step::Wheel(-WHEEL_UP));
-    drag(stage, 534.0, (330.0, 431.0));
+    drag(stage, 732.0, (248.0, 349.0));
 }
 
 /// Ada printed many files.
@@ -878,7 +878,7 @@ fn scroll_history(stage: &mut Stage) {
     stage.stands = Some(stage.by_theme([ADA_RESTS, ADA_RESTS, ADA_HIDDEN]));
     scroll_chat(stage);
     stage.open_desk(1);
-    drag(stage, HISTORY_BAR, (299.0, 438.0));
+    drag(stage, HISTORY_BAR, (217.0, 356.0));
 }
 
 fn scroll_draft(stage: &mut Stage) {
@@ -886,7 +886,7 @@ fn scroll_draft(stage: &mut Stage) {
     scroll_chat(stage);
     scroll_to_start(stage);
     type_lines(stage, Step::NewLine);
-    drag(stage, 462.0, (370.0, 492.0));
+    drag(stage, 660.0, (288.0, 410.0));
 }
 
 fn scroll_question(stage: &mut Stage) {
@@ -898,7 +898,7 @@ fn scroll_question(stage: &mut Stage) {
         let question = format!("Which wall? {}", "A long question scrolls. ".repeat(60));
         stage.question(1, &[(&question, &["North", "South"], false)]);
     }));
-    drag(stage, 540.0, (304.0, 408.0));
+    drag(stage, 738.0, (222.0, 326.0));
 }
 
 fn large(stage: &mut Stage) {

@@ -11,26 +11,26 @@ use crate::screen::*;
 use crate::tickets::changes;
 use crate::world::*;
 
-const WORK_TAB: (u32, u32) = (461, 217);
-const SEND_BACK: (u32, u32) = (443, 481);
+const WORK_TAB: (u32, u32) = (659, 135);
+const SEND_BACK: (u32, u32) = (641, 399);
 /// Also the button that sends the text.
-const APPROVE: (u32, u32) = (518, 481);
+const APPROVE: (u32, u32) = (716, 399);
 /// The first new line of the file.
-const NEW_LINE: (u32, u32) = (400, 384);
-const ADD_COMMENT: (u32, u32) = (480, 439);
+const NEW_LINE: (u32, u32) = (598, 302);
+const ADD_COMMENT: (u32, u32) = (678, 357);
 /// Edit in a saved comment. The editor has nothing here.
-const EDIT_COMMENT: (u32, u32) = (460, 404);
+const EDIT_COMMENT: (u32, u32) = (658, 322);
 /// Only the form for the text to the agent has it here.
-const CANCEL: (u32, u32) = (227, 481);
+const CANCEL: (u32, u32) = (425, 399);
 /// The to-do in the list of the whiteboard, and the button of its form.
-const TODO: (u32, u32) = (492, 248);
-const SHOW_WORK: (u32, u32) = (783, 454);
+const TODO: (u32, u32) = (327, 166);
+const SHOW_WORK: (u32, u32) = (618, 372);
 /// The right side of the page, and the row of the buttons.
-const PANE: ((usize, usize), (usize, usize)) = ((210, 290), (330, 170));
-const BUTTONS: ((usize, usize), (usize, usize)) = ((210, 468), (340, 28));
+const PANE: ((usize, usize), (usize, usize)) = ((408, 208), (330, 170));
+const BUTTONS: ((usize, usize), (usize, usize)) = ((408, 386), (340, 28));
 /// The whiteboard and the page of the work are at another place than the computer.
-const BOARD_PANE: ((usize, usize), (usize, usize)) = ((620, 250), (320, 180));
-const APPROVE_FROM_BOARD: (u32, u32) = (848, 481);
+const BOARD_PANE: ((usize, usize), (usize, usize)) = ((455, 168), (320, 180));
+const APPROVE_FROM_BOARD: (u32, u32) = (683, 399);
 const APP: &str = "app.txt";
 
 fn todo(world: &World) -> Value {

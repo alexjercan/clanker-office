@@ -25,7 +25,7 @@ fn a_theme_stays_after_a_restart() {
     }
     screen.click(COZY_THEME);
     // The pointer must not be above a row.
-    screen.xdo(&["mousemove", "--window", &screen.window, "704", "490"]);
+    screen.xdo(&["mousemove", "--window", &screen.window, "480", "408"]);
     sleep(MOMENT);
     let cozy = screen.area(place, size);
     screen.save("theme");
@@ -37,28 +37,29 @@ fn a_theme_stays_after_a_restart() {
     screen.find_window(TITLE);
     screen.wait_room();
     screen.click(CLOCK);
-    screen.xdo(&["mousemove", "--window", &screen.window, "704", "490"]);
+    screen.xdo(&["mousemove", "--window", &screen.window, "480", "408"]);
     until("the clock has the saved theme", || {
         (screen.area(place, size) == cozy).then_some(())
     });
     screen.save("theme-restart");
 }
 
-const ACCOUNTS: (u32, u32) = (644, 223);
+const ACCOUNTS: (u32, u32) = (420, 141);
 /// The pages below are higher than the first page, so their tabs are higher too.
-const OFFICE_TAB: (u32, u32) = (525, 223);
-const DICTATION: (u32, u32) = (763, 223);
-const MODELS: (u32, u32) = (882, 223);
-const REFRESH: (u32, u32) = (904, 265);
+const OFFICE_TAB: (u32, u32) = (301, 141);
+const DICTATION: (u32, u32) = (539, 141);
+const MODELS: (u32, u32) = (658, 141);
+const REFRESH: (u32, u32) = (680, 183);
 /// The first account.
-const CODEX: ((usize, usize), (usize, usize)) = ((470, 290), (450, 60));
-const SPEECH_URL: (u32, u32) = (700, 401);
-const SAVE_SPEECH: (u32, u32) = (914, 460);
-const FIRST_REMOVE: (u32, u32) = (908, 382);
+const CODEX: ((usize, usize), (usize, usize)) = ((246, 208), (450, 60));
+const SPEECH_URL: (u32, u32) = (476, 319);
+const SAVE_SPEECH: (u32, u32) = (690, 378);
+const FIRST_REMOVE: (u32, u32) = (684, 300);
 /// The page is smaller without the first model.
-const MODEL_ID: (u32, u32) = (820, 420);
-const ADD_MODEL: (u32, u32) = (899, 460);
-const MIC: (u32, u32) = (488, 472);
+const MODEL_ID: (u32, u32) = (596, 338);
+const ADD_MODEL: (u32, u32) = (675, 378);
+/// In the computer.
+const MIC: (u32, u32) = (686, 390);
 const SPEECH: &str = "hello world";
 
 /// A speech service that hears the same words in each recording.
@@ -188,7 +189,7 @@ fn speech_becomes_a_message() {
     screen.wait_window();
     screen.click(COMPOSER);
     screen.write("Say ");
-    let draft = || screen.area((20, 458), (250, 28));
+    let draft = || screen.area((218, 376), (250, 28));
     let before = draft();
     screen.click(MIC);
     sleep(MOMENT);
