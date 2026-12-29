@@ -8,13 +8,13 @@ use super::{GAP, Ui};
 use crate::sound::{Start, Track};
 use crate::wave::Wave;
 
-const PLAY: &str = "Play";
-const PAUSE: &str = "Pause";
+pub const PLAY: &str = "Play";
+pub const PAUSE: &str = "Pause";
 pub const WAVE: &str = "Wave";
 /// A shorter sound shows parts of a second.
 const SHORT_SECONDS: f32 = 10.0;
 /// The part of a sound that did not play yet.
-const REST_ALPHA: f32 = 0.5;
+pub const REST_ALPHA: f32 = 0.5;
 /// In halves of a border.
 const BAR: f32 = 3.0;
 const BAR_STEP: f32 = 4.0;
@@ -148,8 +148,8 @@ impl Player {
     }
 }
 
-/// A time in a sound with this length.
-fn time_text(seconds: f32, all: f32) -> String {
+/// A time in a sound or a video with this length.
+pub fn time_text(seconds: f32, all: f32) -> String {
     if all < SHORT_SECONDS {
         return format!("{seconds:.2}");
     }
@@ -157,12 +157,15 @@ fn time_text(seconds: f32, all: f32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+/// Such as "0.17 s" or "0:18".
+pub fn length_text(seconds: f32) -> String {
+    let unit = if seconds < SHORT_SECONDS { " s" } else { "" };
+    format!("{}{unit}", time_text(seconds, seconds))
+}
+
 /// The length, the samples and the channels, such as "0.17 s, 44.1 kHz, mono".
 pub fn facts(wave: &Wave) -> String {
-    let mut length = time_text(wave.seconds, wave.seconds);
-    if wave.seconds < SHORT_SECONDS {
-        length += " s";
-    }
+    let length = length_text(wave.seconds);
     let channels = match wave.channels {
         1 => "mono".to_owned(),
         2 => "stereo".to_owned(),

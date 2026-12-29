@@ -421,6 +421,7 @@ impl App {
                 || floor.mailbox.is_moving()
                 || floor.pan.is_moving
                 || !floor.is_free()
+                || floor.windows.is_moving(&floor.memory)
         }) || self.has_start_window()
             // The next frame ends the recording of a closed window.
             || self.ui.microphone.is_active()
@@ -441,7 +442,7 @@ impl App {
         if let Some(old) = old {
             old.approval = None;
             old.sim.hold_toast(None);
-            old.memory.printer.pause_sound();
+            old.memory.printer.pause();
         }
         self.active = Some(id);
         if let Some(floor) = self.floors.get_mut(&id) {

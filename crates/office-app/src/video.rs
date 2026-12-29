@@ -184,12 +184,13 @@ fn read_preview(
 
 type Frame = Result<Vec<u8>, &'static str>;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Process {
     stopped: bool,
     child: Option<Child>,
 }
 
+#[derive(Debug)]
 struct Decoder {
     frames: Option<Receiver<Frame>>,
     child: Arc<Mutex<Process>>,
@@ -274,6 +275,7 @@ impl Drop for Decoder {
 
 /// A player for one path and one probe result. Times passed to tick are in seconds
 /// from the same monotonic clock.
+#[derive(Debug)]
 pub struct VideoPlayer {
     path: PathBuf,
     video: VideoPreview,
@@ -281,6 +283,8 @@ pub struct VideoPlayer {
     stream: Option<Decoder>,
     retiring: Option<JoinHandle<()>>,
     seek_to: Option<f64>,
+    /// The decoder has no picture yet.
+    is_starting: bool,
     position_secs: f64,
     next_position: f64,
     due: Option<f64>,
@@ -305,6 +309,7 @@ impl VideoPlayer {
             stream: None,
             retiring: None,
             seek_to: None,
+            is_starting: false,
             position_secs: 0.0,
             next_position: 0.0,
             due: None,
@@ -339,6 +344,10 @@ impl VideoPlayer {
     }
     pub fn ended(&self) -> bool {
         self.ended
+    }
+    /// The picture of the last seek is not there yet.
+    pub fn is_loading(&self) -> bool {
+        self.needs_frame
     }
     pub fn error(&self) -> Option<&'static str> {
         self.error
@@ -402,6 +411,7 @@ impl VideoPlayer {
     }
 
     fn stop_streams(&mut self) {
+        self.is_starting = false;
         self.stream = None;
         if let Some(worker) = self.retiring.take() {
             let _ = worker.join();
@@ -410,6 +420,11 @@ impl VideoPlayer {
 
     fn apply_seek(&mut self) -> bool {
         if self.seek_to.is_none() {
+            return true;
+        }
+        // A drag seeks in each frame. Each decoder gives one picture before the next one starts, so that the
+        // picture follows the drag.
+        if self.is_starting {
             return true;
         }
         if let Some(stream) = self.stream.take() {
@@ -437,6 +452,7 @@ impl VideoPlayer {
         );
         command.arg("-");
         self.stream = Some(Decoder::start(command, self.frame.rgba.len()));
+        self.is_starting = true;
         true
     }
 
@@ -472,7 +488,18 @@ impl VideoPlayer {
                 break;
             }
             let Some(stream) = &self.stream else { break };
-            match stream.next() {
+            let next = stream.next();
+            if !matches!(next, Err(TryRecvError::Empty)) {
+                self.is_starting = false;
+            }
+            if self.seek_to.is_some() {
+                // The place is already the one of the next seek.
+                if let Ok(Ok(frame)) = next {
+                    self.latch(frame);
+                }
+                return true;
+            }
+            match next {
                 Ok(Ok(frame)) => {
                     self.latch(frame);
                     changed = true;
@@ -759,6 +786,31 @@ mod tests {
         assert_eq!(player.position_secs(), 0.3);
         assert!(!player.playing());
         assert!(player.retiring.is_none());
+    }
+
+    #[test]
+    fn a_drag_shows_pictures_before_it_ends() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("red.mp4");
+        if !fixture(&path) {
+            return;
+        }
+        let video = probe(&path, 1280).unwrap();
+        let mut player = VideoPlayer::new(&path, &video);
+        let mut step = 0;
+        until(|| {
+            step += 1;
+            player.seek(f64::from(step % 20) / 100.0);
+            player.tick(1.0);
+            player.frame().version >= 3
+        });
+        assert!(player.is_loading());
+        player.seek(0.3);
+        until(|| {
+            player.tick(1.0);
+            !player.is_loading()
+        });
+        assert_eq!(player.position_secs(), 0.3);
     }
 
     #[test]

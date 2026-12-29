@@ -50,6 +50,7 @@ pub mod toast;
 pub mod todos;
 pub mod tooltip;
 pub mod utilization;
+pub mod video_viewer;
 pub mod work;
 
 use std::path::PathBuf;

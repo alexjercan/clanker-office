@@ -993,7 +993,8 @@ The right side has the name, the facts, the preview and the buttons.
 - A sound with a problem: "Could not decode sound.", "Sound exceeds the preview size
   limit.", or, for example for a WAV with 8 bits, "No preview available for this sound
   format." A problem with the audio device is a notice.
-- A supported video shows its first frame and its original dimensions. Video previews require
+- A supported video shows its first frame with the sign for play. The size is "1280 x 720, 0:14, 4.2 MB". A
+  click on it opens the large video of section 4.5. Video previews require
   `ffmpeg` and `ffprobe` on PATH. Open can play a video externally, including if Office
   cannot decode it.
 - Other kinds, also FLAC, M4A and OPUS: "No preview available for this file type."
@@ -1004,8 +1005,8 @@ The right side has the name, the facts, the preview and the buttons.
 | "Delete..." (danger) | A file that no ticket or mail uses | The question "Delete <name>?" with Cancel and "Yes, delete". Escape is Cancel |
 | "Copy path" | All | The path of the copy. "Copied the path." |
 | Keep | A file that no ticket or mail uses | The file stays. The button is then in the active look. One more click ends it, and 24 hours start |
-| Four corners (primary, no label) | An image with a preview | The large image of section 4.4 |
-| Open (primary) | All other files, for example an HTML page | The default application |
+| Four corners (primary, no label) | An image or a video with a preview | The large image of section 4.4, or the large video of section 4.5 |
+| Open (primary, but not for a video with a preview) | All files but images, for example an HTML page. A short row leaves it out for a video, because the large video has it | The default application |
 
 Messages and errors show in the line at the bottom. If the file goes away while the
 window shows it: "This file is not in the printer any more."
@@ -1038,6 +1039,23 @@ pixels of its file. There are no scanlines over it. The top row has:
 At the start, the complete image fits into the window, and a small image keeps its size. The wheel keeps the
 place at the pointer. The buttons and the keys keep the middle of the view. From 200%, the pixels have
 hard edges. If the file goes away, the page of the Printer shows again.
+
+### 4.5 Large video
+
+Source: `ui/video_viewer.rs`. It covers the window of the Office as a large image does, and it closes in the
+same ways. The complete video fits into the window, but it is not larger than its own size. It plays at once,
+without its sound. The top row has `< Printer`, the file name, Open (the default application) and X. The
+bottom row has:
+
+- Play or Pause. Space does the same.
+- The time bar. The played part has the color `border_active`, the rest is dim. A click or a drag goes to
+  this time, and the picture follows the drag. The video goes on after the drag if it played before.
+- The time: "0:04 / 0:14", or "0.40 / 0.50" for less than 10 seconds. A video that does not tell its length
+  shows only the time, without a bar.
+- Loop, in the active look while it is on. At its end the video starts again, or it stops.
+
+The video stops when the user goes to another floor or, in a small Office, to another window. It closes with
+its window. An error of the decoder shows in the line at the bottom.
 
 ## 5. Server rack
 

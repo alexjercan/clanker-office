@@ -3,7 +3,7 @@
 
 use crate::computer::themes;
 use crate::machines::{TEAM as MACHINE_TEAM, calls, failed, idle};
-use crate::printer::{FILE, image_page, used};
+use crate::printer::{FILE, image_page, used, video_page};
 use crate::scenes::{Scene, Stage, Stand, Step, scene, seat};
 use crate::station::{git, github, rack, utilization};
 
@@ -49,6 +49,7 @@ compact! {
     printer_file, used, [Step::Choose(FILE, "test-report.md")];
     printer_delete, used, [Step::Choose(FILE, "test-report.md"), Step::Press("Delete...")];
     printer_image, image_page, [Step::Choose(FILE, "build-times.png")];
+    printer_video, video_page, [Step::Choose(FILE, "game-run.mp4")];
     machine_calls, calls, [];
     machine_failed, failed, [];
     machine_call, calls, [Step::Choose("Call", "report")];
@@ -70,6 +71,7 @@ pub const COMPACT_SCENES: &[Scene] = themes! {
     "v2-compact-printer-file", printer_file, TEAM;
     "v2-compact-printer-delete", printer_delete, TEAM;
     "v2-compact-printer-image", printer_image, TEAM;
+    "v2-compact-printer-video", printer_video, TEAM;
     "v2-compact-machine", machine_calls, MACHINE_TEAM;
     "v2-compact-machine-failed", machine_failed, MACHINE_TEAM;
     "v2-compact-machine-call", machine_call, MACHINE_TEAM;

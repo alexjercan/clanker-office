@@ -23,6 +23,7 @@ mod selection;
 mod settings;
 mod station;
 mod tickets;
+mod video;
 mod whiteboard;
 mod windows;
 mod work;

@@ -45,7 +45,7 @@
         raylibLibraries = with pkgs; [libGL libx11 libxcursor libxext libxi libxinerama libxrandr];
         # GLFW and miniaudio open these at run time.
         runtimeLibraries = raylibLibraries ++ [pkgs.alsa-lib pkgs.libpulseaudio];
-        ciTools = [pkgs.python3 pkgs.nodejs-slim pkgs.xdotool pkgs.xorg-server pkgs.openbox pkgs.xclip pkgs.imagemagick pkgs.shared-mime-info];
+        ciTools = [pkgs.python3 pkgs.ffmpeg-headless pkgs.nodejs-slim pkgs.xdotool pkgs.xorg-server pkgs.openbox pkgs.xclip pkgs.imagemagick pkgs.shared-mime-info];
       in {
         rust-project.crates = {
           office-core = libraryCrate;

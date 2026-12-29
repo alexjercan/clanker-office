@@ -169,6 +169,36 @@ fn no_preview(stage: &mut Stage) {
     stage.open_printer();
 }
 
+/// A test picture of FFmpeg with a clock. It is the newest file.
+pub fn video_page(stage: &mut Stage) {
+    files(stage);
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("video.mp4");
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i"])
+        .arg("testsrc2=s=1280x720:r=24:d=14")
+        .args(["-c:v", "mpeg4"])
+        .arg(&path)
+        .status()
+        .expect("ffmpeg of the ci shell");
+    assert!(status.success());
+    stage.present(CLEO, 6, "game-run.mp4", &fs::read(path).unwrap());
+    stage.open_printer();
+}
+
+fn video_plays(stage: &mut Stage) {
+    video_page(stage);
+    stage.press("View video");
+    stage.press("Time bar");
+}
+
+fn video_small(stage: &mut Stage) {
+    video_plays(stage);
+    stage.press("Loop");
+    stage.press("Pause");
+    stage.steps.push(Step::Resize(640, 360));
+}
+
 const LOOP: &str = "ambient-loop.wav";
 const LOOP_SECONDS: f32 = 18.0;
 const STAMP: &[u8] = include_bytes!("../../../../assets/office/sfx/work_stamp.wav");
@@ -280,6 +310,9 @@ pub const PRINTER_SCENES: &[Scene] = themes! {
     "v2-printer-image-zoom", image_zoom, TEAM;
     "v2-printer-image-own-size", image_own_size, TEAM;
     "v2-printer-image-small", image_small, TEAM;
+    "v2-printer-video", video_page, TEAM;
+    "v2-printer-video-playing", video_plays, TEAM;
+    "v2-printer-video-small", video_small, TEAM;
     "v2-printer-audio-stopped", sounds, TEAM;
     "v2-printer-audio-playing", sound_plays, TEAM;
     "v2-printer-audio-small", sound_small, TEAM;

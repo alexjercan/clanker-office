@@ -194,10 +194,10 @@ impl Window {
         matches!(self.inside, Inside::Bubble(_))
     }
 
-    /// The open image of the printer has the complete office.
+    /// The open image or video of the printer has the complete office.
     fn is_full(&self, scene: &Scene, memory: &mut Memory) -> bool {
         self.page()
-            .is_some_and(|prop| prop.shows_image(memory, scene.view))
+            .is_some_and(|prop| prop.shows_viewer(memory, scene.view))
     }
 
     fn size(&self, ui: &Ui) -> (i32, i32) {
@@ -323,6 +323,12 @@ impl Windows {
             }
             _ => window.page().is_some_and(|prop| prop.is_loading(memory)),
         })
+    }
+
+    /// A video plays in a window.
+    pub fn is_moving(&self, memory: &Memory) -> bool {
+        let mut pages = self.open().filter_map(Window::page);
+        pages.any(|prop| prop.is_moving(memory))
     }
 
     /// The agents of the conversations that the user sees.
@@ -662,7 +668,7 @@ impl Windows {
                 continue;
             }
             if !is_shown && matches!(window.page().map(Prop::page), Some(Page::Printer)) {
-                memory.printer.pause_sound();
+                memory.printer.pause();
             }
             // The box of a recording takes the text also out of sight.
             if is_shown || records {
@@ -677,6 +683,11 @@ impl Windows {
         ui.has_keys = true;
         for (id, next) in after {
             self.follow(ui, scene, memory, id, next);
+        }
+        let mut pages = self.list.iter().filter_map(Window::page);
+        if !pages.any(|prop| matches!(prop.page(), Page::Printer)) {
+            // The decoder of a video must not stay without its window.
+            memory.printer.close_viewer();
         }
         for window in &mut self.list {
             window.is_new = false;

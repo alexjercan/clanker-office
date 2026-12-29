@@ -256,14 +256,22 @@ impl Ui {
         let left = area.x as i32 + (area.width as i32 - size) / 2;
         let top = area.y as i32 + (area.height as i32 - size) / 2;
         if starts {
-            for row in 0..9 {
-                let width = 2 * (4 - (row - 4_i32).abs()) + 1;
-                self.fill(Rect::at(left, top + row * part, width * part, part), color);
-            }
+            self.triangle(area, part, color);
         } else {
             self.fill(Rect::at(left, top, size, size), color);
         }
         self.is_clicked(name, item, area)
+    }
+
+    /// The sign for play in the middle of an area. It has 9 rows of `part` pixels.
+    pub fn triangle(&mut self, area: Rect, part: i32, color: Color) {
+        let size = 9 * part;
+        let left = area.x as i32 + (area.width as i32 - size) / 2;
+        let top = area.y as i32 + (area.height as i32 - size) / 2;
+        for row in 0..9 {
+            let width = 2 * (4 - (row - 4_i32).abs()) + 1;
+            self.fill(Rect::at(left, top + row * part, width * part, part), color);
+        }
     }
 
     /// Draw a button without its label. Returns the color of the label.

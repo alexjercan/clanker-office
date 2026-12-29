@@ -23,6 +23,7 @@ use super::scroll::Drag;
 use super::selection::TextId;
 use super::tickets::draw_facts;
 use super::todos::{self, take_row};
+use super::video_viewer::{self, VideoViewer};
 use super::{GAP, Ui, columns};
 use crate::assets::Sheet;
 use crate::preview::{Content, FileKind, Preview, Previewer, is_markdown, size_text};
@@ -46,8 +47,9 @@ const NAME_ROWS: usize = 2;
 /// More tickets and mails scroll.
 const USE_ROWS: usize = 3;
 const OPEN: &str = "Open";
-/// The button has a picture in place of this name.
+/// The button has a picture in place of these names.
 const VIEW_IMAGE: &str = "View image";
+const VIEW_VIDEO: &str = "View video";
 const VIEW_COLUMNS: i32 = 4;
 const COPY_PATH: &str = "Copy path";
 const COPIED: &str = "Copied the path.";
@@ -83,8 +85,14 @@ pub struct View {
     document: Document,
     player: Player,
     previewer: Previewer,
-    /// The selected image covers the window.
-    image: Option<ImageViewer>,
+    /// The selected image or video covers the window.
+    large: Option<Large>,
+}
+
+#[derive(Debug)]
+enum Large {
+    Image(Box<ImageViewer>),
+    Video(Box<VideoViewer>),
 }
 
 impl View {
@@ -123,14 +131,14 @@ impl Files {
     /// The window opens. It shows the newest file.
     pub fn open(&mut self) {
         self.view.player = Player::default();
-        self.view.image = None;
+        self.view.large = None;
         self.view.is_open = false;
         self.select(None);
     }
 
     pub fn show(&mut self, file: FileId) {
         self.view.player = Player::default();
-        self.view.image = None;
+        self.view.large = None;
         self.select(Some(file));
         self.view.is_open = true;
     }
@@ -143,7 +151,7 @@ impl Files {
     pub fn leave(&mut self) -> View {
         self.confirms_delete = false;
         self.view.player = Player::default();
-        self.view.image = None;
+        self.view.large = None;
         let next = View {
             selected: self.view.selected,
             list: self.view.list,
@@ -168,47 +176,63 @@ impl Files {
             self.view.viewer = Editor::default();
             self.view.document = Document::default();
             self.view.player = Player::default();
-            self.view.image = None;
+            self.view.large = None;
         }
         self.confirms_delete = false;
     }
 
-    /// Escape answers an open question first, or closes the large image, or goes back to the list of a
+    /// Escape answers an open question first, or closes the large image or video, or goes back to the list of a
     /// narrow window. Returns false if there is none.
     pub fn keep(&mut self) -> bool {
         std::mem::take(&mut self.confirms_delete)
-            || self.close_image()
+            || self.close_viewer()
             || std::mem::take(&mut self.view.is_open)
     }
 
     /// The user does not see the window any more.
-    pub fn pause_sound(&mut self) {
+    pub fn pause(&mut self) {
         self.view.player.pause();
+        if let Some(Large::Video(video)) = &mut self.view.large {
+            video.pause();
+        }
     }
 
-    pub fn close_image(&mut self) -> bool {
-        self.view.image.take().is_some()
+    pub fn close_viewer(&mut self) -> bool {
+        self.view.large.take().is_some()
     }
 
-    /// An image covers the window. It closes if its file is gone.
-    pub fn shows_image(&mut self, printer: &PrinterView) -> bool {
+    /// An image or a video covers the window. It closes if its file is gone.
+    pub fn shows_viewer(&mut self, printer: &PrinterView) -> bool {
         let is_there = self
             .view
             .selected
             .is_some_and(|id| printer.get(id).is_some());
         let preview = self.view.previewer.preview();
-        let is_image = preview.is_some_and(|it| matches!(it.content, Content::Image(_)));
-        if !is_there || !is_image {
-            self.view.image = None;
+        let is_readable = preview.is_some_and(|preview| {
+            matches!(
+                (&self.view.large, &preview.content),
+                (Some(Large::Image(_)), Content::Image(_))
+                    | (Some(Large::Video(_)), Content::Video(_))
+            )
+        });
+        if !is_there || !is_readable {
+            self.view.large = None;
         }
-        self.view.image.is_some()
+        self.view.large.is_some()
+    }
+
+    /// The pictures of a video change.
+    pub fn is_moving(&self) -> bool {
+        matches!(&self.view.large, Some(Large::Video(video)) if video.is_moving())
     }
 
     pub fn is_loading(&self) -> bool {
-        let image = self.view.image.as_ref();
-        self.view.previewer.is_loading()
-            || image.is_some_and(ImageViewer::is_loading)
-            || !self.adding.is_empty()
+        let is_large_loading = match &self.view.large {
+            Some(Large::Image(image)) => image.is_loading(),
+            Some(Large::Video(video)) => video.is_loading(),
+            None => false,
+        };
+        self.view.previewer.is_loading() || is_large_loading || !self.adding.is_empty()
     }
 
     /// The first visible row of the preview.
@@ -234,13 +258,17 @@ impl Files {
             ..*place
         };
         self.take_new(ui, place, message);
-        if let Some(image) = &mut self.view.image {
+        if let Some(large) = &mut self.view.large {
             let selected = self.view.selected.and_then(|id| floor.printer.get(id));
             if let Some(view) = selected
                 && let Some(preview) = self.view.previewer.show(&view.path, ui.clock.elapsed)
             {
                 let areas = (header, body);
-                image.update(ui, &view.file.name, &view.path, preview, areas);
+                let (name, path) = (&view.file.name, &view.path);
+                match large {
+                    Large::Image(image) => image.update(ui, name, path, preview, areas),
+                    Large::Video(video) => video.update(ui, name, path, preview, areas, message),
+                }
             }
             return;
         }
@@ -439,7 +467,7 @@ impl Files {
             ..area
         };
         space.height = (space.height - button - gap).max(0.0);
-        let mut opens_image = draw_preview(
+        let mut opens_viewer = draw_preview(
             ui,
             view,
             preview,
@@ -451,23 +479,33 @@ impl Files {
             space,
         );
         let is_there = preview.is_some_and(|preview| preview.size.is_some());
-        let shows_image = match preview {
-            Some(preview) => matches!(preview.content, Content::Image(_)),
-            None => FileKind::of(Path::new(&file.name)) == FileKind::Image,
+        let viewer = match preview.map(|preview| &preview.content) {
+            Some(Content::Image(_)) => Some(VIEW_IMAGE),
+            Some(Content::Video(_)) => Some(VIEW_VIDEO),
+            Some(_) => None,
+            None => match FileKind::of(Path::new(&file.name)) {
+                FileKind::Image => Some(VIEW_IMAGE),
+                FileKind::Video => Some(VIEW_VIDEO),
+                _ => None,
+            },
         };
-        let open = Opens {
-            is_there,
-            shows_image,
-        };
-        opens_image |= self.draw_buttons(ui, place, files, index, buttons, open, reply.message);
-        if opens_image {
+        let video = preview.and_then(|preview| match &preview.content {
+            Content::Video(video) => Some(video.clone()),
+            _ => None,
+        });
+        let open = Opens { is_there, viewer };
+        opens_viewer |= self.draw_buttons(ui, place, files, index, buttons, open, reply.message);
+        if opens_viewer {
             reply.message.clear();
             self.confirms_delete = false;
-            self.view.image = Some(ImageViewer::default());
+            self.view.large = Some(match video {
+                Some(video) => Large::Video(Box::new(VideoViewer::new(&view.path, &video))),
+                None => Large::Image(Box::default()),
+            });
         }
     }
 
-    /// Returns true if the image must cover the window.
+    /// Returns true if the image or the video must cover the window.
     #[expect(clippy::too_many_arguments, reason = "the parts of one row")]
     fn draw_buttons(
         &mut self,
@@ -518,15 +556,33 @@ impl Files {
             ui.copied = Some(view.path.to_string_lossy().into_owned());
             message.done(COPIED);
         }
-        let mut opens_image = false;
-        if open.shows_image {
+        let copy_end = area.right();
+        let mut opens_viewer = false;
+        if let Some(name) = open.viewer {
             let width = (VIEW_COLUMNS * ui.cell) as f32;
             let area = Rect::new(right - width, row.y, width, row.height);
             right = area.x - GAP as f32;
-            opens_image = ui.expand_button(VIEW_IMAGE, area, open.is_there, ButtonKind::Primary);
+            opens_viewer = ui.expand_button(name, area, open.is_there, ButtonKind::Primary);
+        }
+        // Another program can also play the sound of a video. The large video has this button, too, so a short
+        // row leaves it out.
+        let keep = if is_free {
+            ui.button_width(KEEP) + GAP
         } else {
+            0
+        };
+        let others = (ui.button_width(OPEN) + GAP + keep) as f32;
+        let opens_outside = match open.viewer {
+            None => true,
+            Some(name) => name == VIEW_VIDEO && right - others >= copy_end,
+        };
+        if opens_outside {
+            let kind = match open.viewer {
+                Some(_) => ButtonKind::Plain,
+                None => ButtonKind::Primary,
+            };
             let area = ui.from_right(&mut right, row.y, OPEN);
-            if ui.button(OPEN, "", area, open.is_there, ButtonKind::Primary) {
+            if ui.button(OPEN, "", area, open.is_there, kind) {
                 // An error comes later as a notice.
                 ui.opened = Some(view.path.clone());
                 message.clear();
@@ -548,15 +604,15 @@ impl Files {
                 message.execute(place, Command::File(change));
             }
         }
-        opens_image
+        opens_viewer
     }
 }
 
 /// What the last button does.
 struct Opens {
     is_there: bool,
-    /// The window shows the image itself. The desktop opens the other files.
-    shows_image: bool,
+    /// The button for a file that the window shows itself. The desktop opens the other files.
+    viewer: Option<&'static str>,
 }
 
 /// The user knows a mail by its sender, or by the agent that got it.
@@ -583,7 +639,7 @@ struct Reply<'a> {
     go: &'a mut Option<Go>,
 }
 
-/// The pixels of an image, the bytes, and the facts of a sound.
+/// The pixels of an image or a video, the length of a video, the bytes, and the facts of a sound.
 fn size_fact(size: u64, preview: Option<&Preview>) -> String {
     let size = size_text(size);
     let Some(preview) = preview else {
@@ -594,6 +650,13 @@ fn size_fact(size: u64, preview: Option<&Preview>) -> String {
     }
     if let Content::Sound(wave) = &preview.content {
         return format!("{size}, {}", player::facts(wave));
+    }
+    if let Content::Video(video) = &preview.content {
+        let length = video
+            .duration_secs
+            .map(|all| player::length_text(all as f32));
+        let length = length.map_or(String::new(), |length| format!("{length}, "));
+        return format!("{} x {}, {length}{size}", video.width, video.height);
     }
     match preview.dimensions {
         Some((width, height)) => format!("{width} x {height}, {size}"),
@@ -721,7 +784,7 @@ struct Viewers<'a> {
     player: &'a mut Player,
 }
 
-/// Returns true for a click on an image.
+/// Returns true for a click on an image or a video.
 fn draw_preview(
     ui: &mut Ui,
     view: &FileView,
@@ -765,8 +828,14 @@ fn draw_preview(
                 high,
             );
             image_viewer::draw_pixels(ui, pixels, target);
-            return matches!(preview.map(|it| &it.content), Some(Content::Image(_)))
-                && ui.is_clicked(image_viewer::IMAGE, "", target);
+            let is_video = matches!(preview.map(|it| &it.content), Some(Content::Video(_)));
+            let name = if is_video {
+                video_viewer::draw_sign(ui, target);
+                video_viewer::VIDEO
+            } else {
+                image_viewer::IMAGE
+            };
+            return ui.is_clicked(name, "", target);
         }
     };
     ui.sunken(area, false);

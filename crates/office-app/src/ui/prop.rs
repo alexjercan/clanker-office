@@ -406,9 +406,9 @@ impl Prop {
         name.to_owned()
     }
 
-    /// The open image of the printer gets the complete window of the office.
-    pub fn shows_image(&self, memory: &mut Memory, view: &FloorView) -> bool {
-        matches!(self.page, Page::Printer) && memory.printer.shows_image(&view.printer)
+    /// The open image or video of the printer gets the complete window of the office.
+    pub fn shows_viewer(&self, memory: &mut Memory, view: &FloorView) -> bool {
+        matches!(self.page, Page::Printer) && memory.printer.shows_viewer(&view.printer)
     }
 
     pub fn page(&self) -> &Page {
@@ -428,6 +428,11 @@ impl Prop {
             Page::Mail => memory.mails.is_loading(),
             _ => false,
         }
+    }
+
+    /// The window needs the next picture soon.
+    pub fn is_moving(&self, memory: &Memory) -> bool {
+        matches!(self.page, Page::Printer) && memory.printer.is_moving()
     }
 
     /// Draw the page on the screen of its window. `recording` is the page of another window that records.
@@ -458,17 +463,17 @@ impl Prop {
             goes_back =
                 goes_back && !ui.escape_stops_recording(place.settings, !self.trail.is_empty());
         }
-        let shows_image = self.shows_image(memory, place.view);
+        let shows_viewer = self.shows_viewer(memory, place.view);
         let content = screen.shrink(gap);
         let height = ui.button_height() as f32;
         let mut header = Rect { height, ..content };
-        let closes_image = shows_image && draw_back(ui, TO_PRINTER, &mut header);
-        if let Some(stop) = self.trail.last().filter(|_| !shows_image) {
+        let closes_viewer = shows_viewer && draw_back(ui, TO_PRINTER, &mut header);
+        if let Some(stop) = self.trail.last().filter(|_| !shows_viewer) {
             goes_back |= draw_back(ui, &stop.name(place.view), &mut header);
         }
         // The printer has no other buttons above its page.
         let top = match self.page {
-            Page::Printer if self.trail.is_empty() && !shows_image => content.y,
+            Page::Printer if self.trail.is_empty() && !shows_viewer => content.y,
             _ => header.bottom() + gap,
         };
 
@@ -477,8 +482,8 @@ impl Prop {
             height: ui.line as f32,
             ..content
         };
-        // A large image needs the space of an empty line.
-        let bottom = if shows_image && self.message.text().is_empty() {
+        // A large image or video needs the space of an empty line.
+        let bottom = if shows_viewer && self.message.text().is_empty() {
             content.bottom()
         } else {
             line.y - gap
@@ -506,11 +511,11 @@ impl Prop {
         }
         go = go.or(ui.follows.take().map(Go::from));
         self.message.draw(ui, line);
-        if closes_image {
-            memory.printer.close_image();
+        if closes_viewer {
+            memory.printer.close_viewer();
         }
-        // The user looks at the pixels of an image, so no lines are over it.
-        let lines = if shows_image {
+        // The user looks at the pixels of an image or a video, so no lines are over it.
+        let lines = if shows_viewer {
             Rect {
                 height: top - screen.y,
                 ..screen
