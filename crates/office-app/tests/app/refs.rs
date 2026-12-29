@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use office_app::input::Key;
-use office_app::ui::canvas::{Point, Rect};
+use office_app::ui::canvas::Rect;
 use office_app::ui::refs::REFERENCE;
 use office_core::api::{Command, FloorApi, MailChange};
 use office_core::job::JobState;
@@ -86,7 +86,7 @@ fn a_mail_goes_to_each_entry_and_back() {
     desktop.key(Key::KEY_ESCAPE);
     assert_eq!(page(&desktop), "mail");
     desktop.press(REFERENCE, TODO);
-    desktop.click_at(OUTSIDE);
+    desktop.press("X", "");
     assert_eq!(page(&desktop), "room");
 }
 
@@ -195,8 +195,7 @@ fn the_chat_goes_to_a_job_and_back_to_the_same_place() {
     start(&floor, now, &job(1, 3, JobState::Running, 400, "sleep 9"));
     start(&floor, now, &job(1, 4, JobState::Running, 300, "sleep 8"));
     desktop.open_desk(1);
-    let (width, height) = desktop.size;
-    let middle = Point::new(width as f32 / 2.0, height as f32 / 2.0);
+    let middle = desktop.app.window_area("Ada").unwrap().center();
     for _ in 0..60 {
         desktop.wheel(middle, 3.0);
     }
@@ -217,16 +216,17 @@ fn the_chat_goes_to_a_job_and_back_to_the_same_place() {
 }
 
 #[test]
-fn the_bubble_goes_to_the_entry_and_back_to_the_chat() {
+fn a_link_of_the_bubble_opens_beside_it() {
     let floor = plan();
     floor.set_transcript(1, &[assistant("To-do #5 is next.")]);
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
     desktop.click_worker(1);
     assert!(desktop.app.bubble().is_some());
     desktop.go(REFERENCE, TODO);
-    assert!(desktop.app.bubble().is_none());
+    assert!(desktop.app.bubble().is_some());
     assert!(desktop.has_window_of("whiteboard", TO_CHAT));
     desktop.go(TO_CHAT, "");
-    assert_eq!(page(&desktop), "chat");
+    assert_eq!(page(&desktop), "room");
+    assert_eq!(desktop.app.windows(), ["Ada"]);
     assert_eq!(chips(&desktop), [TODO]);
 }

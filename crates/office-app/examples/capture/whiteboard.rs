@@ -99,6 +99,7 @@ fn subtask(stage: &mut Stage) {
 
 fn recording(stage: &mut Stage) {
     subtask(stage);
+    stage.scroll(TITLE, "Mic", "");
     stage.press("Mic");
     stage
         .steps
@@ -108,7 +109,7 @@ fn recording(stage: &mut Stage) {
 fn small_recording(stage: &mut Stage) {
     recording(stage);
     stage.steps.push(Step::Resize(640, 360));
-    stage.hover(TITLE, "");
+    stage.hover("Priority", "High");
     stage.steps.push(Step::Wheel(-9.0));
 }
 
@@ -255,6 +256,7 @@ fn choose_tags(stage: &mut Stage, tags: [&'static str; 2]) {
     tagged(stage);
     stage.press("Filter");
     for tag in tags {
+        stage.scroll("Choice", "Choice", tag);
         stage.choose("Choice", tag);
     }
 }
@@ -477,6 +479,7 @@ fn history_empty(stage: &mut Stage) {
 fn edit_text(stage: &mut Stage) {
     text(stage);
     stage.press(EDIT);
+    stage.scroll(TITLE, "Description", "");
     stage.press("Description");
 }
 
@@ -494,7 +497,7 @@ fn edit_small_end(stage: &mut Stage) {
     edit_small(stage);
     stage
         .steps
-        .extend([Step::Hover(TITLE, ""), Step::Wheel(-30.0)]);
+        .extend([Step::Hover("Priority", "High"), Step::Wheel(-30.0)]);
 }
 
 /// The printer with a file of a to-do.

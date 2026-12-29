@@ -591,7 +591,7 @@ impl Editor {
         let caret_row = self.row(layout);
         let blink = ui.clock.elapsed + ui.clock.phases.caret - self.blink_start;
         let blink = blink.rem_euclid(CARET_PERIOD);
-        let show_caret = enabled && self.focused && blink < CARET_PERIOD / 2.0;
+        let show_caret = enabled && self.focused && ui.has_keys && blink < CARET_PERIOD / 2.0;
         let first = self.top.min(layout.last_top());
         let visible = layout.rows.iter().enumerate().skip(first);
         for (i, (index, row)) in visible.take(layout.visible).enumerate() {

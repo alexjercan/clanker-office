@@ -1,7 +1,7 @@
 //! A click on the things of the room that only play.
 
 use office_app::assets::Sheet;
-use office_app::ui::canvas::{Draw, Picture};
+use office_app::ui::canvas::{Draw, Picture, Point};
 use office_sim::cues::Cue;
 use office_sim::map::{Cupboard, Picture as WallPicture, PropKind};
 
@@ -110,24 +110,13 @@ fn steam_and_darts_are_in_the_room() {
 }
 
 #[test]
-fn a_click_that_closes_something_moves_nothing() {
+fn a_window_covers_the_picture_behind_it() {
     let mut desktop = room();
-    desktop.click_worker(1);
-    assert!(desktop.app.bubble().is_some());
-    desktop.wait(1.0);
-    desktop.cues.clear();
-    // The bubble does not cover the dartboard.
-    desktop.click_prop(&PropKind::Dartboard);
-    assert!(desktop.app.bubble().is_none());
-    desktop.wait(1.0);
-    assert!(!desktop.cues.contains(&Cue::DartHit));
-    assert_eq!(desktop.count(Sheet::Dart), 0);
-
-    // A window is in front of the picture, so the picture does not see the pointer.
-    desktop.point(FLOOR);
     desktop.open(&PropKind::Whiteboard);
-    desktop.wait(3.0);
     let at = desktop.prop(&PLANET);
+    desktop.move_window("Whiteboard", Point::new(at.x - 60.0, at.y - 60.0));
+    desktop.point(FLOOR);
+    desktop.wait(3.0);
     desktop.point(at);
     let floor = desktop.app.active().unwrap();
     assert!(!desktop.app.sim(floor).unwrap().decor.is_moving());

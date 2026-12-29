@@ -89,7 +89,7 @@ fn dangling(stage: &mut Stage) {
 
 fn selected(stage: &mut Stage) {
     dangling(stage);
-    stage.mark((487.0, 187.0), (612.0, 249.0));
+    stage.mark((690.0, 366.0), (800.0, 407.0));
 }
 
 fn kept(stage: &mut Stage) {

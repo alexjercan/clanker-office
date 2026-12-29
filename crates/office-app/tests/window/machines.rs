@@ -11,9 +11,9 @@ use std::thread::sleep;
 const MACHINE_SOURCE: &str = include_str!("../../../office-machines/tests/fixtures/machine.py");
 const REFUSE: (u32, u32) = (663, 447);
 /// The buttons of the inspector of an approved machine.
-const REVOKE: (u32, u32) = (746, 38);
-const SECRETS: (u32, u32) = (597, 38);
-const SECRET_VALUE: (u32, u32) = (660, 213);
+const REVOKE: (u32, u32) = (891, 217);
+const SECRETS: (u32, u32) = (717, 217);
+const SECRET_VALUE: (u32, u32) = (820, 413);
 /// The button of the banner.
 const RESTART: (u32, u32) = (624, 446);
 

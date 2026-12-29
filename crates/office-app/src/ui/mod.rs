@@ -20,6 +20,7 @@ pub mod editor;
 pub mod feedback;
 pub mod files;
 pub mod form;
+pub mod frame;
 pub mod git;
 pub mod graph;
 pub mod history;
@@ -64,6 +65,7 @@ use crate::sound::{Heard, Track};
 use canvas::{BLACK, Canvas, Color, Draw, Picture, Point, Rect, Shade};
 use clock::Clock;
 use controls::Control;
+use frame::WindowId;
 use markdown::{Glyph, RowStart, Rows, Style as TextStyle};
 use microphone::Microphone;
 use refs::Reference;
@@ -162,6 +164,12 @@ pub struct Ui {
     pub border: i32,
     /// The step of a fade in this frame.
     pub fade_step: f32,
+    /// The height of the tabs above the room.
+    pub top: i32,
+    /// The window that draws now. The room and the windows over all others have none.
+    pub window: Option<WindowId>,
+    /// The window that draws now has the keyboard.
+    pub has_keys: bool,
     /// The controls take the input of this frame.
     pub accept: bool,
     /// The visible part of the controls that follow. The last one is the smallest.
@@ -208,6 +216,9 @@ impl Ui {
         self.follows = None;
         self.takes_images = false;
         self.wants_shot = false;
+        self.top = 0;
+        self.window = None;
+        self.has_keys = true;
         self.accept = true;
         self.clips.clear();
         self.width = screen.width;

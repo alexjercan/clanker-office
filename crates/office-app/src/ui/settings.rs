@@ -8,17 +8,14 @@ use office_core::settings::VoiceSettings;
 use office_core::theme::{ThemeColors, Themes};
 
 use super::canvas::{Color, Rect};
-use super::controls::ButtonKind;
 use super::editor::{Editor, Layout, Mode, Shape, Text};
 use super::scroll::{Bar, Drag};
-use super::{MARGIN, PAD, Ui, columns};
+use super::{PAD, Ui, columns};
 use crate::input::Key;
 
 /// The size of the screen at 1x.
-const SCREEN_WIDTH: i32 = 488;
-const CASE_RIM: i32 = 24;
+pub const WIDTH: i32 = 488;
 const GAP: i32 = PAD;
-const ACCOUNT_ROWS: i32 = 28;
 const TAB_RULE: i32 = 1;
 const SCROLL_WIDTH: i32 = 5;
 const WHEEL_LINES: i32 = 3;
@@ -33,9 +30,7 @@ const METER_MARK_HEIGHT: i32 = 14;
 const QUOTA_NAME_PERCENT: i32 = 45;
 const CONTROL_PAD: i32 = 6;
 
-const CASE: &str = "OFFICE CLOCK";
-const TITLE: &str = "Office Settings";
-const CLOSE: &str = "X";
+pub const TITLE: &str = "Office Settings";
 const TAB: &str = "Tab";
 const THEMES: &str = "Color theme";
 const THEME: &str = "Theme";
@@ -180,8 +175,6 @@ pub struct Settings {
     page: Page,
     offset: i32,
     drag: Drag,
-    /// The click that opened the window must not use its controls.
-    opening: bool,
     /// Why the saved settings of the floor are not usable.
     notice: Option<String>,
     speech: VoiceSettings,
@@ -210,7 +203,6 @@ impl Settings {
             page: Page::Office,
             offset: 0,
             drag: Drag::default(),
-            opening: true,
             notice,
             speech: settings.voice().settings,
             speech_fields: Default::default(),
@@ -241,31 +233,13 @@ impl Settings {
         }
     }
 
-    /// Draw the window. Returns false if it must close.
-    pub fn update(&mut self, ui: &mut Ui, context: &Context) -> bool {
-        let accept = ui.accept && !std::mem::take(&mut self.opening);
-        ui.accept = accept;
+    /// Draw the settings on the screen of the window. Returns false if it must close.
+    pub fn update(&mut self, ui: &mut Ui, screen: Rect, context: &Context) -> bool {
+        let accept = ui.accept;
         let button = control_height(ui);
-        let fit = ui.width - 2 * MARGIN - CASE_RIM;
-        let measure = Rect::at(0, 0, fit.min(SCREEN_WIDTH) - 2 * GAP, 0);
-        let height = match self.page {
-            Page::Accounts => ACCOUNT_ROWS * ui.line,
-            _ => self.body(ui, context, measure, false),
-        };
-        let header = 2 * (button + GAP) + TAB_RULE;
-        let case = ui.case(CASE, SCREEN_WIDTH, height + header + 2 * GAP);
-        let content = case.screen.shrink(GAP as f32);
-
-        let mut right = content.right();
-        let y = content.y + ((button - ui.button_height()) / 2) as f32;
-        let close = ui.from_right(&mut right, y, CLOSE);
-        let mut closes = ui.button(CLOSE, "", close, true, ButtonKind::Plain);
-        let columns = (content.width as i32 - close.width as i32) / ui.cell;
-        let y = content.y as i32 + (button - ui.line) / 2;
-        let heading = ui.theme.heading;
-        ui.text(TITLE, content.x as i32, y, columns, heading);
+        let header = button + GAP + TAB_RULE;
+        let content = screen.shrink(GAP as f32);
         let tabs = Rect {
-            y: content.y + (button + GAP) as f32,
             height: button as f32,
             ..content
         };
@@ -305,13 +279,11 @@ impl Settings {
             ui.end_clip();
             ui.accept = accept;
         }
-        ui.scanlines(case.screen);
-        closes |= ui.input.clicked() && !case.outer.contains(ui.input.mouse());
-        closes |= ui.input.pressed(Key::KEY_ESCAPE);
+        ui.scanlines(screen);
+        let closes = ui.input.pressed(Key::KEY_ESCAPE);
         if next != self.page {
             self.select(next, context.settings);
         }
-        ui.accept = true;
         !(accept && closes)
     }
 

@@ -77,15 +77,13 @@ cues! {
 }
 
 /// The windows that are open now.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OpenWindows {
-    /// The desk of the open computer.
-    pub desk: Option<u8>,
-    /// The agent of the chat bubble.
-    pub bubble: Option<AgentId>,
+    /// Each window of the floor, with the desk if it shows a computer. In the order of opening.
+    pub windows: Vec<(u32, Option<u8>)>,
     pub clock: bool,
-    /// A window of a machine.
-    pub prop: bool,
+    /// A window over all others.
+    pub over_all: bool,
     /// The Building Directory.
     pub directory: bool,
 }
@@ -137,7 +135,8 @@ impl WindowCues {
     pub fn finish(&mut self, open: OpenWindows, pointer: Pointer) -> Option<Cue> {
         let cue = self
             .open
-            .and_then(|before| self.select(before, open, pointer));
+            .as_ref()
+            .and_then(|before| self.select(before, &open, pointer));
         self.open = Some(open);
         self.pointer = pointer;
         self.last = std::mem::take(&mut self.now);
@@ -145,7 +144,7 @@ impl WindowCues {
     }
 
     /// The most important sound of this frame.
-    fn select(&self, before: OpenWindows, open: OpenWindows, pointer: Pointer) -> Option<Cue> {
+    fn select(&self, before: &OpenWindows, open: &OpenWindows, pointer: Pointer) -> Option<Cue> {
         if !self.now.error.is_empty() && self.now.error != self.last.error {
             return Some(Cue::UiError);
         }
@@ -159,10 +158,15 @@ impl WindowCues {
         if open.clock && !before.clock {
             return Some(Cue::ClockTick);
         }
-        if (open.desk.is_some() && open.desk != before.desk)
-            || (open.bubble.is_some() && open.bubble != before.bubble)
-            || (open.prop && !before.prop)
+        let is_new = |window: &(u32, Option<u8>)| match before
+            .windows
+            .iter()
+            .find(|old| old.0 == window.0)
         {
+            Some(old) => window.1.is_some() && window.1 != old.1,
+            None => true,
+        };
+        if open.windows.iter().any(is_new) || (open.over_all && !before.over_all) {
             return Some(Cue::UiOpen);
         }
         if open != before {

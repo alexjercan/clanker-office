@@ -316,12 +316,16 @@ fn the_microphone_writes_into_the_message() {
     desktop.frame();
     assert_eq!(prompts(&floor)[0].1, "send this now");
 
-    // The end of the window or of the tab drops the recording.
+    // The end of the window stops the recording, and the end of the tab drops it.
     desktop.settings.take_calls();
     desktop.press("Mic", "");
-    desktop.close_table();
+    desktop.press("X", "");
+    assert!(!desktop.has_window());
+    let stopped = [SettingsCall::StartDictation, SettingsCall::StopDictation];
+    assert_eq!(desktop.settings.take_calls(), stopped);
+    desktop.settings.finish();
+    desktop.frame();
     let canceled = [SettingsCall::StartDictation, SettingsCall::CancelDictation];
-    assert_eq!(desktop.settings.take_calls(), canceled);
     desktop.open(&TABLE);
     assert!(desktop.offers("Mic") && !desktop.offers("Send"));
     desktop.press("Mic", "");

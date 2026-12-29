@@ -382,6 +382,7 @@ fn an_image_covers_the_window_and_goes_back_to_the_printer() {
 fn an_image_zooms_and_moves() {
     let files = Files::new();
     let mut desktop = files.desktop();
+    desktop.size = (960, 512);
     files.picture(1, "shot.png", (3000, 1500), desktop.now);
     desktop.open_printer();
     desktop.press(VIEW_IMAGE, "");
@@ -528,7 +529,7 @@ fn the_bar_of_the_preview_follows_the_pointer() {
     let half = row(&desktop);
     assert!(half > 25, "{half}");
     // The drag goes on outside the window.
-    desktop.drag_to(Point::new(5.0, 505.0));
+    desktop.drag_to(Point::new(5.0, desktop.size.1 as f32 - 7.0));
     let last = row(&desktop);
     assert!(last > half + half / 2, "{half} {last}");
     desktop.drag_to(Point::new(5.0, 5.0));

@@ -274,12 +274,12 @@ pub fn window(stage: &mut Stage) {
 
 fn selected(stage: &mut Stage) {
     window(stage);
-    stage.mark((539.0, 203.0), (600.0, 224.0));
+    stage.mark((682.0, 381.0), (790.0, 381.0));
 }
 
 fn scrolled(stage: &mut Stage) {
     window(stage);
-    stage.move_to(600.0, 300.0);
+    stage.move_to(800.0, 380.0);
     stage.steps.push(Step::Wheel(-6.0));
 }
 
@@ -428,6 +428,7 @@ fn preview(stage: &mut Stage) {
 
 fn removed(stage: &mut Stage) {
     preview(stage);
+    stage.scroll("Attachment", "Remove", "notes.md");
     stage.choose("Remove", "notes.md");
 }
 

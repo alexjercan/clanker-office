@@ -199,6 +199,7 @@ fn write_comment(stage: &mut Stage) {
     submitted(stage);
     question(stage);
     stage.open_work();
+    stage.scroll(LINE, LINE, "new 44");
     stage.choose(LINE, "new 44");
     stage
         .steps
@@ -319,7 +320,7 @@ fn whole_file(stage: &mut Stage) {
     let lines = FileLines::from_file(text.as_bytes());
     stage.floor.set_lines(source(), APP, FileMode::File, lines);
     stage.press("File");
-    stage.move_to(600.0, 300.0);
+    stage.move_to(320.0, 400.0);
     stage.steps.push(Step::Wheel(-10.0));
 }
 

@@ -1,7 +1,9 @@
-//! The windows of the furniture and of the machines. They have the same case, header and message line.
+//! The windows of the furniture and of the machines. They have the same header and message line.
+use std::collections::BTreeMap;
+
 use office_core::agent::AgentSummary;
 use office_core::api::{Command, FloorView, Outcome};
-use office_core::ids::{AgentId, FileId, JobId, MailId, TicketId, TodoId};
+use office_core::ids::{AgentId, FileId, JobId, MachineId, MailId, TicketId, TodoId};
 use office_sim::sim::Sim;
 
 use super::canvas::Rect;
@@ -22,26 +24,16 @@ use super::work::Work;
 use super::{GAP, Ui};
 use crate::input::Key;
 
-/// The largest columns and rows of text.
-const SCREEN: (i32, i32) = (116, 27);
-const BOARD_SCREEN: (i32, i32) = (148, 30);
-const CLOSE: &str = "X";
-const WHITEBOARD: &str = "WHITEBOARD";
-const PRINTER: &str = "PRINTER";
-const SERVER_RACK: &str = "SERVER RACK";
-const LOUNGE: &str = "OFFICE LOUNGE TERMINAL";
-const MACHINE: &str = "MACHINE";
-const TICKETS: &str = "TICKETS";
-const MAIL: &str = "MAIL";
-const UTILIZATION: &str = "UTILIZATION";
-const GIT: &str = "GIT";
-/// The names of the windows on the button that goes back.
 const BACK_SIGN: &str = "<";
 const TO_WHITEBOARD: &str = "Whiteboard";
 const TO_PRINTER: &str = "Printer";
 const TO_TICKETS: &str = "Tickets";
 const TO_MAIL: &str = "Mail";
 const TO_COFFEE_TABLE: &str = "Coffee Table";
+const TO_SERVER_RACK: &str = "Server Rack";
+const TO_MACHINE: &str = "Machine";
+const TO_UTILIZATION: &str = "Utilization";
+const TO_GIT: &str = "Git";
 const TO_WORK: &str = "Work";
 const TO_CHAT: &str = "Chat";
 
@@ -122,7 +114,7 @@ pub struct Memory {
     pub tickets: Tickets,
     pub mails: Mails,
     pub printer: Files,
-    pub work: Work,
+    pub works: BTreeMap<AgentId, Work>,
     /// The open form of the server rack.
     pub command: Option<Form>,
 }
@@ -140,18 +132,32 @@ pub enum Page {
     Git(Box<Git>),
 }
 
+/// A place that only one window can show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageKind {
+    Whiteboard,
+    Printer,
+    ServerRack,
+    CoffeeTable,
+    Tickets,
+    Mail,
+    Machine(MachineId),
+    Utilization,
+    Git,
+}
+
 impl Page {
-    const fn label(&self) -> &'static str {
+    pub fn kind(&self) -> PageKind {
         match self {
-            Self::Whiteboard => WHITEBOARD,
-            Self::Printer => PRINTER,
-            Self::ServerRack(_) => SERVER_RACK,
-            Self::CoffeeTable => LOUNGE,
-            Self::Tickets => TICKETS,
-            Self::Mail => MAIL,
-            Self::Machine(_) => MACHINE,
-            Self::Utilization(_) => UTILIZATION,
-            Self::Git(_) => GIT,
+            Self::Whiteboard => PageKind::Whiteboard,
+            Self::Printer => PageKind::Printer,
+            Self::ServerRack(_) => PageKind::ServerRack,
+            Self::CoffeeTable => PageKind::CoffeeTable,
+            Self::Tickets => PageKind::Tickets,
+            Self::Mail => PageKind::Mail,
+            Self::Machine(inspector) => PageKind::Machine(inspector.machine().clone()),
+            Self::Utilization(_) => PageKind::Utilization,
+            Self::Git(_) => PageKind::Git,
         }
     }
 }
@@ -171,6 +177,20 @@ pub enum Go {
     Job(AgentId, JobId),
     /// The window before.
     Back,
+}
+
+impl Go {
+    /// `None` for a computer, and for the way back.
+    pub const fn page(self) -> Option<PageKind> {
+        Some(match self {
+            Self::Whiteboard(_) => PageKind::Whiteboard,
+            Self::Ticket(_) => PageKind::Tickets,
+            Self::Mail(_) | Self::Reply(_) => PageKind::Mail,
+            Self::File(_) => PageKind::Printer,
+            Self::Job(..) => PageKind::ServerRack,
+            Self::Chat(_) | Self::Work(..) | Self::Back => return None,
+        })
+    }
 }
 
 impl From<Reference> for Go {
@@ -218,6 +238,18 @@ impl Stop {
             Page::ServerRack(_) | Page::Machine(_) | Page::Utilization(_) | Page::Git(_) => {
                 return None;
             }
+        })
+    }
+
+    /// `None` for a computer.
+    const fn kind(&self) -> Option<PageKind> {
+        Some(match self {
+            Self::Whiteboard(_) => PageKind::Whiteboard,
+            Self::Printer(_) => PageKind::Printer,
+            Self::Tickets(_) => PageKind::Tickets,
+            Self::Mail(_) => PageKind::Mail,
+            Self::CoffeeTable => PageKind::CoffeeTable,
+            Self::Computer(_) => return None,
         })
     }
 
@@ -270,6 +302,10 @@ pub enum Next {
     Computer(Seat),
     /// The same, and nothing is behind the computer.
     OnlyComputer(Seat),
+    /// Show another page. Its window can be open already.
+    Go(Go),
+    /// The page before is now in the window that records, so it cannot change.
+    Recording,
 }
 
 /// The parts of a window for its page.
@@ -288,8 +324,6 @@ pub struct Frame<'a, 'b> {
 pub struct Prop {
     page: Page,
     message: Message,
-    /// The click that opened the window must not use its controls.
-    opening: bool,
     /// The windows before this one. The last one is the next for the way back.
     trail: Vec<Stop>,
 }
@@ -299,9 +333,15 @@ impl Prop {
         Self {
             page,
             message: Message::default(),
-            opening: true,
             trail: Vec::new(),
         }
+    }
+
+    /// The window of a link.
+    pub fn at(place: &Place, memory: &mut Memory, go: Go) -> Self {
+        let mut prop = Self::open(Page::Whiteboard);
+        prop.enter(place, memory, go);
+        prop
     }
 
     /// Another window in place of a computer. `prop` is the window behind the computer.
@@ -314,12 +354,10 @@ impl Prop {
     ) -> Self {
         let seat = Stop::Computer(seat);
         let Some(mut prop) = prop else {
-            let mut prop = Self::open(Page::Whiteboard);
+            let mut prop = Self::at(place, memory, go);
             prop.trail.push(seat);
-            prop.enter(place, memory, go);
             return prop;
         };
-        prop.opening = true;
         if !prop.is_there(memory, go) {
             prop.trail.extend(Stop::leave(&prop.page, memory));
             prop.trail.push(seat);
@@ -329,7 +367,7 @@ impl Prop {
     }
 
     /// The window shows this place already.
-    fn is_there(&self, memory: &Memory, go: Go) -> bool {
+    pub fn is_there(&self, memory: &Memory, go: Go) -> bool {
         match (&self.page, go) {
             (Page::Whiteboard, Go::Whiteboard(todo)) => memory.board.todo() == Some(todo),
             (Page::Tickets, Go::Ticket(ticket)) => memory.tickets.view().ticket() == Some(ticket),
@@ -348,18 +386,29 @@ impl Prop {
         self.page = Page::Whiteboard;
     }
 
-    /// The name of the open place for a window in front of it.
+    /// The title of the window, and the name of the way back to it.
     pub fn name(&self, memory: &Memory, view: &FloorView) -> String {
-        match self.page {
-            Page::Tickets => ticket_name(memory.tickets.view(), view),
-            Page::Whiteboard => TO_WHITEBOARD.to_owned(),
-            Page::Printer => TO_PRINTER.to_owned(),
-            Page::Mail => TO_MAIL.to_owned(),
-            Page::CoffeeTable => TO_COFFEE_TABLE.to_owned(),
-            Page::ServerRack(_) | Page::Machine(_) | Page::Utilization(_) | Page::Git(_) => {
-                self.page.label().to_owned()
+        let name = match &self.page {
+            Page::Tickets => return ticket_name(memory.tickets.view(), view),
+            Page::Machine(inspector) => {
+                let mut machines = view.machines.machines.iter();
+                let machine = machines.find(|machine| machine.id == *inspector.machine());
+                machine.map_or(TO_MACHINE, |machine| &machine.name)
             }
-        }
+            Page::Whiteboard => TO_WHITEBOARD,
+            Page::Printer => TO_PRINTER,
+            Page::Mail => TO_MAIL,
+            Page::CoffeeTable => TO_COFFEE_TABLE,
+            Page::ServerRack(_) => TO_SERVER_RACK,
+            Page::Utilization(_) => TO_UTILIZATION,
+            Page::Git(_) => TO_GIT,
+        };
+        name.to_owned()
+    }
+
+    /// The open image of the printer gets the complete window of the office.
+    pub fn shows_image(&self, memory: &mut Memory, view: &FloorView) -> bool {
+        matches!(self.page, Page::Printer) && memory.printer.shows_image(&view.printer)
     }
 
     pub fn page(&self) -> &Page {
@@ -381,11 +430,17 @@ impl Prop {
         }
     }
 
-    /// Draw the window.
-    pub fn update(&mut self, ui: &mut Ui, place: &Place, sim: &Sim, memory: &mut Memory) -> Next {
-        let accept = ui.accept && !self.opening;
-        self.opening = false;
-        ui.accept = accept;
+    /// Draw the page on the screen of its window. `recording` is the page of another window that records.
+    pub fn update(
+        &mut self,
+        ui: &mut Ui,
+        screen: Rect,
+        place: &Place,
+        sim: &Sim,
+        memory: &mut Memory,
+        recording: Option<&PageKind>,
+    ) -> Next {
+        let accept = ui.accept;
         let gap = GAP as f32;
         let mut goes_back = accept && ui.input.pressed(Key::KEY_ESCAPE);
         if goes_back {
@@ -400,22 +455,13 @@ impl Prop {
                 Page::Machine(inspector) => !inspector.keep(),
                 _ => true,
             };
+            goes_back =
+                goes_back && !ui.escape_stops_recording(place.settings, !self.trail.is_empty());
         }
-        let label = self.page.label();
-        let shows_image =
-            matches!(self.page, Page::Printer) && memory.printer.shows_image(&place.view.printer);
-        let (width, height) = match self.page {
-            _ if shows_image => (ui.width, ui.height),
-            Page::Whiteboard => (BOARD_SCREEN.0 * ui.cell, BOARD_SCREEN.1 * ui.line),
-            _ => (SCREEN.0 * ui.cell, SCREEN.1 * ui.line),
-        };
-        let case = ui.case(label, width, height);
-        let content = case.screen.shrink(gap);
-        let mut right = content.right();
-        let close = ui.from_right(&mut right, content.y, CLOSE);
-        let mut closes = ui.button(CLOSE, "", close, true, ButtonKind::Plain);
+        let shows_image = self.shows_image(memory, place.view);
+        let content = screen.shrink(gap);
         let height = ui.button_height() as f32;
-        let mut header = Rect::new(content.x, content.y, right - content.x, height);
+        let mut header = Rect { height, ..content };
         let closes_image = shows_image && draw_back(ui, TO_PRINTER, &mut header);
         if let Some(stop) = self.trail.last().filter(|_| !shows_image) {
             goes_back |= draw_back(ui, &stop.name(place.view), &mut header);
@@ -466,34 +512,37 @@ impl Prop {
         // The user looks at the pixels of an image, so no lines are over it.
         let lines = if shows_image {
             Rect {
-                height: top - case.screen.y,
-                ..case.screen
+                height: top - screen.y,
+                ..screen
             }
         } else {
-            case.screen
+            screen
         };
         ui.scanlines(lines);
-        let outside = ui.input.clicked() && !case.outer.contains(ui.input.mouse());
-        ui.accept = true;
-        closes |= !stays || accept && outside;
         // Escape closes the first window.
-        if closes || goes_back && self.trail.is_empty() {
+        if !stays || goes_back && self.trail.is_empty() {
             return Next::Close;
         }
         if goes_back {
-            return self.go_back(place, memory);
+            go = Some(Go::Back);
         }
-        match go {
-            None => {}
-            Some(go) => return self.go(place, memory, go),
-        }
-        Next::Stay
+        go.map_or(Next::Stay, |go| self.follow(place, memory, go, recording))
     }
 
-    /// The same case shows another page. The click of this frame must not use its controls.
-    fn go(&mut self, place: &Place, memory: &mut Memory, go: Go) -> Next {
+    fn follow(
+        &mut self,
+        place: &Place,
+        memory: &mut Memory,
+        go: Go,
+        recording: Option<&PageKind>,
+    ) -> Next {
         let last = self.trail.last();
         if go == Go::Back || last.is_some_and(|stop| stop.is_at(go)) {
+            // The page behind a computer comes back with it.
+            let page = self.trail.iter().rev().take(2).find_map(Stop::kind);
+            if recording.is_some() && page.as_ref() == recording {
+                return Next::Recording;
+            }
             return self.go_back(place, memory);
         }
         let seat = match go {
@@ -508,8 +557,16 @@ impl Prop {
         if self.is_there(memory, go) {
             return Next::Stay;
         }
+        Next::Go(go)
+    }
+
+    /// The same window shows another page.
+    pub fn go(&mut self, place: &Place, memory: &mut Memory, go: Go) -> Next {
+        if self.is_there(memory, go) {
+            return Next::Stay;
+        }
         if let Go::Whiteboard(todo) = go
-            && let Some(Stop::Whiteboard(_)) = last
+            && let Some(Stop::Whiteboard(_)) = self.trail.last()
             && !memory.board.can_show(todo)
         {
             // The form stays at its to-do, so this is the window before.

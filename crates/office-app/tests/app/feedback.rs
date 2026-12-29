@@ -208,10 +208,9 @@ fn a_report_has_the_microphone() {
     desktop.press(MIC, "");
     desktop.settings.take_calls();
     desktop.report();
-    assert_eq!(
-        desktop.settings.take_calls(),
-        [SettingsCall::CancelDictation]
-    );
+    assert_eq!(desktop.settings.take_calls(), [SettingsCall::StopDictation]);
+    desktop.settings.finish();
+    desktop.frame();
     desktop.press(MIC, "");
     desktop.settings.say("the lamp");
     desktop.frame();

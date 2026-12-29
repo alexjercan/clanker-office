@@ -11,6 +11,7 @@ use super::canvas::{Color, Rect};
 use super::cards::People;
 use super::editor::{Editor, Layout, Mode, PROMPT_ROWS, Shape, Text, append_dictation};
 use super::history::{History, Ink, MemoColors, WHEEL_ROWS};
+use super::microphone::{FINISHING, Field, MIC, RECORDING};
 use super::scroll::Drag;
 use super::{GAP, Ui};
 use crate::input::Key;
@@ -18,6 +19,8 @@ use crate::input::Key;
 const TEXT_PAD: i32 = 4;
 /// The visible rows of a question.
 const QUESTION_ROWS: i32 = 8;
+/// The visible rows of a question in a low window.
+const LOW_QUESTION_ROWS: i32 = 2;
 /// A longer option ends with "...".
 const OPTION_ROWS: usize = 3;
 /// A click on Send must not stop the turn that it starts.
@@ -35,10 +38,6 @@ const SUBMIT: &str = "Submit";
 // Of the same length, so that the button does not move.
 const SEND: &str = "Send";
 const STOP: &str = "Stop";
-// Of the same length, so that the button does not move.
-const MIC: &str = "Mic";
-const RECORDING: &str = "Rec";
-const FINISHING: &str = "...";
 const ANSWER_PLACEHOLDER: &str = "Type an answer...";
 const FIELD_CHANGED: &str = "Dictation stopped because the text field changed.";
 const CHOSEN: &str = "[x] ";
@@ -124,6 +123,8 @@ struct Card {
     replies: Vec<Reply>,
     page: usize,
     cursor: usize,
+    /// The visible rows of the text.
+    rows: i32,
     /// Pixels.
     scroll: i32,
     drag: Drag,
@@ -181,6 +182,7 @@ impl Card {
             replies,
             page: 0,
             cursor: 0,
+            rows: QUESTION_ROWS,
             scroll: 0,
             drag: Drag::default(),
             editor: Editor::default(),
@@ -277,13 +279,14 @@ impl Card {
     /// A longer question scrolls.
     fn text_height(&self, ui: &Ui, width: i32) -> (i32, i32) {
         let content = ui.text_height(&self.text(), width, None);
-        (content, content.min(QUESTION_ROWS * ui.line))
+        (content, content.min(self.rows * ui.line))
     }
 
-    fn height(&mut self, ui: &Ui, width: i32) -> i32 {
+    /// The text gets fewer rows if the space is too low.
+    fn height(&mut self, ui: &Ui, width: i32, space: i32) -> i32 {
         let pad = text_pad(ui);
         let width = width - 2 * pad;
-        let mut height = 2 * pad + self.text_height(ui, width).1;
+        let mut height = 2 * pad;
         let options = self.options();
         if !options.is_empty() {
             height += GAP;
@@ -297,7 +300,9 @@ impl Card {
             self.layout.place(ui, text, (0.0, 0), width, FIELD);
             height += self.layout.rect.height as i32 + GAP;
         }
-        height + GAP + ui.button_height()
+        height += GAP + ui.button_height();
+        self.rows = ((space - height) / ui.line).clamp(LOW_QUESTION_ROWS, QUESTION_ROWS);
+        height + self.text_height(ui, width).1
     }
 
     /// Returns the height of the text.
@@ -390,12 +395,15 @@ impl Chat {
         }
     }
 
-    /// Stop the dictation. The text field is saved already.
-    pub fn close(&mut self, settings: &dyn SettingsApi) {
+    /// The fields go away, so the microphone loses its box. The text is saved already.
+    pub fn close(&mut self) {
         self.sends_after_dictation = false;
-        if self.spoken.take().is_some() {
-            settings.cancel_dictation();
-        }
+        self.spoken = None;
+    }
+
+    /// Another look shows the messages, so read them again.
+    pub fn refresh(&mut self) {
+        self.revision = None;
     }
 
     fn execute(&mut self, context: &Context, command: Command) -> Option<Outcome> {
@@ -429,7 +437,7 @@ impl Chat {
             return;
         }
         if self.spoken.is_some() && is_dictating(context.settings) {
-            self.close(context.settings);
+            self.close();
             self.notice = Some(FIELD_CHANGED.into());
         }
         self.card = question.map(|question| Card::new(question.clone(), ui.clock.elapsed));
@@ -455,6 +463,11 @@ impl Chat {
         let Some(spoken) = self.spoken else {
             return;
         };
+        if !ui.microphone.holds(Field::Chat(self.agent)) {
+            self.close();
+            return;
+        }
+        ui.microphone.see();
         // Read the state first. After its end, all texts are in the list.
         let state = context.settings.dictation();
         let active = state.recording || state.transcribing;
@@ -483,19 +496,22 @@ impl Chat {
             return;
         }
         self.spoken = None;
+        ui.microphone.release();
         if std::mem::take(&mut self.sends_after_dictation) && state.heard {
             self.send(ui, context, style);
         }
     }
 
-    fn toggle_dictation(&mut self, context: &Context) {
+    fn toggle_dictation(&mut self, ui: &mut Ui, context: &Context, button: Rect) {
         self.notice = None;
         if self.spoken.is_some() {
             context.settings.stop_dictation();
             return;
         }
-        match context.settings.start_dictation() {
-            Ok(()) => {
+        let field = Field::Chat(self.agent);
+        match ui.start_recording(context.settings, field, button) {
+            Ok(false) => {}
+            Ok(true) => {
                 let card = self.card.as_ref();
                 self.spoken = Some(card.map_or(Spoken::Prompt, |card| Spoken::Answer(card.page)));
             }
@@ -550,21 +566,22 @@ impl Chat {
     ) {
         let recording = self.spoken.is_some() && context.settings.dictation().recording;
         let waiting = self.spoken.is_some() && !recording;
+        let enabled = enabled && !waiting && !ui.microphone_is_busy(context.settings);
         let shortcut = enabled && ui.input.control() && ui.input.pressed(Key::KEY_R);
         let (label, role) = match (recording, waiting) {
             (true, _) => (RECORDING, Role::Danger),
             (false, true) => (FINISHING, Role::Plain),
             (false, false) => (MIC, Role::Plain),
         };
-        if (style.button)(ui, label, area, enabled && !waiting, role) || shortcut {
-            self.toggle_dictation(context);
+        if (style.button)(ui, label, area, enabled, role) || shortcut {
+            self.toggle_dictation(ui, context, area);
         }
     }
 
     /// The height of the text field or of the question.
-    pub fn input_height(&mut self, ui: &Ui, width: i32) -> i32 {
+    pub fn input_height(&mut self, ui: &Ui, width: i32, space: i32) -> i32 {
         if let Some(card) = &mut self.card {
-            return card.height(ui, width);
+            return card.height(ui, width, space);
         }
         let width = width - composer_buttons(ui) - 2 * ui.border;
         self.layout.place(ui, &self.draft, (0.0, 0), width, FIELD);
@@ -753,7 +770,7 @@ impl Chat {
             self.execute(context, Command::Cancel { agent });
         } else if left || submits {
             if left {
-                self.close(context.settings);
+                self.close();
             }
             let (agent, question) = (self.agent, card.question.id);
             let command = if left {
@@ -812,10 +829,11 @@ impl Chat {
             row,
         );
         self.draw_microphone(ui, context, style, button, enabled);
+        let microphone = button;
         let button = Rect::at(right - send, bottom - row, send, row);
         let enter = enabled && !ui.input.shift() && ui.input.enter();
         if enter && self.spoken.is_some() && context.settings.dictation().recording {
-            self.toggle_dictation(context);
+            self.toggle_dictation(ui, context, microphone);
             self.sends_after_dictation = true;
             return;
         }

@@ -33,16 +33,15 @@ const DIGITS: [[Key; 2]; 8] = [
     [Key::KEY_SEVEN, Key::KEY_KP_7],
     [Key::KEY_EIGHT, Key::KEY_KP_8],
 ];
-/// Beside the window of the computer.
-const OUTSIDE: Point = Point { x: 40.0, y: 300.0 };
 
-fn desk_point(desk: u8) -> Point {
+fn desk_point(desktop: &Desktop, desk: u8) -> Point {
     let map = RoomMap::office(floor_id(1), &[]);
     let kind = PropKind::Desk(Desk::new(desk).unwrap());
     let area = map.props().iter().find(|prop| prop.kind == kind);
     let area = area.unwrap().sprite;
     // Below the plate with the name.
-    Point::new((area.x + area.width / 2) as f32, (area.y + 49) as f32)
+    let at = Point::new((area.x + area.width / 2) as f32, (area.y + 49) as f32);
+    desktop.room(at)
 }
 
 impl Desktop {
@@ -94,9 +93,9 @@ fn a_free_desk_has_a_form_for_a_new_agent() {
         .settings
         .set_prompts(&[("Team Lead", "Lead."), ("Engineer", "Build things.")]);
     desktop.settings.set_skills(&["questions", "todos"]);
-    desktop.click_at(desk_point(3));
+    desktop.click_at(desk_point(&desktop, 3));
     assert_eq!(desktop.desk(), Some(3));
-    desktop.sees(&["Hire an agent", "CLANKER PC \u{b7} DESK 3"]);
+    desktop.sees(&["Hire an agent", "Desk 3"]);
     desktop.press("Hire", "");
     desktop.sees(&["Enter a name."]);
 
@@ -266,30 +265,28 @@ fn the_digits_open_the_computers() {
 }
 
 #[test]
-fn a_click_outside_a_bubble_only_closes_it() {
+fn a_click_on_a_desk_opens_its_computer_beside_the_bubble() {
     let floor = alpha();
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
-    for desk in [1, 6] {
-        desktop.click_worker(1);
-        assert!(desktop.app.bubble().is_some());
-        desktop.click_at(desk_point(desk));
-        assert!(desktop.app.bubble().is_none());
-        assert_eq!(desktop.desk(), None, "the click also opened the computer");
-        desktop.click_at(desk_point(desk));
-        assert_eq!(desktop.desk(), Some(desk));
-        desktop.key(Key::KEY_ESCAPE);
-    }
+    desktop.click_worker(1);
+    desktop.write("A draft");
+    desktop.click_at(desk_point(&desktop, 6));
+    assert_eq!(desktop.desk(), Some(6));
+    assert!(desktop.app.bubble().is_some());
+    // The bubble becomes the computer of its agent.
+    desktop.move_window("Desk 6", Point::new(900.0, 500.0));
+    desktop.click_at(desk_point(&desktop, 1));
+    assert_eq!(desktop.desk(), Some(1));
+    assert!(desktop.app.bubble().is_none());
+    assert_eq!(desktop.typed(), "A draft");
+    assert_eq!(desktop.app.windows(), ["Desk 6", "Boss"]);
 }
 
 #[test]
-fn a_click_outside_closes_the_computer() {
+fn a_click_outside_keeps_the_computer() {
     let floor = alpha();
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
-    desktop.open_desk(4);
-    desktop.click_at(desk_point(5));
-    assert_eq!(desktop.desk(), None, "the room does not get the click");
-
-    // A drag that starts in the window does not close it.
+    // A drag that starts in the window can end outside.
     desktop.open_desk(4);
     desktop.fill("Name", "Selected");
     let name = desktop.control("Name", "").unwrap().center();
@@ -301,18 +298,16 @@ fn a_click_outside_closes_the_computer() {
     };
     desktop.app.ui.input.add(drag(name, true));
     desktop.frame();
-    desktop.app.ui.input.add(drag(OUTSIDE, false));
+    desktop.app.ui.input.add(drag(FLOOR, false));
     desktop.frame();
-    desktop.point(OUTSIDE);
+    desktop.point(FLOOR);
     assert_eq!(desktop.desk(), Some(4));
 
     desktop.press("Reports to", "");
     assert!(!desktop.items("Choice").is_empty());
-    desktop.click_at(OUTSIDE);
+    desktop.click_at(FLOOR);
     assert!(desktop.items("Choice").is_empty());
-    assert_eq!(desktop.desk(), Some(4), "the click closed only the menu");
-    desktop.click_at(OUTSIDE);
-    assert_eq!(desktop.desk(), None);
+    assert_eq!((desktop.desk(), desktop.app.focus()), (Some(4), None));
 }
 
 #[test]
@@ -359,7 +354,7 @@ fn the_computer_shows_the_work_and_keeps_the_draft() {
     desktop.press("Settings", "");
     desktop.press("Activity", "");
     assert_eq!(desktop.typed(), "Not sent");
-    desktop.click_at(OUTSIDE);
+    desktop.press("X", "");
     desktop.wait(1.0);
     desktop.click_worker(1);
     assert_eq!(desktop.draft(), "Not sent");
@@ -381,7 +376,7 @@ fn a_long_conversation_scrolls_back() {
         wheel,
         ..Poll::default()
     };
-    let middle = Point::new(400.0, 250.0);
+    let middle = desktop.app.window_area("Boss").unwrap().center();
     desktop.app.ui.input.add(wheel(middle, 1.0));
     desktop.frame();
     assert!(!desktop.shows("Message 39"));
@@ -441,6 +436,33 @@ fn a_question_takes_the_place_of_the_message_box() {
     });
     desktop.frame();
     assert_eq!(desktop.typed(), "Kept");
+}
+
+#[test]
+fn a_long_question_keeps_the_header_of_a_low_window() {
+    let floor = alpha();
+    let id = QuestionId::new(1).unwrap();
+    let items = vec![QuestionItem {
+        text: format!("First words. {}", "A long question scrolls. ".repeat(60)),
+        options: vec!["Red".into(), "Blue".into()],
+        allow_multiple: false,
+        allow_freeform: true,
+    }];
+    for size in [(960, 512), (640, 360)] {
+        let mut desktop = open(&floor, 1);
+        desktop.size = size;
+        let items = items.clone();
+        floor.change_agent(1, |agent| {
+            agent.question = Some(Question { id, items });
+            agent.summary.waiting = true;
+        });
+        desktop.frame();
+        desktop.frame();
+        let header = desktop.find("Context").unwrap();
+        let question = desktop.find("First words.").unwrap();
+        assert!(question.y > header.bottom(), "{size:?}");
+        desktop.sees(&["[ ] Blue", "Type an answer..."]);
+    }
 }
 
 #[test]
@@ -534,8 +556,10 @@ fn closing_the_computer_ends_the_dictation() {
     desktop.frame();
     desktop.sees(&["Rec"]);
     assert_eq!(desktop.typed(), "hello world");
-    desktop.key(Key::KEY_ESCAPE);
+    desktop.press("X", "");
     assert!(!desktop.settings.dictation().recording);
+    desktop.settings.finish();
+    desktop.frame();
     desktop.open_desk(1);
     desktop.sees(&["Mic"]);
     assert_eq!(desktop.typed(), "hello world");
@@ -615,6 +639,8 @@ fn a_window_gets_the_keys_of_the_room() {
     desktop.sees(&["To-dos"]);
     desktop.open_desk(2);
     // The window covers the room, so there is no tooltip.
+    let window = desktop.app.window_area("Helper").unwrap();
+    desktop.point(window.center());
     assert!(!desktop.shows("The board is empty"));
     // The agent of the desk leaves.
     floor.change(|view| {

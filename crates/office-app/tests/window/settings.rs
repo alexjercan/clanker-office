@@ -25,7 +25,7 @@ fn a_theme_stays_after_a_restart() {
     }
     screen.click(COZY_THEME);
     // The pointer must not be above a row.
-    screen.xdo(&["mousemove", "--window", &screen.window, "480", "450"]);
+    screen.xdo(&["mousemove", "--window", &screen.window, "704", "490"]);
     sleep(MOMENT);
     let cozy = screen.area(place, size);
     screen.save("theme");
@@ -37,28 +37,28 @@ fn a_theme_stays_after_a_restart() {
     screen.find_window(TITLE);
     screen.wait_room();
     screen.click(CLOCK);
-    screen.xdo(&["mousemove", "--window", &screen.window, "480", "450"]);
+    screen.xdo(&["mousemove", "--window", &screen.window, "704", "490"]);
     until("the clock has the saved theme", || {
         (screen.area(place, size) == cozy).then_some(())
     });
     screen.save("theme-restart");
 }
 
-const ACCOUNTS: (u32, u32) = (420, 150);
+const ACCOUNTS: (u32, u32) = (644, 223);
 /// The pages below are higher than the first page, so their tabs are higher too.
-const OFFICE_TAB: (u32, u32) = (301, 89);
-const DICTATION: (u32, u32) = (539, 87);
-const MODELS: (u32, u32) = (658, 87);
-const REFRESH: (u32, u32) = (680, 127);
+const OFFICE_TAB: (u32, u32) = (525, 223);
+const DICTATION: (u32, u32) = (763, 223);
+const MODELS: (u32, u32) = (882, 223);
+const REFRESH: (u32, u32) = (904, 265);
 /// The first account.
-const CODEX: ((usize, usize), (usize, usize)) = ((250, 160), (450, 60));
-const SPEECH_URL: (u32, u32) = (500, 263);
-const SAVE_SPEECH: (u32, u32) = (681, 428);
-const FIRST_REMOVE: (u32, u32) = (684, 248);
+const CODEX: ((usize, usize), (usize, usize)) = ((470, 290), (450, 60));
+const SPEECH_URL: (u32, u32) = (700, 401);
+const SAVE_SPEECH: (u32, u32) = (914, 460);
+const FIRST_REMOVE: (u32, u32) = (908, 382);
 /// The page is smaller without the first model.
-const MODEL_ID: (u32, u32) = (600, 356);
-const ADD_MODEL: (u32, u32) = (679, 397);
-const MIC: (u32, u32) = (765, 440);
+const MODEL_ID: (u32, u32) = (820, 420);
+const ADD_MODEL: (u32, u32) = (899, 460);
+const MIC: (u32, u32) = (488, 472);
 const SPEECH: &str = "hello world";
 
 /// A speech service that hears the same words in each recording.
@@ -98,6 +98,15 @@ fn install_recorder(world: &World) {
     fs::write(world.path("fake/pcm"), speech).unwrap();
 }
 
+/// The end of a page that is higher than the window.
+fn scroll_down(screen: &Screen) {
+    screen.send(&[
+        screen.moves_to(SPEECH_URL),
+        "click --repeat 10 --delay 40 5".into(),
+    ]);
+    sleep(MOMENT);
+}
+
 /// Open the page and set the address of the service.
 fn set_speech(world: &World, screen: &Screen, url: &str) {
     screen.click(CLOCK);
@@ -109,6 +118,8 @@ fn set_speech(world: &World, screen: &Screen, url: &str) {
     screen.click(SPEECH_URL);
     screen.key("ctrl+a");
     screen.write(url);
+    scroll_down(screen);
+    screen.save("clock-dictation-end");
     screen.click(SAVE_SPEECH);
     saved(world, "voice.json", url, true);
 }
@@ -153,6 +164,8 @@ fn all_pages_of_the_clock_work() {
     saved(&world, "models.json", "gpt-6.2-sol", false);
     sleep(MOMENT);
     screen.save("clock-models");
+    scroll_down(&screen);
+    screen.save("clock-models-end");
     screen.click(MODEL_ID);
     screen.write("my-model");
     screen.click(ADD_MODEL);
@@ -175,7 +188,7 @@ fn speech_becomes_a_message() {
     screen.wait_window();
     screen.click(COMPOSER);
     screen.write("Say ");
-    let draft = || screen.area((140, 425), (250, 30));
+    let draft = || screen.area((20, 458), (250, 28));
     let before = draft();
     screen.click(MIC);
     sleep(MOMENT);

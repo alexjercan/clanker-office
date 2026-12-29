@@ -34,6 +34,12 @@ pub struct Player {
 }
 
 impl Player {
+    /// The next click on Play goes on at the same place.
+    pub fn pause(&mut self) {
+        self.plays = false;
+        self.start = None;
+    }
+
     pub fn draw(&mut self, ui: &mut Ui, path: &Path, wave: &Wave, area: Rect) {
         self.hear(ui);
         // A file without its end tells the player a longer time.

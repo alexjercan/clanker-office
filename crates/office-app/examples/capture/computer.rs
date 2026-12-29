@@ -26,13 +26,17 @@ const DESK_KEYS: [Key; 8] = [
 ];
 /// Beside the computer.
 const NOWHERE: (f32, f32) = (20.0, 490.0);
-const SETTINGS: Step = Step::Click(768.0, 38.0);
+const SETTINGS: Step = Step::Press("Settings");
 const WHEEL_UP: f32 = 1.0;
 const PI_CAPACITY: u64 = 300_000;
 const PI_TURN: u64 = 123;
 const ENGINEER: &str = include_str!("../../../../assets/office/prompts/engineer.md");
 const SKILLS: [&str; 4] = ["attachments", "background-jobs", "questions", "todos"];
 const GROUP: &str = "Group";
+/// Rows of the wheel to the start of a form.
+const FORM_START: f32 = 99.0;
+/// A place in the conversation of the computer.
+const CHAT: (f32, f32) = (270.0, 360.0);
 
 impl Stage {
     /// Each theme had its own run of the tests: warm-amber, phosphor-green and retro-90s.
@@ -257,7 +261,8 @@ fn hire(stage: &mut Stage) {
 
 fn menu(stage: &mut Stage) {
     hire(stage);
-    stage.click(300.0, 288.0);
+    stage.scroll("Reports to", "Harness", "");
+    stage.press("Harness");
 }
 
 fn settings(stage: &mut Stage) {
@@ -274,7 +279,7 @@ fn settings_recording(stage: &mut Stage) {
 
 fn fire(stage: &mut Stage) {
     settings(stage);
-    stage.click(160.0, 448.0);
+    stage.press("Fire...");
 }
 
 fn question(stage: &mut Stage) {
@@ -468,9 +473,10 @@ fn tool_job(stage: &mut Stage) {
 fn memo(stage: &mut Stage) {
     stage.stands = Some(stage.by_theme([MARK, MARK_RACK, MARK_RACK]));
     tools(stage);
-    stage.move_to(476.0, 300.0);
-    stage.steps.push(Step::Wheel(WHEEL_UP));
-    stage.steps.push(Step::Wheel(WHEEL_UP));
+    stage.move_to(CHAT.0, CHAT.1);
+    for _ in 0..3 {
+        stage.steps.push(Step::Wheel(WHEEL_UP));
+    }
 }
 
 /// Ada and an agent that is an extra of the test.
@@ -497,8 +503,8 @@ fn times(stage: &mut Stage) {
 fn times_memo(stage: &mut Stage) {
     times(stage);
     stage.stands = Some(stage.by_theme([ADA_BOB_RESTS, ADA_TYPES_BOB, ADA_TYPES_BOB]));
-    stage.move_to(480.0, 250.0);
-    for _ in 0..3 {
+    stage.move_to(CHAT.0, CHAT.1);
+    for _ in 0..6 {
         stage.steps.push(Step::Wheel(WHEEL_UP));
     }
 }
@@ -581,7 +587,7 @@ fn copied(stage: &mut Stage) {
     records.extend(every_tool());
     *records.last_mut().unwrap() = assistant("pi turn 3: Use every tool");
     stage.talk(1, records);
-    stage.click(275.0, 365.0);
+    stage.press("Copy");
 }
 
 /// Open one call of the results, and scroll down to its content.
@@ -620,7 +626,7 @@ fn exec(stage: &mut Stage) {
     grace(stage);
     stage.talk(1, turn("Hello from the desk", 1).into());
     stage.open_desk(1);
-    stage.click(400.0, 197.0);
+    stage.press("bash");
 }
 
 fn many_calls() -> Vec<Value> {
@@ -666,7 +672,7 @@ fn steer(stage: &mut Stage) {
     stage.talk(1, records);
     stage.floor.set_draft(1, "Go left");
     stage.open_desk(1);
-    stage.move_to(804.0, 439.0);
+    stage.steps.push(Step::Hover("Send", ""));
 }
 
 fn question_single(stage: &mut Stage) {
@@ -700,7 +706,7 @@ fn recording(stage: &mut Stage) {
     stage.hire(1, "Ada", 1);
     stage.usage(1, None, PI_CAPACITY);
     stage.open_desk(1);
-    stage.click(765.0, 439.0);
+    stage.press("Mic");
     stage.steps.push(Step::Hear("hello world"));
 }
 
@@ -724,33 +730,33 @@ fn settings_busy(stage: &mut Stage) {
     stage.steps.push(SETTINGS);
 }
 
+/// Write another text into the field of the threshold.
+fn write_threshold(stage: &mut Stage, text: &'static str) {
+    stage.press("Auto-compact at");
+    stage.steps.extend([Step::Key(Key::KEY_BACKSPACE); 4]);
+    stage.steps.push(Step::Text(text));
+}
+
 fn hire_filled(stage: &mut Stage) {
     stage.choices();
     stage.open_desk(1);
-    stage.steps.extend([
-        Step::Text("Ada"),
-        Step::Click(300.0, 288.0),
-        Step::Click(300.0, 317.0),
-        Step::Click(364.0, 231.0),
-        Step::Click(208.0, 400.0),
-        Step::Click(650.0, 174.0),
-        Step::Click(650.0, 225.0),
-        Step::Click(560.0, 117.0),
-        Step::Key(Key::KEY_BACKSPACE),
-        Step::Key(Key::KEY_BACKSPACE),
-        Step::Key(Key::KEY_BACKSPACE),
-        Step::Key(Key::KEY_BACKSPACE),
-        Step::Text("many"),
-        Step::Click(804.0, 448.0),
-        Step::Click(560.0, 117.0),
-        Step::Key(Key::KEY_BACKSPACE),
-        Step::Key(Key::KEY_BACKSPACE),
-        Step::Key(Key::KEY_BACKSPACE),
-        Step::Key(Key::KEY_BACKSPACE),
-        Step::Text("90K"),
-        Step::Click(680.0, 117.0),
-        Step::Click(650.0, 399.0),
-    ]);
+    stage.steps.push(Step::Text("Ada"));
+    stage.choose("Avatar", "6");
+    stage.scroll("Reports to", "Harness", "");
+    stage.press("Harness");
+    stage.choose("Choice", "Pi");
+    stage.scroll("Harness", "Thinking", "Minimal");
+    stage.choose("Thinking", "Minimal");
+    stage.scroll("Model", "Skill", "todos");
+    stage.choose("Skill", "todos");
+    stage.steps.push(Step::Hover("Model", ""));
+    stage.steps.push(Step::Wheel(FORM_START));
+    stage.press("Preset");
+    stage.choose("Choice", "Engineer");
+    write_threshold(stage, "many");
+    stage.press("Hire");
+    write_threshold(stage, "90K");
+    stage.press("Auto-claim to-dos");
 }
 
 fn settings_saved(stage: &mut Stage) {
@@ -773,7 +779,6 @@ fn settings_saved(stage: &mut Stage) {
     stage.threshold(1, 80_000);
     stage.open_desk(1);
     stage.steps.push(SETTINGS);
-    stage.move_to(650.0, 399.0);
 }
 
 fn settings_small(stage: &mut Stage) {
@@ -782,11 +787,11 @@ fn settings_small(stage: &mut Stage) {
     stage.hire(1, "Sleeper", 1);
     stage.configure(1, Harness::Pi, "test/other-gpt", Thinking::Minimal);
     stage.open_desk(1);
-    stage.click(560.0, 38.0);
-    stage.click(376.0, 117.0);
+    stage.press("Settings");
+    stage.press("Auto-compact at");
 }
 
-const HISTORY_BAR: f32 = 814.0;
+const HISTORY_BAR: f32 = 537.0;
 const SCROLL_ROWS: usize = 30;
 
 fn many_models(stage: &mut Stage) {
@@ -819,19 +824,21 @@ pub fn drag(stage: &mut Stage, x: f32, (top, bottom): (f32, f32)) {
 /// A click on the track of the conversation moves it to its start.
 fn scroll_to_start(stage: &mut Stage) {
     stage.open_desk(1);
-    stage.steps.push(Step::Hold(HISTORY_BAR, 121.0));
+    stage.steps.push(Step::Hold(HISTORY_BAR, 302.0));
     stage.steps.push(Step::Release);
 }
 
 fn menu_up(stage: &mut Stage) {
     many_models(stage);
-    stage.click(300.0, 344.0);
-    drag(stage, 471.0, (145.0, 328.0));
+    stage.scroll("Reports to", "Model", "");
+    stage.press("Model");
+    drag(stage, 271.0, (197.0, 382.0));
 }
 
 fn scroll_skills(stage: &mut Stage) {
     many_models(stage);
-    drag(stage, 812.0, (329.0, 407.0));
+    stage.scroll("Reports to", "Skill", "a-03");
+    drag(stage, 535.0, (356.0, 454.0));
 }
 
 fn type_lines(stage: &mut Stage, end: Step) {
@@ -844,9 +851,11 @@ fn type_lines(stage: &mut Stage, end: Step) {
 
 fn scroll_instructions(stage: &mut Stage) {
     many_models(stage);
-    stage.click(650.0, 240.0);
+    stage.press("Instructions");
     type_lines(stage, Step::Key(Key::KEY_ENTER));
-    drag(stage, 811.0, (198.0, 263.0));
+    stage.steps.push(Step::Hover("Reports to", ""));
+    stage.steps.push(Step::Wheel(-WHEEL_UP));
+    drag(stage, 534.0, (330.0, 431.0));
 }
 
 /// Ada printed many files.
@@ -869,7 +878,7 @@ fn scroll_history(stage: &mut Stage) {
     stage.stands = Some(stage.by_theme([ADA_RESTS, ADA_RESTS, ADA_HIDDEN]));
     scroll_chat(stage);
     stage.open_desk(1);
-    drag(stage, HISTORY_BAR, (120.0, 410.0));
+    drag(stage, HISTORY_BAR, (299.0, 438.0));
 }
 
 fn scroll_draft(stage: &mut Stage) {
@@ -877,7 +886,7 @@ fn scroll_draft(stage: &mut Stage) {
     scroll_chat(stage);
     scroll_to_start(stage);
     type_lines(stage, Step::NewLine);
-    drag(stage, 738.0, (341.0, 450.0));
+    drag(stage, 462.0, (370.0, 492.0));
 }
 
 fn scroll_question(stage: &mut Stage) {
@@ -889,7 +898,7 @@ fn scroll_question(stage: &mut Stage) {
         let question = format!("Which wall? {}", "A long question scrolls. ".repeat(60));
         stage.question(1, &[(&question, &["North", "South"], false)]);
     }));
-    drag(stage, 818.0, (210.0, 373.0));
+    drag(stage, 540.0, (304.0, 408.0));
 }
 
 fn large(stage: &mut Stage) {

@@ -9,7 +9,7 @@ use crate::station::{git, github, rack, utilization};
 
 const TEAM: &[Stand] = &[seat(1), seat(2), seat(3)];
 const STATION_TEAM: &[Stand] = &[seat(1), seat(2), seat(3), seat(4), seat(5)];
-/// The case is 16 pixels smaller.
+/// The sizes of the Office. One window covers it, below the tabs.
 const SIZES: [(i32, i32); 3] = [(416, 316), (476, 356), (576, 416)];
 const TITLE: &str = "Auto-reopen active floors and resume Working agents after restart";
 

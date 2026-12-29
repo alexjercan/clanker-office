@@ -18,6 +18,7 @@ const REC: &str = "Rec";
 const CREATE: &str = "Create ticket";
 const LINE: &str = "Line";
 const MISSING: &str = "Open the clock settings and select Dictation.";
+const STOPPED: [SettingsCall; 2] = [SettingsCall::StartDictation, SettingsCall::StopDictation];
 const CANCELED: [SettingsCall; 2] = [SettingsCall::StartDictation, SettingsCall::CancelDictation];
 
 impl Desktop {
@@ -45,6 +46,16 @@ impl Desktop {
         self.settings.say(text);
         self.settings.finish();
         self.frame();
+    }
+
+    /// Escape stops the recording, and the window stays with the last text.
+    fn escape_stops(&mut self) {
+        self.settings.take_calls();
+        self.press(MIC, "");
+        self.key(Key::KEY_ESCAPE);
+        assert_eq!(self.settings.take_calls(), STOPPED);
+        self.finish("the end");
+        self.sees(&["the end"]);
     }
 
     /// Start to record, and leave the box.
@@ -144,8 +155,9 @@ fn a_reply_to_a_mail() {
     desktop.press("Cancel", "");
     assert_eq!(desktop.settings.take_calls(), CANCELED);
     desktop.press("Reply", "");
-    desktop.loses(|desktop| desktop.key(Key::KEY_ESCAPE));
-    assert!(!desktop.has_window() && !desktop.app.ui.microphone.is_active());
+    desktop.escape_stops();
+    desktop.close();
+    assert!(!desktop.app.ui.microphone.is_active());
 }
 
 #[test]
@@ -280,7 +292,7 @@ fn a_todo() {
     desktop.finish("twice");
     assert_eq!(text(&floor, "Mop").as_deref(), Some("twice"));
     desktop.press("Edit", "");
-    desktop.loses(|desktop| desktop.key(Key::KEY_ESCAPE));
+    desktop.escape_stops();
 }
 
 fn desktop_of_work(floor: &Arc<FakeFloor>) -> Desktop {
@@ -336,6 +348,44 @@ fn a_comment_on_a_line() {
     desktop.loses(|desktop| desktop.press("Send back...", ""));
 }
 
+/// The box is empty until the first text is there.
+#[test]
+fn escape_keeps_an_empty_box_that_records() {
+    for (name, item) in [(LINE, "new 2"), ("Send back...", "")] {
+        let floor = ready();
+        let mut desktop = desktop_of_work(&floor);
+        desktop.press(name, item);
+        desktop.settings.take_calls();
+        desktop.press(MIC, "");
+        desktop.key(Key::KEY_ESCAPE);
+        assert_eq!(desktop.settings.take_calls(), STOPPED, "{name}");
+        desktop.finish("the words");
+        desktop.sees(&["the words"]);
+    }
+}
+
+/// The second Escape comes before the last text, and the whiteboard is behind the work.
+#[test]
+fn escape_waits_for_the_last_text_before_it_goes_back() {
+    let floor = ready();
+    let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.open(&PropKind::Whiteboard);
+    desktop.press("To-do", "Draw the clock");
+    desktop.press("Show work", "");
+    desktop.frame();
+    desktop.press(LINE, "new 2");
+    desktop.settings.take_calls();
+    desktop.press(MIC, "");
+    desktop.key(Key::KEY_ESCAPE);
+    desktop.key(Key::KEY_ESCAPE);
+    assert_eq!(desktop.settings.take_calls(), STOPPED);
+    desktop.finish("the words");
+    desktop.sees(&["the words"]);
+    desktop.key(Key::KEY_ESCAPE);
+    desktop.frame();
+    assert!(desktop.app.computer().is_none() && desktop.app.prop().is_some());
+}
+
 #[test]
 fn work_that_goes_back() {
     let floor = ready();
@@ -384,5 +434,5 @@ fn the_instructions_of_an_agent() {
     desktop.key(Key::KEY_ESCAPE);
     desktop.key(Key::KEY_TWO);
     desktop.dictate();
-    desktop.loses(|desktop| desktop.key(Key::KEY_ESCAPE));
+    desktop.escape_stops();
 }

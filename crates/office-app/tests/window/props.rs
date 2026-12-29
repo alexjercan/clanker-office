@@ -14,11 +14,11 @@ use std::path::Path;
 use std::thread::sleep;
 
 /// The description in the form of a to-do.
-const DESCRIPTION: (u32, u32) = (748, 327);
+const DESCRIPTION: (u32, u32) = (775, 330);
 /// Edit below a to-do, and Add or Save below its form.
-const LAST_BUTTON: (u32, u32) = (900, 421);
+const LAST_BUTTON: (u32, u32) = (924, 454);
 /// Only a saved to-do has it.
-const ADD_SUBTASK: (u32, u32) = (836, 421);
+const ADD_SUBTASK: (u32, u32) = (861, 454);
 
 #[test]
 fn an_agent_claims_a_todo_of_the_user() {
@@ -132,6 +132,8 @@ fn the_user_runs_a_command_at_the_rack() {
         file.contains("serve.sh").then_some(())
     });
     // The file can be there some time before the window has the row.
+    sleep(MOMENT);
+    screen.click(BACK_TO_JOBS);
     until("the button starts", || {
         let [red, green, _] = screen.pixel(FIRST_COMMAND);
         (green > red.saturating_add(60)).then_some(())

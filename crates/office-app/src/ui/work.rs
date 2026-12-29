@@ -493,10 +493,14 @@ impl Work {
         self.changes.value.is_none() || !has_file || self.sending.is_some()
     }
 
-    /// Escape answers an open question or closes an empty box first. Returns false if there is none.
-    pub fn keep(&mut self) -> bool {
+    /// Escape answers an open question or closes an empty box first. Returns false if there is none. The
+    /// box of a recording is not empty: its words come later.
+    pub fn keep(&mut self, has_recording: bool) -> bool {
         if std::mem::take(&mut self.confirms) {
             return true;
+        }
+        if has_recording {
+            return false;
         }
         let draft = self.todo.and_then(|todo| self.drafts.get_mut(&todo));
         let Some(draft) = draft else { return false };

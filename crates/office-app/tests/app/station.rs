@@ -22,8 +22,6 @@ const TEAM: [&str; 5] = ["Mark", "Emma", "Sunny", "Robert", "Clank"];
 const TITLE: &str = "Auto-reopen active floors and resume Working agents after restart";
 const NOON: i64 = 43_200;
 const SMALL: (i32, i32) = (640, 360);
-/// A place of the window beside its questions.
-const OUTSIDE: Point = Point { x: 200.0, y: 410.0 };
 const UNSAVED: &str = "Save or cancel your changes first.";
 
 fn show(floor: &Arc<FakeFloor>, page: Page) -> Desktop {
@@ -217,7 +215,9 @@ fn a_command_goes_after_a_question() {
     desktop.key(Key::KEY_ESCAPE);
     assert!(!desktop.shows("Delete Run Check?"));
     desktop.press("Delete...", "");
-    desktop.click_at(OUTSIDE);
+    // The last row of the window is beside the question.
+    let window = desktop.app.window_area("Server Rack").unwrap();
+    desktop.click_at(Point::new(window.x + 30.0, window.bottom() - 12.0));
     assert!(!desktop.shows("Delete Run Check?"));
     desktop.sees(&["Edit command"]);
     assert!(floor.take_rack_calls().is_empty());
@@ -279,6 +279,34 @@ fn the_load_of_the_computer_has_a_scan_of_the_disk() {
     desktop.frame();
     desktop.sees(&[">83.5 GB"]);
     assert!(!desktop.offers("Scan disk"));
+}
+
+/// These offices are too low for a bar below each name, and too high for the smallest rows.
+#[test]
+fn the_disk_rows_fit_in_an_office_of_a_middle_height() {
+    for height in (600..=720).step_by(4).chain([700]) {
+        let (_, mut desktop) = load(station::utilization());
+        desktop.size = (1280, height);
+        desktop.frame();
+        desktop.frame();
+        let window = desktop.app.window_area("Utilization").unwrap();
+        let row = desktop.find("Office state").expect("the last row");
+        // The message line is below the page.
+        let end = window.bottom() - row.height;
+        assert!(row.bottom() <= end, "{height}: {row:?} in {window:?}");
+    }
+}
+
+#[test]
+fn the_timeout_of_a_command_has_space_for_its_text() {
+    for size in [(1040, 624), (1120, 700), (640, 408)] {
+        let (_, mut desktop) = rack();
+        desktop.size = size;
+        desktop.frame();
+        desktop.press("+ Add", "");
+        let area = desktop.control("Timeout", "").expect("the box");
+        assert!(area.width >= 60.0, "{size:?}: {area:?}");
+    }
 }
 
 #[test]

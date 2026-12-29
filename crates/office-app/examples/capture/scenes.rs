@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use office_app::input::Key;
+use office_app::input::{Key, Modifiers};
 use office_app::ui::clock::Phases;
 use office_app::ui::prop::Page;
 use office_core::agent::{Avatar, Away, AwayReason, ProcessState, TurnState};
@@ -106,6 +106,8 @@ pub enum Step {
     /// Move the pointer.
     Point(f32, f32),
     Key(Key),
+    /// A key with modifiers.
+    Chord(Key, Modifiers),
     Text(&'static str),
     /// The dictation service sends text.
     Hear(&'static str),
@@ -122,6 +124,8 @@ pub enum Step {
     Wait(f64),
     /// Move the pointer to such a control.
     Hover(&'static str, &'static str),
+    /// Turn the wheel over the first control with a name until such a control is visible.
+    Scroll(&'static str, &'static str, &'static str),
     /// Scroll up from the newest message until a row is visible.
     Reveal(&'static str),
     /// Drop files of the scene on the window.
@@ -288,6 +292,11 @@ impl Stage {
     pub fn mark(&mut self, (x, y): (f32, f32), to: (f32, f32)) {
         let steps = [Step::Hold(x, y), Step::Point(to.0, to.1), Step::Release];
         self.steps.extend(steps);
+    }
+
+    /// Show a control below the visible part. The item can be empty.
+    pub fn scroll(&mut self, over: &'static str, name: &'static str, item: &'static str) {
+        self.steps.push(Step::Scroll(over, name, item));
     }
 
     pub fn open(&mut self, x: f32, y: f32) {

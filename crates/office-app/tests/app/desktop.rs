@@ -14,7 +14,7 @@ use office_core::event::Activity;
 use office_core::resources::Resources;
 use office_core::theme::Themes;
 use office_sim::cues::Cue;
-use office_sim::map::PropKind;
+use office_sim::map::{PropKind, View};
 use office_sim::sim::Worker;
 
 use crate::common::{FakeFloor, FakeOffice, FakeSettings, agent, agent_id, floor_id};
@@ -28,6 +28,8 @@ pub const HELD: Modifiers = Modifiers {
     alt: false,
     logo: false,
 };
+/// A window of this office has its largest size, and the room has its smallest scale.
+pub const OFFICE: (i32, i32) = (1440, 900);
 /// A place without a prop in the room of floor 1.
 pub const FLOOR: Point = Point { x: 368.0, y: 176.0 };
 
@@ -68,7 +70,7 @@ impl Desktop {
             copied: None,
             opened: None,
             browsed: None,
-            size: (960, 512),
+            size: OFFICE,
             cues: Vec::new(),
         }
     }
@@ -208,6 +210,14 @@ impl Desktop {
         self.frame();
     }
 
+    /// Drag a window by its title. Its corner goes to this place.
+    pub fn move_window(&mut self, title: &str, to: Point) {
+        let area = self.app.window_area(title).expect(title);
+        self.hold(Point::new(area.x + 40.0, area.y + 6.0));
+        self.drag_to(Point::new(to.x + 40.0, to.y + 6.0));
+        self.point(Point::new(to.x + 40.0, to.y + 6.0));
+    }
+
     pub fn wheel(&mut self, mouse: Point, wheel: f32) {
         self.app.ui.input.add(Poll {
             mouse,
@@ -222,10 +232,17 @@ impl Desktop {
         let map = self.app.sim(self.app.active().unwrap()).unwrap().map();
         let mut props = map.props().iter();
         let area = props.find(|prop| prop.kind == *kind).unwrap().sprite;
-        Point::new(
+        self.room(Point::new(
             area.x as f32 + area.width as f32 / 2.0,
             area.y as f32 + area.height as f32 / 2.0,
-        )
+        ))
+    }
+
+    /// The place of a room pixel on the screen, if the room did not move.
+    pub fn room(&self, at: Point) -> Point {
+        let view = View::fit(self.size.0, self.size.1);
+        let scale = view.scale as f32;
+        Point::new(view.x as f32 + at.x * scale, view.y as f32 + at.y * scale)
     }
 
     /// Open the window of a prop.
@@ -343,10 +360,8 @@ impl Desktop {
     pub fn click_worker(&mut self, agent: u32) {
         let floor = self.app.active().unwrap().get();
         let area = self.worker(floor, agent).area();
-        self.click_at(Point {
-            x: (area.x + 16) as f32,
-            y: (area.y + 20) as f32,
-        });
+        let at = Point::new((area.x + 16) as f32, (area.y + 20) as f32);
+        self.click_at(self.room(at));
     }
 
     pub fn draft(&self) -> &str {

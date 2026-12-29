@@ -135,7 +135,7 @@ fn the_form_for_a_new_agent() {
     desktop.frame();
     let top = |desktop: &Desktop| desktop.control("Instructions", "").unwrap().y;
     let start = top(&desktop);
-    let form = Rect::at(26, 82, 588, 220);
+    let form = Rect::at(8, 92, 624, 250);
     drag(&mut desktop, "form", form, form.right() - 2.0, |desktop| {
         (start - top(desktop)) as i32
     });
@@ -151,10 +151,10 @@ fn the_computer() {
     floor.set_draft(1, &lines("line"));
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
     desktop.key(Key::KEY_ONE);
-    // The places of the bars in the computer of a window with 960x512 pixels.
-    let conversation = Rect::at(138, 119, 680, 203);
+    // The places of the bars in the computer of an office with 1440x900 pixels.
+    let conversation = Rect::at(18, 431, 680, 312);
     drag_text(&mut desktop, "conversation", conversation);
-    drag_text(&mut desktop, "message", Rect::at(138, 335, 604, 125));
+    drag_text(&mut desktop, "message", Rect::at(18, 757, 606, 125));
 
     let items = vec![QuestionItem {
         text: lines("Wall"),
@@ -168,7 +168,7 @@ fn the_computer() {
         agent.summary.waiting = true;
     });
     desktop.frame();
-    drag_text(&mut desktop, "question", Rect::at(138, 208, 684, 142));
+    drag_text(&mut desktop, "question", Rect::at(18, 630, 684, 142));
 }
 
 #[test]

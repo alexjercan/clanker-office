@@ -47,8 +47,8 @@ struct Touch {
 }
 
 impl Menu {
-    /// Draw the list below its box, or above it near the end of the screen. The controls behind it must
-    /// not take the input.
+    /// It closes when its window loses the keyboard. Draw the list below its box, or above it near the end
+    /// of the screen. The controls behind it must not take the input.
     pub fn update(&mut self, ui: &mut Ui, names: &[&str], place: Rect, screen: Rect) -> Answer {
         let items: Vec<_> = names
             .iter()
@@ -63,7 +63,7 @@ impl Menu {
         let leaves = (ui.input.clicked() && !touch.over_bar) || ui.input.pressed(Key::KEY_ESCAPE);
         Answer {
             picked: touch.picked,
-            closes: ui.accept && leaves,
+            closes: !ui.has_keys || ui.accept && leaves,
         }
     }
 
@@ -90,7 +90,7 @@ impl Menu {
         let leaves = outside || touch.picked.is_some() || ui.input.pressed(Key::KEY_ESCAPE);
         Answer {
             picked: touch.picked,
-            closes: ui.accept && leaves,
+            closes: !ui.has_keys || ui.accept && leaves,
         }
     }
 
@@ -123,7 +123,7 @@ impl Menu {
         let outside = ui.input.clicked() && !touch.popup.contains(ui.input.mouse());
         Answer {
             picked: touch.picked,
-            closes: ui.accept && (outside || ui.input.pressed(Key::KEY_ESCAPE)),
+            closes: !ui.has_keys || ui.accept && (outside || ui.input.pressed(Key::KEY_ESCAPE)),
         }
     }
 

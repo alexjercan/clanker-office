@@ -45,7 +45,8 @@ impl Ui {
         let tail = self.paper_tail();
         let bottom = self.height - MARGIN;
         let foot = anchor.bottom() as i32;
-        let above = anchor.y as i32 - tail - MARGIN;
+        let top = self.top + MARGIN;
+        let above = anchor.y as i32 - tail - top;
         let below = bottom - foot - tail;
         let y = if above >= height || above >= below {
             anchor.y as i32 - tail - height
@@ -55,7 +56,7 @@ impl Ui {
         let x = (anchor.x + anchor.width / 2.0) as i32 - width / 2;
         Rect::at(
             x.min(self.width - MARGIN - width).max(MARGIN),
-            y.min(bottom - height).max(MARGIN),
+            y.min(bottom - height).max(top),
             width,
             height,
         )

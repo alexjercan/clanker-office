@@ -3,7 +3,7 @@
 use office_core::utilization::{DiskUsage, ProcessOwner, ProcessUsage, UtilizationView};
 
 use super::canvas::{Color, Rect};
-use super::command::{is_low, is_narrow, scaled};
+use super::command::{is_narrow, scaled};
 use super::computer::Place;
 use super::controls::{ButtonKind, ListState, Scroll};
 use super::prop::Frame;
@@ -155,6 +155,14 @@ fn low_height(ui: &Ui) -> i32 {
     let step = (ui.border / 2).max(1);
     let parts = DISK_PARTS.len() as i32;
     (METERS + 1) * (ui.line + 3 * step) + parts * (ui.line - step)
+}
+
+/// The height of the left side with each bar below its name.
+fn high_height(ui: &Ui) -> i32 {
+    const ROWS: i32 = 5;
+    let step = (ui.border / 2).max(1);
+    let parts = DISK_PARTS.len() as i32;
+    ROWS * (2 * ui.line + 8 * step) + 5 * step + parts * ui.line
 }
 
 /// A text that ends at the right end of an area.
@@ -363,8 +371,7 @@ impl Utilization {
             (LEFT_PERCENT, VALUE_COLUMNS)
         };
         let width = (body.width * percent / 100.0).trunc();
-        let low = is_low(ui, body);
-        // Only a low window can be too low.
+        let low = body.height < high_height(ui) as f32;
         let content = if low { low_height(ui) } else { 0 };
         let area = Rect { width, ..body };
         let left = ui.pane(area, content, &mut self.scroll);

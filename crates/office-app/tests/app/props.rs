@@ -70,7 +70,7 @@ impl Desktop {
 }
 
 #[test]
-fn a_window_closes_in_three_ways() {
+fn a_window_closes_in_two_ways() {
     let mut desktop = Desktop::new(&[ada_bob()]);
     for kind in [
         PropKind::Whiteboard,
@@ -84,21 +84,7 @@ fn a_window_closes_in_three_ways() {
         desktop.open(&kind);
         desktop.press("X", "");
         assert!(!desktop.has_window(), "{kind:?}");
-        // The room does not get the click outside, so the computer does not open.
-        // The whiteboard covers the desk.
-        if kind != PropKind::Whiteboard {
-            desktop.open(&kind);
-            desktop.click_at(desktop.prop(&PropKind::Desk(Desk::new(7).unwrap())));
-            assert!(
-                !desktop.has_window() && desktop.desk().is_none(),
-                "{kind:?}"
-            );
-        }
     }
-    // A click that closes a bubble opens nothing.
-    desktop.click_worker(1);
-    desktop.click_at(desktop.prop(&PropKind::Whiteboard));
-    assert!(desktop.app.bubble().is_none() && !desktop.has_window());
 }
 
 #[test]

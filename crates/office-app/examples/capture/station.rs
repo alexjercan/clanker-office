@@ -51,6 +51,7 @@ fn command(stage: &mut Stage) {
 
 fn failed(stage: &mut Stage) {
     rack(stage);
+    stage.scroll(COMMAND, COMMAND, "Build Release");
     stage.steps.push(Step::Choose(COMMAND, "Build Release"));
 }
 
@@ -77,6 +78,7 @@ fn list(stage: &mut Stage) {
 
 fn delete(stage: &mut Stage) {
     rack(stage);
+    stage.scroll(COMMAND, COMMAND, "Run Check");
     stage.steps.push(Step::Choose(COMMAND, "Run Check"));
     stage.press("Edit");
     stage.press("Delete...");

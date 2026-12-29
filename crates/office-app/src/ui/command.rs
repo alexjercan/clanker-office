@@ -57,6 +57,8 @@ const TIMEOUTS: [Option<u32>; 5] = [
 /// The widths of the first three boxes of the last row.
 const WIDE: [i32; 3] = [84, 45, 76];
 const NARROW: [i32; 3] = [76, 33, 60];
+/// With less width, the choices are close together in a high window too.
+const TIGHT: i32 = 320;
 
 pub const fn load_label(load: JobLoad) -> &'static str {
     match load {
@@ -354,6 +356,8 @@ impl Form {
         label: f32,
         low: bool,
     ) -> Option<(Menu, Rect)> {
+        // The timeout has the rest of the row.
+        let low = low || area.width < scaled(ui, TIGHT);
         let widths = if low { NARROW } else { WIDE };
         let gap = scaled(ui, if low { GAP } else { GAP + 2 });
         let muted = ui.theme.muted;

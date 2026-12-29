@@ -132,20 +132,15 @@ fn a_bad_saved_setting_opens_the_clock() {
 }
 
 #[test]
-fn a_click_outside_opens_nothing_behind() {
+fn the_settings_stay_beside_the_other_windows() {
     let mut desktop = Desktop::new(&[alpha()]);
-    let desk = Point::new(80.0, 145.0);
     desktop.open(&CLOCK);
-    desktop.click_at(desk);
-    assert!(desktop.app.clock().is_none() && desktop.app.computer().is_none());
-    desktop.click_at(desk);
-    assert!(desktop.app.computer().is_some());
-    desktop.click_at(Point::new(432.0, 3.0));
-    assert!(desktop.app.clock().is_none() && desktop.app.computer().is_none());
-    desktop.open(&CLOCK);
-    desktop.click_at(desktop.prop(&PropKind::Whiteboard));
+    desktop.click_at(desktop.room(Point::new(80.0, 145.0)));
+    desktop.open(&PropKind::Whiteboard);
     desktop.click_at(FLOOR);
-    assert!(!desktop.has_window());
+    let titles = ["Office Settings", "Boss", "Whiteboard"];
+    assert_eq!(desktop.app.windows(), titles);
+    assert_eq!(desktop.app.focus(), None);
 }
 
 #[test]
@@ -199,8 +194,6 @@ fn an_account_shows_its_limits_or_its_problem() {
         offline,
     ]);
     desktop.open_page("Accounts");
-    desktop.size = (960, 760);
-    desktop.frame();
     desktop.sees(&[
         "Signed in",
         "25%",
@@ -270,8 +263,6 @@ fn the_speech_service_is_checked_before_it_is_saved() {
 fn a_new_model_is_in_the_form_for_a_new_agent() {
     let mut desktop = Desktop::new(&[floor(1, PROJECT, &[])]);
     desktop.open_page("Models");
-    desktop.size = (960, 760);
-    desktop.frame();
     desktop.press("Harness", "");
     desktop.press("Pi", "");
     desktop.fill("Model ID", "no-provider");
@@ -287,8 +278,6 @@ fn a_new_model_is_in_the_form_for_a_new_agent() {
     desktop.sees(&["Model added.", "Office Test", "test-office-model"]);
     desktop.press("Add model", "");
     assert!(!desktop.shows("Model added."), "the form is empty again");
-    desktop.size = (960, 512);
-    desktop.frame();
     desktop.close_clock();
 
     desktop.key(Key::KEY_ONE);

@@ -27,6 +27,7 @@ mod settings;
 mod station;
 mod tickets;
 mod whiteboard;
+mod windows;
 mod work;
 
 use std::error::Error;
@@ -80,6 +81,7 @@ use crate::settings::{SETTINGS_ERRORS, SETTINGS_SCENES};
 use crate::station::STATION_SCENES;
 use crate::tickets::{TICKET_ROOMS, TICKET_SCENES};
 use crate::whiteboard::{TAG_SCENES, WHITEBOARD_SCENES};
+use crate::windows::WINDOW_SCENES;
 use crate::work::WORK_SCENES;
 
 const FIT: &str = "--fit";
@@ -96,6 +98,7 @@ const SETTLE: f32 = 1.0;
 const SHORT_FRAME: f32 = 0.05;
 /// More pages than each conversation of the scenes has.
 const MAX_PAGES: usize = 20;
+const MAX_ROWS: usize = 100;
 const PICTURE_PAUSE: Duration = Duration::from_millis(5);
 /// The search for the time of a reference picture.
 const FIT_SECONDS: f64 = 16.0;
@@ -512,6 +515,7 @@ impl<'a> Shot<'a> {
                     }
                 }
                 Step::Hold(x, y) => {
+                    self.frame(studio, self.time, settle);
                     self.load(studio, self.time);
                     button_down = true;
                     self.app.ui.input.add(Poll {
@@ -549,6 +553,7 @@ impl<'a> Shot<'a> {
                 Step::Show(page) => self.app.show(page()),
                 Step::Wait(seconds) => self.time += seconds,
                 Step::Reveal(name) => self.reveal(studio, name),
+                Step::Scroll(over, name, item) => self.scroll(studio, over, name, item),
                 Step::Wheel(wheel) => self.app.ui.input.add(Poll {
                     mouse: self.app.ui.input.pointer(),
                     wheel,
@@ -569,6 +574,9 @@ impl<'a> Shot<'a> {
                     button_down,
                     ..Poll::default()
                 }),
+                Step::Chord(key, modifiers) => {
+                    self.app.ui.input.push(Event::Key { key, modifiers });
+                }
                 Step::Key(key) => self.app.ui.input.push(Event::Key { key, modifiers }),
                 Step::Folder => {
                     let files = self.stage.files.as_ref().expect("the scene has files");
@@ -641,6 +649,26 @@ impl<'a> Shot<'a> {
         });
         let modifiers = Modifiers::default();
         self.app.ui.input.push(Event::Click { at, modifiers });
+    }
+
+    fn scroll(&mut self, studio: &mut Studio, over: &str, name: &str, item: &str) {
+        self.frame(studio, self.time, SETTLE);
+        let mouse = self.control(over, None);
+        let is_it =
+            |control: &Control| control.name == name && (item.is_empty() || control.item == item);
+        for _ in 0..MAX_ROWS {
+            if self.app.ui.controls.iter().any(is_it) {
+                return;
+            }
+            let wheel = -1.0;
+            self.app.ui.input.add(Poll {
+                mouse,
+                wheel,
+                ..Poll::default()
+            });
+            self.frame(studio, self.time, SETTLE);
+        }
+        panic!("{}: there is no {name} {item:?}", self.scene.name);
     }
 
     fn reveal(&mut self, studio: &mut Studio, name: &str) {
@@ -801,6 +829,7 @@ fn all_scenes() -> impl Iterator<Item = &'static Scene> {
         .chain(FEEDBACK_SCENES)
         .chain(STATION_SCENES)
         .chain(COMPACT_SCENES)
+        .chain(WINDOW_SCENES)
         .chain(WORK_SCENES)
         .chain(DEPTH_SCENES)
         .chain(FLOOR_SCENES)
@@ -858,6 +887,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .chain(FEEDBACK_SCENES)
             .chain(STATION_SCENES)
             .chain(COMPACT_SCENES)
+            .chain(WINDOW_SCENES)
             // The rack of version 1 has no commands.
             .chain(RACK_SCENES)
             .chain(WORK_SCENES)

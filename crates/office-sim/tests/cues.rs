@@ -19,22 +19,23 @@ const TYPE_PAUSE: f32 = 20.0;
 #[test]
 fn one_sound_of_the_windows_in_a_frame() {
     let none = OpenWindows::default();
-    let desk = OpenWindows {
-        desk: Some(2),
-        ..none
+    let open = |windows: &[(u32, Option<u8>)]| OpenWindows {
+        windows: windows.to_vec(),
+        ..OpenWindows::default()
     };
+    let desk = open(&[(1, Some(2))]);
     let (first, second) = (Area::new(0, 0, 10, 10), Area::new(20, 0, 10, 10));
     let mut cues = WindowCues::default();
     let mut x = 0.0;
     let at = |x: f32, pressed: bool| Pointer { x, y: 0.0, pressed };
-    assert_eq!(cues.finish(desk, at(x, false)), None); // Open before the start.
-    assert_eq!(cues.finish(none, at(x, false)), Some(Cue::UiClose));
-    assert_eq!(cues.finish(none, at(x, true)), None); // A click on nothing.
+    assert_eq!(cues.finish(desk.clone(), at(x, false)), None); // Open before the start.
+    assert_eq!(cues.finish(none.clone(), at(x, false)), Some(Cue::UiClose));
+    assert_eq!(cues.finish(none.clone(), at(x, true)), None); // A click on nothing.
 
     // Hover: once for each control, and only if the mouse moved.
     cues.point(first);
-    assert_eq!(cues.finish(none, at(x, false)), None);
-    assert_eq!(cues.finish(none, at(x, false)), None);
+    assert_eq!(cues.finish(none.clone(), at(x, false)), None);
+    assert_eq!(cues.finish(none.clone(), at(x, false)), None);
     for (control, cue) in [
         (first, Some(Cue::UiHover)),
         (first, None),
@@ -42,58 +43,55 @@ fn one_sound_of_the_windows_in_a_frame() {
     ] {
         x += 1.0;
         cues.point(control);
-        assert_eq!(cues.finish(none, at(x, false)), cue);
+        assert_eq!(cues.finish(none.clone(), at(x, false)), cue);
     }
     cues.point(second);
-    assert_eq!(cues.finish(none, at(x, true)), Some(Cue::UiClick));
+    assert_eq!(cues.finish(none.clone(), at(x, true)), Some(Cue::UiClick));
 
     // The most important one.
     cues.point(second);
-    assert_eq!(cues.finish(desk, at(x, true)), Some(Cue::UiOpen));
+    assert_eq!(cues.finish(desk.clone(), at(x, true)), Some(Cue::UiOpen));
     for (open, cue) in [
-        (
-            OpenWindows {
-                desk: Some(3),
-                ..none
-            },
-            Cue::UiOpen,
-        ),
-        (
-            OpenWindows {
-                bubble: Some(id(7)),
-                ..none
-            },
-            Cue::UiOpen,
-        ),
+        // The same window shows another computer, and then the page behind it.
+        (open(&[(1, Some(3))]), Cue::UiOpen),
+        (open(&[(1, None)]), Cue::UiClose),
+        (open(&[(1, None), (2, None)]), Cue::UiOpen),
+        (open(&[(2, None)]), Cue::UiClose),
         (
             OpenWindows {
                 clock: true,
-                ..none
+                ..open(&[(3, None)])
             },
             Cue::ClockTick,
         ),
         (
             OpenWindows {
                 directory: true,
-                ..none
+                ..OpenWindows::default()
             },
             Cue::DoorOpen,
         ),
-        (OpenWindows { prop: true, ..none }, Cue::UiOpen),
-        (none, Cue::UiClose),
+        (
+            OpenWindows {
+                over_all: true,
+                ..OpenWindows::default()
+            },
+            Cue::UiOpen,
+        ),
+        (none.clone(), Cue::UiClose),
     ] {
         assert_eq!(cues.finish(open, at(x, true)), Some(cue));
     }
     cues.point(second);
     cues.send();
-    assert_eq!(cues.finish(none, at(x, true)), Some(Cue::UiSend));
-    assert_eq!(cues.finish(none, at(x, false)), None);
+    assert_eq!(cues.finish(none.clone(), at(x, true)), Some(Cue::UiSend));
+    assert_eq!(cues.finish(none.clone(), at(x, false)), None);
 
     // An error sounds when it appears, not while it stays.
     cues.send();
     cues.error("Bad");
     cues.error("");
-    assert_eq!(cues.finish(none, at(x, true)), Some(Cue::UiError));
+    assert_eq!(cues.finish(none.clone(), at(x, true)), Some(Cue::UiError));
     for (text, cue) in [
         ("Bad", None),
         ("Worse", Some(Cue::UiError)),
@@ -101,7 +99,7 @@ fn one_sound_of_the_windows_in_a_frame() {
         ("Worse", Some(Cue::UiError)),
     ] {
         cues.error(text);
-        assert_eq!(cues.finish(none, at(x, false)), cue);
+        assert_eq!(cues.finish(none.clone(), at(x, false)), cue);
     }
 }
 

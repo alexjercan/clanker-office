@@ -321,7 +321,7 @@ fn close_goes_to_the_room_from_each_depth() {
     let floor = linked();
     let mut desktop = Desktop::new(&[floor.clone(), self::floor(2, "/projects/beta", &["Mira"])]);
     for depth in 1..4 {
-        for by_button in [true, false] {
+        {
             desktop.open_mail();
             let steps = [
                 (TICKET, "#1"),
@@ -331,11 +331,7 @@ fn close_goes_to_the_room_from_each_depth() {
             for (control, item) in steps.into_iter().take(depth) {
                 desktop.press(control, item);
             }
-            if by_button {
-                desktop.press("X", "");
-            } else {
-                desktop.click_at(OUTSIDE);
-            }
+            desktop.press("X", "");
             assert_eq!(page(&desktop), "room", "{depth}");
             // The next window has no way back.
             desktop.open_ticket("Export");
@@ -349,8 +345,14 @@ fn close_goes_to_the_room_from_each_depth() {
     desktop.app.visit(floor_id(2));
     desktop.frame();
     assert_eq!(page(&desktop), "room");
+    // The windows of a floor wait for the user.
     desktop.app.visit(floor_id(1));
     desktop.frame();
+    assert_eq!(
+        (page(&desktop), backs(&desktop)),
+        ("tickets", vec![TO_MAIL])
+    );
+    desktop.press("X", "");
     desktop.open_mail();
     assert!(backs(&desktop).is_empty());
 }
@@ -610,16 +612,10 @@ fn the_chat_goes_back_to_its_ticket() {
     desktop.press("Reports to", "");
     desktop.key(Key::KEY_ESCAPE);
     assert_eq!(page(&desktop), "chat");
-    for by_button in [true, false] {
-        if by_button {
-            desktop.press("X", "");
-        } else {
-            desktop.click_at(OUTSIDE);
-        }
-        assert_eq!(page(&desktop), "room");
-        desktop.open_ticket("Export");
-        open(&mut desktop);
-    }
+    desktop.press("X", "");
+    assert_eq!(page(&desktop), "room");
+    desktop.open_ticket("Export");
+    open(&mut desktop);
     // The agent left.
     floor.change(|view| drop(view.agents.remove(0)));
     desktop.frame();
@@ -644,7 +640,7 @@ fn the_buttons_fit_in_a_small_window() {
     desktop.frame();
     desktop.press(TODO, "Write the export");
     desktop.press("Show ticket", "");
-    let row = [TO_WHITEBOARD, "New ticket", "Hide done", "Goes to", "X"];
+    let row = [TO_WHITEBOARD, "New ticket", "Hide done", "Goes to"];
     let row = row.map(|name| desktop.control(name, "").unwrap());
     for pair in row.windows(2) {
         assert!(pair[0].right() <= pair[1].x, "{pair:?}");

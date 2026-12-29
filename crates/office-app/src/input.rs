@@ -131,6 +131,16 @@ pub struct HiddenPointer {
     wheel: Wheel,
 }
 
+/// See `Input::hide_keys`.
+#[derive(Debug)]
+pub struct HiddenKeys {
+    keys: Vec<Key>,
+    text: VecDeque<char>,
+    repeats: Vec<Key>,
+    back: bool,
+    files: Vec<PathBuf>,
+}
+
 /// See `Input::hide`.
 #[derive(Debug)]
 pub struct Hidden {
@@ -466,6 +476,12 @@ impl Input {
         self.modifiers().is_control()
     }
 
+    /// Alt for a shortcut. Ctrl+Alt can be AltGr.
+    pub fn alt(&self) -> bool {
+        let modifiers = self.modifiers();
+        modifiers.alt && !modifiers.control
+    }
+
     pub fn has_modifier(&self) -> bool {
         let modifiers = self.modifiers();
         modifiers.control || modifiers.alt || modifiers.logo
@@ -516,6 +532,27 @@ impl Input {
         self.frame.click = pointer.click;
         self.frame.release = pointer.release;
         self.frame.wheel = pointer.wheel;
+    }
+
+    /// Another window has the keyboard, the back button of the mouse, and the files of a drop.
+    pub fn hide_keys(&mut self) -> HiddenKeys {
+        let frame = &mut self.frame;
+        HiddenKeys {
+            keys: std::mem::take(&mut frame.keys),
+            text: std::mem::take(&mut frame.text),
+            repeats: std::mem::take(&mut frame.repeats),
+            back: std::mem::take(&mut frame.back),
+            files: std::mem::take(&mut frame.files),
+        }
+    }
+
+    pub fn show_keys(&mut self, hidden: HiddenKeys) {
+        let frame = &mut self.frame;
+        frame.keys = hidden.keys;
+        frame.text = hidden.text;
+        frame.repeats = hidden.repeats;
+        frame.back = hidden.back;
+        frame.files = hidden.files;
     }
 
     /// A window in front gets all input of this frame. The windows behind it see none.

@@ -461,6 +461,8 @@ fn the_history_tells_what_happened_with_chips_that_open() {
         ],
     );
     let mut desktop = open(&floor, "Paint the wall");
+    desktop.size = (960, 680);
+    desktop.frame();
     desktop.press("History", "");
     // The end is visible first.
     desktop.sees(&["12:13", "You approved the work"]);

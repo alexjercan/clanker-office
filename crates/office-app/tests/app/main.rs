@@ -24,6 +24,7 @@ mod settings;
 mod station;
 mod tickets;
 mod whiteboard;
+mod windows;
 mod work;
 
 use std::sync::Arc;
@@ -32,7 +33,7 @@ use office_app::assets::Sheet;
 use office_app::input::Key;
 use office_app::ui::canvas::{Draw, Picture, Point};
 use office_core::agent::{Away, AwayReason, Desk, ProcessState, TurnState};
-use office_core::api::{Command, FloorApi};
+use office_core::api::{Command, FloorApi, SettingsApi};
 use office_core::event::Activity;
 use office_core::ids::QuestionId;
 use office_core::machine::{Bay, MachinesView, Skin, Sprite};
@@ -106,7 +107,7 @@ fn the_bubble_sends_text_and_keeps_a_draft() {
     desktop.sees(&["Hello office", "pi turn 1: hello"]);
 
     desktop.write("Unsent words");
-    desktop.click_at(FLOOR);
+    desktop.key(Key::KEY_ESCAPE);
     assert!(desktop.app.bubble().is_none());
     assert_eq!(floor.draft(agent_id(1)), "Unsent words");
     desktop.click_worker(1);
@@ -121,10 +122,11 @@ fn the_bubble_sends_text_and_keeps_a_draft() {
     assert_eq!(desktop.problem(), None);
     floor.take_commands();
 
-    // A second click on the agent closes the bubble, and Escape does too.
+    // A second click on the agent gives the keyboard to the bubble again.
+    desktop.click_at(FLOOR);
+    assert_eq!(desktop.app.focus(), None);
     desktop.click_worker(1);
-    assert!(desktop.app.bubble().is_none());
-    desktop.click_worker(1);
+    assert_eq!(desktop.app.focus().as_deref(), Some("Boss"));
     desktop.key(Key::KEY_ESCAPE);
     assert!(desktop.app.bubble().is_none());
 }
@@ -275,9 +277,13 @@ fn only_enter_sends_a_dictation() {
         [prompt("Typed hello world again now")]
     );
 
-    // Closing the bubble ends the recording.
+    // Escape stops the recording first, and then it closes the bubble.
     desktop.click("Mic");
     desktop.key(Key::KEY_ESCAPE);
+    assert!(desktop.app.bubble().is_some() && !desktop.settings.dictation().recording);
+    desktop.settings.finish();
+    desktop.key(Key::KEY_ESCAPE);
+    assert!(desktop.app.bubble().is_none());
     desktop.click_worker(1);
     desktop.sees(&["Mic"]);
 }
@@ -326,7 +332,8 @@ fn tooltips_tell_the_state_of_the_room() {
     desktop.point(desktop.prop(&PropKind::Desk(Desk::new(8).unwrap())));
     desktop.sees(&["Desk 8", "Free"]);
     let area = desktop.worker(1, 2).area();
-    desktop.point(Point::new((area.x + 16) as f32, (area.y + 20) as f32));
+    let at = Point::new((area.x + 16) as f32, (area.y + 20) as f32);
+    desktop.point(desktop.room(at));
     desktop.sees(&["Helper", "Idle", "Reports to Boss", "pi, test/gpt, minimal"]);
 
     let titles: Vec<String> = (1..=14).map(|number| format!("Chair {number}")).collect();
@@ -345,7 +352,7 @@ fn tooltips_tell_the_state_of_the_room() {
         "#1 In progress: Boss, Paint the wall",
         "+5 more",
     ]);
-    desktop.point(Point::new(80.0, 145.0));
+    desktop.point(desktop.room(Point::new(80.0, 145.0)));
     desktop.sees(&["Desk 1: Boss", "Works on #1 Paint the wall"]);
 }
 
@@ -378,7 +385,7 @@ fn each_thing_of_each_room_has_a_name() {
                 PropKind::Picture(_) => "Picture",
                 PropKind::Partition(_) => {
                     if let Some((x, y)) = place(prop) {
-                        desktop.point(Point::new(x, y));
+                        desktop.point(desktop.room(Point::new(x, y)));
                         assert!(!desktop.shows("Wall"), "floor {number}");
                     }
                     continue;
@@ -386,7 +393,7 @@ fn each_thing_of_each_room_has_a_name() {
                 _ => continue,
             };
             let (x, y) = place(prop).unwrap_or_else(|| panic!("floor {number}: {prop:?}"));
-            desktop.point(Point::new(x, y));
+            desktop.point(desktop.room(Point::new(x, y)));
             desktop.sees(&[name]);
         }
     }
@@ -465,6 +472,7 @@ fn an_employee_is_between_the_two_rows_of_a_machine() {
         });
     });
     let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+    desktop.size = (960, 512);
     let sim = desktop.app.sim_mut().unwrap();
     let info = sim.worker(agent_id(1)).unwrap().info.clone();
     let spot = sim.map().spots(Zone::Bay(bay))[1];

@@ -16,34 +16,34 @@ use crate::printer::{copy_path, stored};
 use crate::screen::*;
 use crate::world::*;
 
-pub const NEW_TICKET: (u32, u32) = (174, 38);
-const HIDE_DONE: (u32, u32) = (249, 38);
-const GOES_TO: (u32, u32) = (717, 38);
+pub const NEW_TICKET: (u32, u32) = (451, 217);
+const HIDE_DONE: (u32, u32) = (526, 217);
+const GOES_TO: (u32, u32) = (861, 217);
 /// The rows of the open selector.
-const FIRST_HANDLER: (u32, u32) = (700, 64);
+const FIRST_HANDLER: (u32, u32) = (840, 243);
 const HANDLER_STEP: u32 = 23;
 /// The tabs. A finished one is wider.
-const X_NEW: (u32, u32) = (492, 96);
-const X_PLANNING: (u32, u32) = (568, 96);
-pub const DESCRIPTION: (u32, u32) = (650, 300);
-const WRITE: (u32, u32) = (741, 125);
-const PREVIEW: (u32, u32) = (794, 125);
+const X_NEW: (u32, u32) = (695, 275);
+const X_PLANNING: (u32, u32) = (770, 275);
+pub const DESCRIPTION: (u32, u32) = (808, 353);
+const WRITE: (u32, u32) = (861, 283);
+const PREVIEW: (u32, u32) = (915, 283);
 /// The buttons at the bottom.
-pub const LEFT_BUTTON: (u32, u32) = (500, 421);
-pub const RIGHT_BUTTON: (u32, u32) = (803, 421);
+pub const LEFT_BUTTON: (u32, u32) = (700, 454);
+pub const RIGHT_BUTTON: (u32, u32) = (924, 454);
 /// Beside the reply.
-pub const TRY_AGAIN: (u32, u32) = (740, 421);
+pub const TRY_AGAIN: (u32, u32) = (861, 454);
 /// The end of "Delete...". Only a saved ticket or mail has it. The "Cancel" of a form is shorter.
-const DELETE: (u32, u32) = (528, 421);
-const KEEP: (u32, u32) = (720, 421);
-/// The first chip, and the button after one chip.
-pub const FIRST_CHIP: (u32, u32) = (520, 390);
-const ATTACH: (u32, u32) = (640, 390);
-const PATH: (u32, u32) = (700, 69);
-const FIRST_ENTRY: (u32, u32) = (600, 98);
+const DELETE: (u32, u32) = (730, 454);
+const KEEP: (u32, u32) = (840, 454);
+/// The first chip, and the button before the chips.
+const FIRST_CHIP: (u32, u32) = (780, 423);
+const ATTACH: (u32, u32) = (707, 423);
+const PATH: (u32, u32) = (853, 248);
+const FIRST_ENTRY: (u32, u32) = (808, 279);
 /// The right part of the window.
-pub const PANE: ((usize, usize), (usize, usize)) = ((470, 60), (350, 380));
-const LIST: ((usize, usize), (usize, usize)) = ((140, 60), (320, 380));
+pub const PANE: ((usize, usize), (usize, usize)) = ((680, 240), (262, 220));
+const LIST: ((usize, usize), (usize, usize)) = ((418, 240), (240, 220));
 
 pub fn list(world: &World) -> TicketList {
     let data = fs::read(world.state(&world.project()).join(TICKETS_FILE));
@@ -376,11 +376,11 @@ fn the_user_changes_repeats_and_deletes_tickets() {
     sleep(MOMENT);
     screen.save("tickets-small");
     // The same buttons at their new places.
-    screen.click((70, 34));
+    screen.click((44, 47));
     screen.write("Small");
     sleep(MOMENT);
     screen.save("tickets-small-form");
-    screen.click((565, 269));
+    screen.click((614, 312));
     wait_ticket(&world, 3, "the small window makes a ticket", |ticket| {
         ticket.title == "Small"
     });

@@ -181,6 +181,11 @@ impl Files {
             || std::mem::take(&mut self.view.is_open)
     }
 
+    /// The user does not see the window any more.
+    pub fn pause_sound(&mut self) {
+        self.view.player.pause();
+    }
+
     pub fn close_image(&mut self) -> bool {
         self.view.image.take().is_some()
     }

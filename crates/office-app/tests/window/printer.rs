@@ -14,16 +14,18 @@ use serde_json::json;
 
 use crate::drop::drop_files;
 use crate::screen::*;
-use crate::tickets::{self, FIRST_CHIP, PANE, changes, image_size, png, wait_ticket};
+use crate::tickets::{self, PANE, changes, image_size, png, wait_ticket};
 use crate::world::*;
 
-const PREVIEW: (u32, u32) = (650, 250);
-const FIRST_USE: (u32, u32) = (532, 109);
+const PREVIEW: (u32, u32) = (810, 370);
+const FIRST_USE: (u32, u32) = (733, 288);
+/// The image in the text of a ticket. In the printer, this place is in the preview.
+const TICKET_IMAGE: (u32, u32) = (714, 346);
 /// The buttons of a file that no ticket uses.
-const DELETE: (u32, u32) = (511, 421);
-const KEEP: (u32, u32) = (761, 421);
-const OPEN: (u32, u32) = (803, 421);
-const YES_DELETE: (u32, u32) = (784, 421);
+const DELETE: (u32, u32) = (712, 454);
+const KEEP: (u32, u32) = (882, 454);
+const OPEN: (u32, u32) = (924, 454);
+const YES_DELETE: (u32, u32) = (903, 454);
 
 pub fn stored(world: &World) -> FileList {
     let data = fs::read(world.state(&world.project()).join(PRINTER_FILE));
@@ -148,12 +150,12 @@ fn a_file_of_a_ticket_stays_as_long_as_the_ticket() {
     assert!(screen.area(PANE.0, PANE.1) == printer, "the same page");
     changes(&screen, PANE, || screen.click(FIRST_USE));
     screen.save("printer-to-ticket");
-    changes(&screen, PANE, || screen.click((FIRST_CHIP.0, 180)));
+    changes(&screen, PANE, || screen.click(TICKET_IMAGE));
     screen.save("ticket-to-printer");
     assert!(screen.area(PANE.0, PANE.1) == printer, "the same page");
     changes(&screen, PANE, || screen.click(FIRST_USE));
     // The pointer must not be over the link.
-    screen.send(&[screen.moves_to((FIRST_CHIP.0, 180))]);
+    screen.send(&[screen.moves_to(TICKET_IMAGE)]);
     changes(&screen, PANE, || screen.xdo(&["click", BACK]));
     screen.save("printer-back");
     assert!(

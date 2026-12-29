@@ -232,6 +232,7 @@ fn answered(stage: &mut Stage) {
 fn archived(stage: &mut Stage) {
     window(stage);
     stage.press("Show archived");
+    stage.scroll(MAIL, MAIL, FONT);
     stage.choose(MAIL, FONT);
 }
 
@@ -544,6 +545,7 @@ fn external(stage: &mut Stage) {
 
 fn external_file(stage: &mut Stage) {
     external(stage);
+    stage.scroll("Messages", "Attachment", "test.log");
     stage.choose("Attachment", "test.log");
 }
 

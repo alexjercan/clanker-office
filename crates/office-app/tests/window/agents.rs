@@ -20,11 +20,11 @@ fn a_message_in_the_bubble_gets_a_reply() {
 
     screen.click(BOSS);
     screen.wait_bubble(true);
-    // The first click outside closes the bubble. The next one on the agent opens it with the draft.
+    // The next click on the agent opens the bubble with the draft.
     screen.write("Hello ");
     // This key makes a picture in the current folder in a normal Raylib program.
     screen.key("F12");
-    screen.click(FLOOR);
+    screen.key("Escape");
     screen.wait_bubble(false);
     screen.click(BOSS);
     screen.wait_bubble(true);

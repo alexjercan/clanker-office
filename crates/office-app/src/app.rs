@@ -24,21 +24,22 @@ use crate::start::{Decision, Opening};
 use crate::ticket_printer::{Look, TicketPrinter};
 use crate::ui::approval::{Approval, needs_answer};
 use crate::ui::banner::Banner;
-use crate::ui::bubble::{Bubble, Place};
+use crate::ui::bubble::Bubble;
 use crate::ui::canvas::Rect;
 use crate::ui::clock::Clock;
-use crate::ui::computer::{self, Computer, Seat};
+use crate::ui::computer::{Computer, Place};
 use crate::ui::directory::{Choice, Directory};
 use crate::ui::feedback::Feedback;
 use crate::ui::inspector::Inspector;
 use crate::ui::jobs::Jobs;
 use crate::ui::notice::Notices;
-use crate::ui::prop::{Memory, Next, Page, Prop};
-use crate::ui::settings::{self, Settings};
+use crate::ui::prop::{Memory, Page, PageKind, Prop};
+use crate::ui::settings::Settings;
 use crate::ui::toast::Toasts;
 use crate::ui::tooltip::{Facts, Tooltip};
 use crate::ui::utilization::Utilization;
 use crate::ui::{Screen, Ui};
+use crate::windows::{Scene, Windows};
 
 const TITLE: &str = "Office";
 /// Seconds after Ctrl+Space in which S opens the Building Directory.
@@ -56,14 +57,11 @@ struct Floor {
     tickets: TicketPrinter,
     mailbox: Mailbox,
     plates: Nameplates,
-    bubble: Option<Bubble>,
-    /// In front of the window that opened it.
-    computer: Option<Computer>,
-    approval: Option<Approval>,
-    prop: Option<Prop>,
+    /// They stay open while the user visits another floor.
+    windows: Windows,
     memory: Memory,
-    /// The window of the clock on the wall.
-    clock: Option<Settings>,
+    /// In front of the windows.
+    approval: Option<Approval>,
     /// In front of all other windows of the floor.
     feedback: Option<Feedback>,
     /// The user wants to answer later. The hashes tell what these machines asked for.
@@ -83,23 +81,22 @@ impl Floor {
             tickets: TicketPrinter::default(),
             mailbox: Mailbox::default(),
             plates: Nameplates::default(),
-            bubble: None,
-            computer: None,
-            approval: None,
-            prop: None,
+            windows: Windows::default(),
             memory: Memory::default(),
-            clock: None,
+            approval: None,
             feedback: None,
             postponed: Vec::new(),
         }
     }
 
-    fn has_window(&self) -> bool {
-        self.computer.is_some()
-            || self.approval.is_some()
-            || self.prop.is_some()
-            || self.clock.is_some()
-            || self.feedback.is_some()
+    /// A window over all others has the input.
+    fn is_covered(&self) -> bool {
+        self.approval.is_some() || self.feedback.is_some()
+    }
+
+    /// The user is in the room, and not in a window.
+    fn is_free(&self) -> bool {
+        !self.is_covered() && !self.windows.has_focus()
     }
 
     fn agent(&self, id: AgentId) -> Option<&AgentView> {
@@ -134,7 +131,7 @@ impl Floor {
         }
         if call == Some(Gathering::Break) {
             // There is nothing to read, so show the room.
-            self.prop = None;
+            self.windows.close_page(PageKind::CoffeeTable);
         }
         self.sim.update(seconds);
         if call.is_some() {
@@ -162,34 +159,9 @@ impl Floor {
         cues
     }
 
-    /// The window that the user sees, and not the one behind a computer.
-    fn open_prop(&self) -> Option<&Prop> {
-        self.prop.as_ref().filter(|_| self.computer.is_none())
-    }
-
-    /// The bug report stays, because its text is saved nowhere.
-    fn close_windows(&mut self, settings: &dyn SettingsApi) {
-        if let Some(mut bubble) = self.bubble.take() {
-            bubble.chat.close(settings);
-        }
-        if let Some(mut computer) = self.computer.take() {
-            computer.close(settings);
-        }
-        self.prop = None;
-        self.approval = None;
-        self.clock = None;
-        self.sim.hold_toast(None);
-    }
-
-    /// Another window opens over the windows of the floor. A recording in one of them ends.
-    fn cover(&mut self, ui: &mut Ui, settings: &dyn SettingsApi) {
-        if let Some(bubble) = &mut self.bubble {
-            bubble.chat.close(settings);
-        }
-        if let Some(computer) = &mut self.computer {
-            computer.close(settings);
-        }
-        ui.microphone.cancel(settings);
+    /// Another window opens over all windows. A recording ends, and its last text still arrives.
+    fn cover(ui: &mut Ui, settings: &dyn SettingsApi) {
+        ui.microphone.stop(settings);
         ui.selection.clear();
     }
 
@@ -197,13 +169,13 @@ impl Floor {
         if self.feedback.is_some() {
             return;
         }
-        self.cover(ui, settings);
+        Self::cover(ui, settings);
         self.feedback = Some(Feedback::open(ui));
     }
 
-    /// A new machine asks the user, but only if nothing else is open.
+    /// A new machine asks the user, but only if the user is in the room.
     fn ask_for_machines(&mut self) {
-        if self.has_window() || self.bubble.is_some() {
+        if !self.is_free() {
             return;
         }
         let waits = |machine: &&MachineView| {
@@ -240,43 +212,35 @@ impl Floor {
         match machines.find(|other| other.id == machine) {
             Some(other) if needs_answer(other) => self.approval = Some(Approval::open(machine)),
             Some(other) if other.inspector == machine::Inspector::Tickets => {
-                self.memory.tickets.open();
-                self.prop = Some(Prop::open(Page::Tickets));
+                let memory = &mut self.memory;
+                self.windows.show_page(PageKind::Tickets, || {
+                    memory.tickets.open();
+                    Page::Tickets
+                });
             }
             Some(other) if other.inspector == machine::Inspector::Mail => {
-                self.memory.mails.open();
-                self.prop = Some(Prop::open(Page::Mail));
+                let memory = &mut self.memory;
+                self.windows.show_page(PageKind::Mail, || {
+                    memory.mails.open();
+                    Page::Mail
+                });
             }
             Some(_) => {
-                self.prop = Some(Prop::open(Page::Machine(Box::new(Inspector::open(
-                    machine,
-                )))))
+                let kind = PageKind::Machine(machine.clone());
+                self.windows
+                    .show_page(kind, || Page::Machine(Box::new(Inspector::open(machine))));
             }
             None => {}
         }
     }
 
     fn open_computer(&mut self, desk: Desk, settings: &dyn SettingsApi, elapsed: f64) {
-        self.close_windows(settings);
-        self.show_computer(desk, settings, elapsed);
-    }
-
-    /// The window of a prop stays behind the computer.
-    fn show_computer(&mut self, desk: Desk, settings: &dyn SettingsApi, elapsed: f64) {
-        let place = computer::Place {
+        let place = Place {
             floor: &*self.api,
             settings,
             view: &self.view,
         };
-        self.computer = Some(Computer::open(&place, desk, elapsed));
-    }
-
-    /// `None` closes the bubble.
-    fn show_bubble(&mut self, agent: Option<AgentId>, settings: &dyn SettingsApi, elapsed: f64) {
-        if let Some(mut bubble) = self.bubble.take() {
-            bubble.chat.close(settings);
-        }
-        self.bubble = agent.map(|agent| Bubble::open(&*self.api, agent, elapsed));
+        self.windows.show_computer(&place, desk, elapsed);
     }
 }
 
@@ -364,31 +328,51 @@ impl App {
     }
 
     pub fn bubble(&self) -> Option<&Bubble> {
-        self.floors.get(&self.active?)?.bubble.as_ref()
+        self.floors.get(&self.active?)?.windows.bubble()
     }
 
     pub fn computer(&self) -> Option<&Computer> {
-        self.floors.get(&self.active?)?.computer.as_ref()
+        self.floors.get(&self.active?)?.windows.computer()
     }
 
     pub fn approval(&self) -> Option<&Approval> {
         self.floors.get(&self.active?)?.approval.as_ref()
     }
 
-    /// Open a window of the active floor in place of the open one.
+    /// Open a window of the active floor.
     pub fn show(&mut self, page: Page) {
         let floor = self.active.and_then(|active| self.floors.get_mut(&active));
         if let Some(floor) = floor {
-            floor.prop = Some(Prop::open(page));
+            floor.windows.show_page(page.kind(), || page);
         }
     }
 
     pub fn prop(&self) -> Option<&Prop> {
-        self.floors.get(&self.active?)?.open_prop()
+        self.floors.get(&self.active?)?.windows.prop()
     }
 
     pub fn clock(&self) -> Option<&Settings> {
-        self.floors.get(&self.active?)?.clock.as_ref()
+        self.floors.get(&self.active?)?.windows.clock()
+    }
+
+    /// The titles of the open windows of the active floor. The last one is in front.
+    pub fn windows(&self) -> Vec<String> {
+        let floor = self.active.and_then(|active| self.floors.get(&active));
+        floor.map_or_else(Vec::new, |floor| {
+            floor.windows.titles(&floor.view, &floor.memory)
+        })
+    }
+
+    /// The title of the window with the keyboard.
+    pub fn focus(&self) -> Option<String> {
+        let floor = self.floors.get(&self.active?)?;
+        floor.windows.focused(&floor.view, &floor.memory)
+    }
+
+    /// The place of an open window.
+    pub fn window_area(&self, title: &str) -> Option<Rect> {
+        let floor = self.floors.get(&self.active?)?;
+        floor.windows.area(title, &floor.view, &floor.memory)
     }
 
     pub fn feedback(&self) -> Option<&Feedback> {
@@ -398,13 +382,7 @@ impl App {
     /// Another thread still reads a file for an open window.
     pub fn is_loading(&self) -> bool {
         let floor = self.active.and_then(|active| self.floors.get(&active));
-        floor.is_some_and(|floor| {
-            let prop = floor.open_prop();
-            let computer = floor.computer.as_ref();
-            let shows_work = computer.is_some_and(Computer::shows_work);
-            shows_work && floor.memory.work.is_loading()
-                || prop.is_some_and(|prop| prop.is_loading(&floor.memory))
-        })
+        floor.is_some_and(|floor| floor.windows.is_loading(&floor.memory))
     }
 
     pub fn directory(&self) -> Option<&Directory> {
@@ -439,8 +417,7 @@ impl App {
                 || floor.tickets.is_moving()
                 || floor.mailbox.is_moving()
                 || floor.pan.is_moving
-                || floor.bubble.is_some()
-                || floor.has_window()
+                || !floor.is_free()
         }) || self.has_start_window()
             // The next frame ends the recording of a closed window.
             || self.ui.microphone.is_active()
@@ -452,20 +429,22 @@ impl App {
         floor.is_some_and(|floor| floor.pan.is_moving)
     }
 
-    /// Go to a live floor at once. The windows of the old floor close.
+    /// Go to a live floor at once. The windows of the old floor wait for the user.
     pub fn visit(&mut self, id: FloorId) {
         if self.active == Some(id) || !self.floors.contains_key(&id) {
             return;
         }
         let old = self.active.and_then(|active| self.floors.get_mut(&active));
         if let Some(old) = old {
-            old.close_windows(&*self.settings);
+            old.approval = None;
+            old.sim.hold_toast(None);
+            old.memory.printer.pause_sound();
         }
         self.active = Some(id);
         if let Some(floor) = self.floors.get_mut(&id) {
             floor.sim.elevator.call();
             if let Some(problem) = self.look_problem.take() {
-                floor.clock = Some(Settings::open(&*self.settings, Some(problem)));
+                floor.windows.show_settings(&*self.settings, Some(problem));
             }
         }
     }
@@ -564,12 +543,12 @@ impl App {
         let shown = if card.is_empty() { &tooltip } else { &card };
         self.ui.tooltip(shown, pointer);
 
+        let floor = self.active.and_then(|id| self.floors.get(&id));
         let open = OpenWindows {
-            desk: self.computer().map(|computer| computer.desk().get()),
-            bubble: self.bubble().map(Bubble::agent),
-            directory: self.has_start_window(),
-            prop: self.approval().is_some() || self.prop().is_some() || self.feedback().is_some(),
+            windows: floor.map_or_else(Vec::new, |floor| floor.windows.marks()),
             clock: self.clock().is_some(),
+            over_all: self.approval().is_some() || self.feedback().is_some(),
+            directory: self.has_start_window(),
         };
         let mouse = self.ui.input.mouse();
         let pointer = Pointer {
@@ -579,10 +558,9 @@ impl App {
         };
         let cue = self.ui.cues.finish(open, pointer);
         self.cues.extend(cue);
-        let has_window = |floor: &Floor| floor.has_window() || floor.bubble.is_some();
         let floor = self.active.and_then(|id| self.floors.get(&id));
         self.ui.input.keys_are_commands =
-            !self.has_start_window() && !floor.is_some_and(has_window);
+            !self.has_start_window() && floor.is_none_or(Floor::is_free);
         let cues = std::mem::take(&mut self.cues);
         if self.settings.look().sounds {
             cues
@@ -619,7 +597,7 @@ impl App {
     fn open_elevator(&mut self) {
         let floor = self.active.and_then(|id| self.floors.get_mut(&id));
         if let Some(floor) = floor {
-            floor.cover(&mut self.ui, &*self.settings);
+            Floor::cover(&mut self.ui, &*self.settings);
             self.directory = Some(Directory::switch(&*self.office, &floor.view.path));
         }
     }
@@ -633,11 +611,13 @@ impl App {
         opening.is_some_and(|opening| opening.blocks(&self.office.opening(opening.id)))
     }
 
-    /// Offer the restart in the room, but not behind another window.
+    /// Offer the restart in front of the windows, but not in front of a page that covers the small office.
     fn draw_banner(&mut self) {
         let is_free = !self.has_start_window();
         let floor = self.active.and_then(|id| self.floors.get(&id));
-        let error = match floor.filter(|floor| is_free && !floor.has_window()) {
+        let shows =
+            |floor: &&Floor| is_free && !floor.is_covered() && !floor.windows.hides_room(&self.ui);
+        let error = match floor.filter(shows) {
             Some(floor) => {
                 let below = self.notices.area;
                 self.banner
@@ -654,7 +634,11 @@ impl App {
     }
 
     fn draw_floor(&mut self, floor: &mut Floor, seconds: f32) -> Tooltip {
-        let is_free = !self.has_start_window() && !floor.has_window() && floor.bubble.is_none();
+        let is_behind = self.has_start_window();
+        floor
+            .windows
+            .begin(&mut self.ui, is_behind || floor.is_covered());
+        let is_free = floor.windows.leaves_pointer();
         let view = floor.pan.update(&self.ui, is_free);
         let tickets = floor.tickets.look(&floor.view, self.ui.clock.elapsed);
         let mails = floor.mailbox.look(self.ui.clock.elapsed);
@@ -674,10 +658,8 @@ impl App {
         }
         self.handle_keys(floor);
         let tooltip = self.handle_mouse(floor, view);
-        let bubble = floor.bubble.as_ref().map(Bubble::agent);
-        let computer = floor.computer.as_ref().and_then(Computer::agent);
         // They show the text already.
-        for agent in bubble.into_iter().chain(computer) {
+        for agent in floor.windows.agents(&self.ui) {
             floor.sim.drop_toast(agent);
         }
         let now = self.ui.clock.now;
@@ -696,107 +678,29 @@ impl App {
         floor.tickets.draw(&mut self.ui, view, map);
         floor.mailbox.draw(&mut self.ui, view, map);
         floor.toasts.draw(&mut self.ui, view, &floor.sim);
+        // The room can have opened one of them.
         let is_behind = self.has_start_window();
-        let mut hidden = (is_behind || floor.feedback.is_some()).then(|| self.ui.input.hide());
-        // A window above gets the input.
-        let accept = hidden.is_none();
-        if let Some(mut bubble) = floor.bubble.take() {
-            self.ui.accept = accept;
-            let place = Place {
-                floor: &*floor.api,
-                settings: &*self.settings,
-                sim: &floor.sim,
-                view,
-            };
-            let agent = floor.agent(bubble.agent());
-            let stays = bubble.update(&mut self.ui, &place, agent);
-            let follows = self.ui.follows.take();
-            if let Some(reference) = follows {
-                let place = computer::Place {
-                    floor: &*floor.api,
-                    settings: &*self.settings,
-                    view: &floor.view,
-                };
-                let (seat, go) = (Seat::chat(bubble.agent()), reference.into());
-                let prop = floor.prop.take();
-                let prop = Prop::from_computer(prop, &place, &mut floor.memory, seat, go);
-                floor.prop = Some(prop);
-            }
-            if stays && follows.is_none() {
-                floor.bubble = Some(bubble);
-            } else {
-                bubble.chat.close(&*self.settings);
-            }
-            self.ui.accept = true;
-        }
-        if let Some(mut computer) = floor.computer.take() {
-            self.ui.accept = accept;
-            let place = computer::Place {
-                floor: &*floor.api,
-                settings: &*self.settings,
-                view: &floor.view,
-            };
-            let prop = floor.prop.as_ref();
-            let back = prop.map(|prop| prop.name(&floor.memory, &floor.view));
-            let work = &mut floor.memory.work;
-            let next = computer.update(&mut self.ui, &place, back.as_deref(), work);
-            if next == computer::Next::Stay {
-                floor.computer = Some(computer);
-            } else {
-                computer.close(&*self.settings);
-            }
-            match next {
-                computer::Next::Close => floor.prop = None,
-                computer::Next::Go(seat, go) => {
-                    let prop = floor.prop.take();
-                    let prop = Prop::from_computer(prop, &place, &mut floor.memory, seat, go);
-                    floor.prop = Some(prop);
-                }
-                computer::Next::Stay | computer::Next::Back => {}
-            }
-            self.ui.accept = true;
-            // The window behind it gets only the next input.
-        } else if let Some(mut prop) = floor.prop.take() {
-            self.ui.accept = accept;
-            let place = computer::Place {
-                floor: &*floor.api,
-                settings: &*self.settings,
-                view: &floor.view,
-            };
-            let next = prop.update(&mut self.ui, &place, &floor.sim, &mut floor.memory);
-            if !matches!(next, Next::Close | Next::OnlyComputer(_)) {
-                floor.prop = Some(prop);
-            }
-            let seat = match next {
-                Next::Stay | Next::Close => None,
-                Next::Computer(seat) | Next::OnlyComputer(seat) => Some(seat),
-            };
-            if let Some(seat) = seat
-                && let Some(agent) = floor.view.agent(seat.agent())
-            {
-                let desk = agent.summary.desk;
-                floor.show_computer(desk, &*self.settings, self.ui.clock.elapsed);
-                if let Some(computer) = &mut floor.computer {
-                    computer.show(&mut floor.memory.work, seat);
-                }
-            }
-            self.ui.accept = true;
-        }
-        if let Some(mut clock) = floor.clock.take() {
-            self.ui.accept = accept;
-            let context = settings::Context {
-                settings: &*self.settings,
-                themes: &self.themes,
-                browser_issue: floor.view.browser_issue.as_deref(),
-            };
-            floor.clock = clock.update(&mut self.ui, &context).then_some(clock);
-            self.ui.accept = true;
+        let mut hidden = (is_behind || floor.is_covered()).then(|| self.ui.input.hide());
+        let scene = Scene {
+            floor: &*floor.api,
+            settings: &*self.settings,
+            themes: &self.themes,
+            view: &floor.view,
+            sim: &floor.sim,
+            room: view,
+            is_covered: hidden.is_some(),
+        };
+        floor.windows.draw(&mut self.ui, &scene, &mut floor.memory);
+        if let Some(hidden) = hidden.take_if(|_| !is_behind) {
+            self.ui.input.show(hidden);
         }
         if !self.has_start_window() {
             floor.ask_for_machines();
         }
+        let has_feedback = floor.feedback.is_some();
+        let below = (has_feedback && !is_behind).then(|| self.ui.input.hide());
         if let Some(mut approval) = floor.approval.take() {
-            self.ui.accept = accept;
+            self.ui.accept = !has_feedback && !is_behind;
             if approval.update(&mut self.ui, &*floor.api) {
                 floor.approval = Some(approval);
             } else {
@@ -804,8 +708,8 @@ impl App {
             }
             self.ui.accept = true;
         }
-        if let Some(hidden) = hidden.take_if(|_| !is_behind) {
-            self.ui.input.show(hidden);
+        if let Some(below) = below {
+            self.ui.input.show(below);
         }
         if let Some(mut feedback) = floor.feedback.take() {
             self.ui.accept = !is_behind;
@@ -819,10 +723,9 @@ impl App {
         tooltip
     }
 
-    /// The number of a desk opens its computer. An open window or bubble gets the keys instead.
+    /// The number of a desk opens its computer. A window with the keyboard gets the keys instead.
     fn handle_keys(&mut self, floor: &mut Floor) {
-        let has_window = self.has_start_window() || floor.has_window() || floor.bubble.is_some();
-        if has_window {
+        if self.has_start_window() || !floor.is_free() {
             return;
         }
         if let Some(desk) = self.ui.input.number().and_then(Desk::new) {
@@ -830,19 +733,12 @@ impl App {
         }
     }
 
-    /// Hover shows a tooltip, or keeps a popup. A click on an agent or its popup opens its bubble, and a
-    /// click outside closes it.
+    /// Hover shows a tooltip, or keeps a popup. A click on an agent or its popup opens its bubble.
     fn handle_mouse(&mut self, floor: &mut Floor, view: View) -> Tooltip {
         let mouse = self.ui.input.mouse();
         let clicked = self.ui.input.clicked();
         let elapsed = self.ui.clock.elapsed;
-        let open = floor.bubble.as_ref().map(Bubble::agent);
-        let is_free = !self.has_start_window()
-            && !floor.has_window()
-            && !floor
-                .bubble
-                .as_ref()
-                .is_some_and(|bubble| bubble.contains(mouse));
+        let is_free = floor.windows.leaves_pointer();
         let speaker = floor.toasts.at(mouse).filter(|_| is_free);
         floor.sim.hold_toast(speaker);
         if !is_free || speaker.is_some() {
@@ -858,7 +754,7 @@ impl App {
             match away.map(|agent| agent.desk) {
                 _ if !clicked => {}
                 Some(desk) => floor.open_computer(desk, &*self.settings, elapsed),
-                None => floor.show_bubble(Some(speaker), &*self.settings, elapsed),
+                None => floor.windows.show_chat(&*floor.api, speaker, elapsed),
             }
             return Tooltip::default();
         }
@@ -897,31 +793,33 @@ impl App {
         if !clicked {
             return tooltip;
         }
-        let agent = match &target {
-            Some(Target::Worker(worker)) => Some(worker.info.id),
-            _ => None,
-        };
-        if open.is_some() || agent.is_some() {
-            // A second click on the same agent closes its bubble.
-            let next = agent.filter(|agent| Some(*agent) != open);
-            floor.show_bubble(next, &*self.settings, elapsed);
+        if let Some(Target::Worker(worker)) = &target {
+            let agent = worker.info.id;
+            floor.windows.show_chat(&*floor.api, agent, elapsed);
         }
-        // A click that closes the bubble does nothing else.
-        if let Some(Target::Prop(prop)) = &target
-            && open.is_none()
-        {
+        if let Some(Target::Prop(prop)) = &target {
             match &prop.kind {
                 PropKind::Machine(id, _) => floor.open_machine(id.clone()),
-                PropKind::Whiteboard => floor.prop = Some(Prop::open(Page::Whiteboard)),
+                PropKind::Whiteboard => {
+                    let kind = PageKind::Whiteboard;
+                    floor.windows.show_page(kind, || Page::Whiteboard);
+                }
                 PropKind::Printer => {
-                    floor.memory.printer.open();
-                    floor.prop = Some(Prop::open(Page::Printer));
+                    let memory = &mut floor.memory;
+                    floor.windows.show_page(PageKind::Printer, || {
+                        memory.printer.open();
+                        Page::Printer
+                    });
                 }
                 PropKind::ServerRack => {
-                    floor.prop = Some(Prop::open(Page::ServerRack(Jobs::default())));
+                    let page = || Page::ServerRack(Jobs::default());
+                    floor.windows.show_page(PageKind::ServerRack, page);
                 }
-                PropKind::CoffeeTable => floor.prop = Some(Prop::open(Page::CoffeeTable)),
-                PropKind::Clock => floor.clock = Some(Settings::open(&*self.settings, None)),
+                PropKind::CoffeeTable => {
+                    let kind = PageKind::CoffeeTable;
+                    floor.windows.show_page(kind, || Page::CoffeeTable);
+                }
+                PropKind::Clock => floor.windows.show_settings(&*self.settings, None),
                 PropKind::Desk(desk) => floor.open_computer(*desk, &*self.settings, elapsed),
                 PropKind::WaterDispenser => self.cues.push(Cue::WaterGlug),
                 PropKind::Elevator => {
@@ -930,9 +828,13 @@ impl App {
                     self.ui.accept = false;
                 }
                 PropKind::Tv => {
-                    floor.prop = Some(Prop::open(Page::Utilization(Utilization::default())));
+                    let page = || Page::Utilization(Utilization::default());
+                    floor.windows.show_page(PageKind::Utilization, page);
                 }
-                PropKind::GitStation => floor.prop = Some(Prop::open(Page::Git(Box::default()))),
+                PropKind::GitStation => {
+                    let page = || Page::Git(Box::default());
+                    floor.windows.show_page(PageKind::Git, page);
+                }
                 PropKind::Fridge
                 | PropKind::Kitchenette(_)
                 | PropKind::SnackMachine

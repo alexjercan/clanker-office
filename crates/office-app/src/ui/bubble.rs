@@ -155,9 +155,7 @@ fn chat_button(ui: &mut Ui, label: &str, area: Rect, enabled: bool, role: Role) 
 #[derive(Debug)]
 pub struct Bubble {
     pub chat: Chat,
-    /// The click that opened the bubble must not use its controls.
-    opening: bool,
-    area: Rect,
+    pub area: Rect,
 }
 
 /// What the bubble needs of its floor.
@@ -173,7 +171,6 @@ impl Bubble {
     pub fn open(floor: &dyn FloorApi, agent: AgentId, elapsed: f64) -> Self {
         Self {
             chat: Chat::open(floor, agent, elapsed),
-            opening: true,
             area: Rect::default(),
         }
     }
@@ -182,18 +179,31 @@ impl Bubble {
         self.chat.agent
     }
 
-    pub fn contains(&self, point: Point) -> bool {
-        self.area.contains(point)
+    /// The row with the name moves the bubble.
+    pub fn grip(&self, ui: &Ui) -> Rect {
+        let pad = (PAD + ui.border + ui.paper_block()) as f32;
+        Rect {
+            width: self.area.width - pad - ui.button_width(CLOSE) as f32,
+            height: pad + ui.button_height() as f32,
+            ..self.area
+        }
     }
 
-    /// Draw the bubble at its employee. Returns false if it must close.
-    pub fn update(&mut self, ui: &mut Ui, place: &Place, agent: Option<&AgentView>) -> bool {
+    /// Draw the bubble at its employee, or where the user moved it. Returns false if it must close.
+    pub fn update(
+        &mut self,
+        ui: &mut Ui,
+        place: &Place,
+        agent: Option<&AgentView>,
+        moved: Option<Point>,
+    ) -> bool {
         let worker = place.sim.worker(self.agent());
         let (Some(worker), Some(agent)) = (worker, agent) else {
             return false;
         };
-        let enabled = !self.opening;
-        if enabled && ui.input.pressed(Key::KEY_ESCAPE) {
+        let enabled = ui.accept;
+        let escapes = enabled && ui.input.pressed(Key::KEY_ESCAPE);
+        if escapes && !ui.escape_stops_recording(place.settings, false) {
             return false;
         }
         let theme = std::mem::replace(&mut ui.field, FIELD);
@@ -213,7 +223,8 @@ impl Bubble {
         let inner = width - 2 * pad;
         let button_height = ui.button_height();
         let header = button_height + 2 * GAP + ui.border;
-        let footer = self.chat.input_height(ui, inner);
+        let space = ui.height - ui.top - 2 * (MARGIN + pad) - header - GAP;
+        let footer = self.chat.input_height(ui, inner, space);
         let notice_text = self.chat.notice.clone();
         let notice = notice_text
             .as_ref()
@@ -228,13 +239,22 @@ impl Bubble {
         let anchor = anchor(place.view, worker);
         let fixed = 2 * pad + header + GAP + notice + footer;
         let tail = ui.paper_tail();
-        let above = anchor.y as i32 - tail - MARGIN;
+        let above = anchor.y as i32 - tail - MARGIN - ui.top;
         let below = ui.height - MARGIN - anchor.bottom() as i32 - tail;
         let part = (ui.height as f32 * PANEL_HEIGHT_PART) as i32;
         let space = above.max(below).min(part) - fixed;
-        let minimum = (HISTORY_ROWS_MIN * line).min((ui.height - 2 * MARGIN - fixed).max(0));
+        let minimum =
+            (HISTORY_ROWS_MIN * line).min((ui.height - ui.top - 2 * MARGIN - fixed).max(0));
         let history = content.max(line).min(space).max(minimum);
         self.area = ui.paper_place(anchor, width, fixed + history);
+        // Without its employee, the paper has no tail.
+        let anchor = match moved {
+            Some(at) => {
+                (self.area.x, self.area.y) = (at.x, at.y);
+                self.area
+            }
+            None => anchor,
+        };
         ui.paper(self.area, anchor, 1.0);
 
         let (x, mut y) = (self.area.x as i32 + pad, self.area.y as i32 + pad);
@@ -260,7 +280,6 @@ impl Bubble {
             Rect::at(x, y + history + GAP + notice, inner, footer),
         );
         self.chat.update(ui, &context, &STYLE, areas, enabled);
-        self.opening = false;
         ui.field = theme;
         ui.chips = chips;
         !closes

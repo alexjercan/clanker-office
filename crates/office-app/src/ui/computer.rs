@@ -16,9 +16,6 @@ use super::work::Work;
 use super::{GAP, Ui, columns};
 use crate::input::Key;
 
-/// The largest size in text cells.
-const SCREEN_COLUMNS: i32 = 116;
-const SCREEN_ROWS: i32 = 27;
 /// One block of the context bar.
 const CONTEXT_BLOCK: i32 = 8;
 const CONTEXT_LABEL_COLUMNS: i32 = 8;
@@ -27,7 +24,6 @@ const CONTEXT_WARNING: f64 = 70.0;
 /// Between Keep and the last button. A wrong click removes an agent.
 const FIRE_GAP_COLUMNS: i32 = 12;
 
-const CLOSE: &str = "X";
 const ACTIVITY: &str = "Activity";
 const WORK: &str = "Work";
 const SETTINGS: &str = "Settings";
@@ -149,8 +145,6 @@ pub enum Next {
     Stay,
     /// Close it. The window that opened it is there again.
     Back,
-    /// Close it, and also the windows behind it.
-    Close,
     /// Show another window in place of the computer. The seat is the way back.
     Go(Seat, Go),
 }
@@ -193,8 +187,6 @@ pub struct Computer {
     notice: Option<Notice>,
     /// The last problem with the files of the choices.
     problem: Option<String>,
-    /// The click or the key that opened the computer must not use its controls.
-    opening: bool,
 }
 
 impl Computer {
@@ -214,7 +206,14 @@ impl Computer {
             confirms_fire: false,
             notice: None,
             problem: None,
-            opening: true,
+        }
+    }
+
+    /// The conversation of a bubble goes on here, with its recording.
+    pub fn take_chat(&mut self, chat: Chat) {
+        self.chat = Some(chat);
+        if let Some(chat) = &mut self.chat {
+            chat.refresh();
         }
     }
 
@@ -246,13 +245,6 @@ impl Computer {
 
     pub fn chat(&self) -> Option<&Chat> {
         self.chat.as_ref()
-    }
-
-    /// Stop the dictation. The text field is saved already.
-    pub fn close(&mut self, settings: &dyn SettingsApi) {
-        if let Some(chat) = &mut self.chat {
-            chat.close(settings);
-        }
     }
 
     fn say(&mut self, text: impl Into<String>, good: bool) {
@@ -313,10 +305,11 @@ impl Computer {
         }
     }
 
-    /// Draw the computer. `back` is the name of the window that opened it.
+    /// Draw the computer on the screen of its window. `back` is the name of the page behind it.
     pub fn update(
         &mut self,
         ui: &mut Ui,
+        screen: Rect,
         place: &Place,
         back: Option<&str>,
         work: &mut Work,
@@ -332,9 +325,7 @@ impl Computer {
         };
         let summary = agent.map(|agent| &agent.summary);
         self.report_problem(place.settings);
-        let accept = ui.accept && !self.opening;
-        self.opening = false;
-        ui.accept = accept;
+        let accept = ui.accept;
         let style = chat_style(&ui.theme);
         let context = agent.map(|agent| Context {
             floor: place.floor,
@@ -355,22 +346,15 @@ impl Computer {
             self.say(problem, false);
         }
 
-        let mut label = format!("CLANKER PC \u{b7} DESK {}", self.desk);
-        if let Some(summary) = summary {
-            label.push_str(&format!(" \u{b7} {}", summary.name.to_uppercase()));
-        }
-        let case = ui.case(&label, SCREEN_COLUMNS * ui.cell, SCREEN_ROWS * ui.line);
-        let outside = ui.input.clicked() && !case.outer.contains(ui.input.mouse());
         let has_menu = self.form.has_menu();
-        // Escape or a click outside closes an open menu first.
+        // Escape closes an open menu first.
         ui.accept = accept && !has_menu;
         let mut goes_back = ui.accept && ui.input.pressed(Key::KEY_ESCAPE);
         if goes_back && self.page == Page::Work {
             // Escape answers an open question first.
-            goes_back = !work.keep();
+            goes_back = !work.keep(ui.has_recording());
         }
-        let mut closes = ui.accept && outside;
-        let screen = case.screen;
+        goes_back = goes_back && !ui.escape_stops_recording(place.settings, back.is_some());
         let mut content = screen.shrink(GAP as f32);
         let all = content;
         if let Some(back) = back {
@@ -380,13 +364,15 @@ impl Computer {
         }
         let was_work = self.page == Page::Work;
         let (gap, b) = (GAP as f32, ui.border as f32);
-        let header = self.draw_header(ui, place, summary, content, &mut closes) + gap;
+        let header = self.draw_header(ui, place, summary, content) + gap;
         if let (Some(summary), true, false) = (summary, self.page == Page::Work, was_work) {
             work.open(summary.id, None);
         }
         if self.page != Page::Activity {
             // The boxes of the other pages can record too.
-            self.close(place.settings);
+            if let Some(chat) = &mut self.chat {
+                chat.close();
+            }
         }
         let is_form = summary.is_none() || self.page == Page::Settings;
         let content = all;
@@ -401,9 +387,8 @@ impl Computer {
             goes_back |= self.draw_footer(ui, place, summary, row, voice);
             bottom = row.y - 2.0 * gap - b;
         }
-        if closes || goes_back {
-            ui.accept = true;
-            return if closes { Next::Close } else { Next::Back };
+        if goes_back {
+            return Next::Back;
         }
         ui.accept = accept;
         let body = Rect::new(content.x, top, content.width, bottom - top);
@@ -437,7 +422,6 @@ impl Computer {
         if let Some(notice) = self.notice.as_ref().filter(|notice| !notice.good) {
             ui.cues.error(&notice.text);
         }
-        ui.accept = true;
         next
     }
 
@@ -448,15 +432,12 @@ impl Computer {
         place: &Place,
         agent: Option<&AgentSummary>,
         area: Rect,
-        closes: &mut bool,
     ) -> f32 {
         let (line, cell) = (ui.line as f32, ui.cell as f32);
         let height = 2.0 * line;
         let mut right = area.right();
         let avatar = agent.map_or(self.form.avatar, |agent| agent.avatar);
         ui.portrait(avatar, Rect::new(area.x, area.y, height, height));
-        let button = ui.from_right(&mut right, area.y, CLOSE);
-        *closes |= ui.button(CLOSE, "", button, true, ButtonKind::Plain);
         let x = area.x + height + cell;
         let Some(agent) = agent else {
             let title = Rect::new(x, area.y, right - x, height);
@@ -656,7 +637,7 @@ fn draw_activity(
     draw_context(ui, &context.agent.summary, Rect { height, ..area });
     let (x, y, width) = (area.x as i32, area.y as i32 + row + GAP, area.width as i32);
     let bottom = area.bottom() as i32;
-    let input = chat.input_height(ui, width);
+    let input = chat.input_height(ui, width, bottom - y);
     let notice = chat.notice.as_deref().or(notice);
     let message = notice.map_or(0, |notice| ui.text_height(notice, width, None) + GAP);
     let frame = Rect::at(x, y, width, bottom - input - GAP - message - y);

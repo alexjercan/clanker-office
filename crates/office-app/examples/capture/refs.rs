@@ -79,11 +79,13 @@ fn mail_todo(stage: &mut Stage) {
 
 fn mail_file(stage: &mut Stage) {
     mail(stage);
+    stage.scroll("Messages", REFERENCE, "File #6");
     stage.hover(REFERENCE, "File #6");
 }
 
 fn mail_job(stage: &mut Stage) {
     mail(stage);
+    stage.scroll("Messages", REFERENCE, TESTS);
     stage.hover(REFERENCE, TESTS);
 }
 
@@ -142,7 +144,7 @@ fn chat_rack_small(stage: &mut Stage) {
 
 fn chat_selected(stage: &mut Stage) {
     chat(stage);
-    stage.mark((208.0, 219.0), (220.0, 282.0));
+    stage.mark((100.0, 360.0), (230.0, 381.0));
 }
 
 fn bubble_selected(stage: &mut Stage) {
@@ -153,7 +155,7 @@ fn bubble_selected(stage: &mut Stage) {
 
 fn mail_selected(stage: &mut Stage) {
     mail(stage);
-    stage.mark((503.0, 145.0), (668.0, 187.0));
+    stage.mark((700.0, 324.0), (840.0, 366.0));
 }
 
 pub const REFERENCE_SCENES: &[Scene] = themes! {

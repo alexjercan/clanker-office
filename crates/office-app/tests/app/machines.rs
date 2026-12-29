@@ -97,7 +97,7 @@ fn open(floor: &Arc<FakeFloor>, machine: MachineView) -> Desktop {
 fn the_inspector_shows_the_calls() {
     let floor = alpha();
     let mut desktop = open(&floor, toaster());
-    desktop.sees(&["MACHINE", "Toaster: Ready", "No calls yet."]);
+    desktop.sees(&["Toaster: Ready", "No calls yet."]);
     let mut machine = toaster();
     machine.calls = vec![
         call("clean", Some(1), "# Tray\n\n- Empty"),
@@ -283,10 +283,13 @@ fn the_restart_offer_does_not_block_the_room() {
     let restart = desktop.control("Restart", "").unwrap();
     desktop.click_at(Point::new(restart.x - 200.0, restart.center().y));
     assert!(desktop.app.bubble().is_none() && !desktop.has_window());
-    // Another window covers the offer, and it comes back.
+    // In a small office, a window covers the offer, and it comes back.
+    let size = std::mem::replace(&mut desktop.size, (640, 360));
     desktop.key(Key::KEY_THREE);
     assert!(!desktop.shows("NEW TOOLS"));
     desktop.key(Key::KEY_ESCAPE);
+    desktop.size = size;
+    desktop.frame();
     desktop.sees(&["NEW TOOLS"]);
     assert!(floor.take_commands().is_empty());
 

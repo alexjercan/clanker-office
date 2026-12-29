@@ -223,7 +223,7 @@ fn a_drag_below_the_mail_scrolls_it() {
     let first = lines(80).lines().next().unwrap().to_owned();
     let from = desktop.ends(&first).0;
     desktop.hold(from);
-    desktop.drag_to(Point::new(from.x + 60.0, 511.0));
+    desktop.drag_to(Point::new(from.x + 60.0, desktop.size.1 as f32 - 1.0));
     let before = desktop.selected().lines().count();
     for _ in 0..600 {
         desktop.advance(FRAME);

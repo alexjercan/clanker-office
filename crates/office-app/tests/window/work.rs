@@ -11,21 +11,26 @@ use crate::screen::*;
 use crate::tickets::changes;
 use crate::world::*;
 
-const WORK_TAB: (u32, u32) = (714, 38);
-const SEND_BACK: (u32, u32) = (718, 448);
+const WORK_TAB: (u32, u32) = (461, 217);
+const SEND_BACK: (u32, u32) = (443, 481);
 /// Also the button that sends the text.
-const APPROVE: (u32, u32) = (790, 448);
+const APPROVE: (u32, u32) = (518, 481);
 /// The first new line of the file.
-const NEW_LINE: (u32, u32) = (500, 206);
-const ADD_COMMENT: (u32, u32) = (758, 305);
+const NEW_LINE: (u32, u32) = (400, 384);
+const ADD_COMMENT: (u32, u32) = (480, 439);
+/// Edit in a saved comment. The editor has nothing here.
+const EDIT_COMMENT: (u32, u32) = (460, 404);
 /// Only the form for the text to the agent has it here.
-const CANCEL: (u32, u32) = (400, 448);
+const CANCEL: (u32, u32) = (227, 481);
 /// The to-do in the list of the whiteboard, and the button of its form.
-const TODO: (u32, u32) = (250, 69);
-const SHOW_WORK: (u32, u32) = (759, 421);
+const TODO: (u32, u32) = (492, 248);
+const SHOW_WORK: (u32, u32) = (783, 454);
 /// The right side of the page, and the row of the buttons.
-const PANE: ((usize, usize), (usize, usize)) = ((380, 140), (430, 280));
-const BUTTONS: ((usize, usize), (usize, usize)) = ((380, 436), (440, 28));
+const PANE: ((usize, usize), (usize, usize)) = ((210, 290), (330, 170));
+const BUTTONS: ((usize, usize), (usize, usize)) = ((210, 468), (340, 28));
+/// The whiteboard and the page of the work are at another place than the computer.
+const BOARD_PANE: ((usize, usize), (usize, usize)) = ((620, 250), (320, 180));
+const APPROVE_FROM_BOARD: (u32, u32) = (848, 481);
 const APP: &str = "app.txt";
 
 fn todo(world: &World) -> Value {
@@ -91,7 +96,7 @@ fn work_goes_from_a_comment_to_the_approval() {
     assert_eq!((&place["file"], &place["line"]), (&json!(APP), &json!(2)));
     assert_eq!(place["line_text"], "2");
     // The page knows about the save later than the disk. Until then, its buttons are off.
-    screen.wait_no_button("the editor of the comment closes", ADD_COMMENT);
+    screen.wait_button("the editor of the comment closes", EDIT_COMMENT);
     screen.wait_button("Send back is on", SEND_BACK);
     screen.click(SEND_BACK);
     // Without the form, the next click at this place approves the work.
@@ -120,10 +125,10 @@ fn work_goes_from_a_comment_to_the_approval() {
     screen.wait_room();
     screen.click(WHITEBOARD);
     screen.wait_window();
-    changes(&screen, PANE, || screen.click(TODO));
-    changes(&screen, PANE, || screen.click(SHOW_WORK));
+    changes(&screen, BOARD_PANE, || screen.click(TODO));
+    changes(&screen, BOARD_PANE, || screen.click(SHOW_WORK));
     screen.save("work-from-whiteboard");
-    changes(&screen, PANE, || screen.click(APPROVE));
+    changes(&screen, BOARD_PANE, || screen.click(APPROVE_FROM_BOARD));
     wait_work(&world, "the work is approved", |work| {
         work["state"] == "approved"
     });
@@ -142,7 +147,7 @@ fn work_goes_from_a_comment_to_the_approval() {
     assert!(world.git(&project, &["status", "--porcelain"]).is_empty());
     until("the copy goes away", || (!copy.exists()).then_some(()));
     // Escape goes back to the whiteboard, and then to the room.
-    changes(&screen, PANE, || screen.key("Escape"));
+    changes(&screen, BOARD_PANE, || screen.key("Escape"));
     screen.key("Escape");
     screen.wait_room();
     end(&world, &mut app);

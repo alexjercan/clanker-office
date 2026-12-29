@@ -207,13 +207,14 @@ fn a_small_window_reaches_the_elevator() {
         desktop.wait(1.0);
         assert!(!desktop.app.is_sliding());
         let elevator = desktop.prop(&PropKind::Elevator);
-        assert!(elevator.x < 160.0, "the window hides it");
+        assert!(elevator.x < 0.0, "the window hides it");
         desktop.point(Point::new(4.0, 4.0));
         assert!(desktop.app.is_sliding());
         desktop.wait(1.0);
         assert!(!desktop.app.is_sliding());
         // Now the corner of the room is in the corner of the window.
-        desktop.click_at(elevator);
+        let corner = desktop.room(Point::new(0.0, 0.0));
+        desktop.click_at(Point::new(elevator.x - corner.x, elevator.y - corner.y));
         assert!(desktop.app.directory().is_some(), "{size:?}");
         desktop.press("Recent", "alpha");
         desktop.press(ENTER, "");
@@ -227,10 +228,10 @@ fn a_small_window_reaches_the_right_side_and_a_window_stops_the_room() {
     let mut desktop = Desktop::new(&[floor(2, BETA, &["Mira"])]);
     desktop.size = (640, 512);
     let rack = desktop.prop(&PropKind::ServerRack);
-    assert!(rack.x > 800.0, "the window hides it");
+    assert!(rack.x > 640.0, "the window hides it");
     desktop.point(Point::new(636.0, 256.0));
     desktop.wait(1.0);
-    desktop.click_at(Point::new(rack.x - 320.0, rack.y));
+    desktop.click_at(Point::new(rack.x - 160.0, rack.y));
     assert!(desktop.has_window());
     // The room behind a window does not move.
     desktop.point(Point::new(4.0, 256.0));
@@ -999,7 +1000,7 @@ fn a_held_space_does_not_hide_the_next_input() {
         assert!(desktop.app.bubble().is_some() && !desktop.in_directory());
     }
     assert_eq!(desktop.draft(), "asasss");
-    // A click closes the bubble, and it ends the shortcut.
+    // A click leaves the bubble, and it ends the shortcut.
     let click = Poll {
         click: true,
         mouse: FLOOR,
@@ -1007,7 +1008,7 @@ fn a_held_space_does_not_hide_the_next_input() {
         ..Poll::default()
     };
     with_repeat(&mut desktop, click);
-    assert!(desktop.app.bubble().is_none());
+    assert_eq!(desktop.app.focus(), None);
     desktop.key(Key::KEY_S);
     assert!(!desktop.in_directory());
 }

@@ -5,7 +5,7 @@ use office_app::assets::Sheet;
 use office_app::ui::canvas::{Draw, Picture, Rect};
 use office_core::agent::TurnState;
 use office_core::machine::{Bay, Facing, MachinesView, Skin, Sprite};
-use office_sim::map::{COLUMNS, Prop, PropKind, ROWS, TILE, Tile, Zone, spot_tile};
+use office_sim::map::{COLUMNS, HEIGHT, Prop, PropKind, ROWS, TILE, Tile, WIDTH, Zone, spot_tile};
 use office_sim::sim::{Errand, Place, Visit, Worker};
 
 use crate::common::machine;
@@ -27,7 +27,10 @@ fn room(number: u32) -> Desktop {
     });
     // She has a turn, so she stays where she stands.
     floor.change_agent(1, |agent| agent.summary.turn = TurnState::Active);
-    Desktop::new(&[floor])
+    let mut desktop = Desktop::new(&[floor]);
+    desktop.size = (WIDTH, HEIGHT);
+    desktop.frame();
+    desktop
 }
 
 impl Desktop {

@@ -50,6 +50,7 @@ Related documents:
 17. [Bug report](#17-bug-report)
 18. [Utilization](#18-utilization)
 19. [Git](#19-git)
+20. [Several windows](#20-several-windows)
 
 ## 1. Main room
 
@@ -261,11 +262,12 @@ paper card that follows the employee.
 - The header is "Name - state" and an `x` button, above a dashed line.
 - The history shows messages and memos only, not tool calls.
 - The numbers of entries are chips. See [9.9 References](#99-references). A click opens the
-  window of the entry, and the bubble closes. The way back is the computer of the agent.
+  window of the entry, and the bubble stays. The way back of a new window is the computer of the agent.
 - The composer has Mic and a gold Send, or a red Stop while a turn runs.
 - A question from the employee shows as a yellow card with its options.
 - It opens below the employee if there is no space above.
-- A click on the same employee, a click outside, `x`, or Escape closes it.
+- `x` or Escape closes it. A click on the same employee brings it to the front. It is one of the open
+  windows, see [20. Several windows](#20-several-windows). A drag of its header moves it.
 - `/btw` is refused: "/btw is available only on the computer of the agent."
 
 Open bubble. The paper is the same in all themes. The tooltip is not.
@@ -374,14 +376,14 @@ Tooltip of the desk of an away employee.
 Sources: `office_ui_monitor.c`, `office_ui_chat.c`, `office_tool.c`,
 `chat_editor.c`.
 
-The window is a CRT case with a screen of 116 columns x 27 rows. The label on
-the case is "CLANKER PC", MIDDLE DOT, "DESK N", and the employee name in upper
-case. The header has:
+The title of the window is the name of the employee, or "Desk N" for a free desk. The largest screen is
+116 columns x 27 rows. In a window that is too low, the form of the agent scrolls, and a long question
+has fewer rows. The header has:
 
 - a portrait, 2 lines high;
 - "Name, state" in `heading`;
 - harness, model, and thinking level in `muted`, with MIDDLE DOT between them;
-- the buttons Activity, Work (new in v2, see [15. Work](#15-work)), Settings, and X. The active page button has the accent
+- the buttons Activity, Work (new in v2, see [15. Work](#15-work)), and Settings. The active page button has the accent
   colors. An away employee also has the primary button Return.
 
 After a failure the second line is the reason in the danger color. For an away
@@ -672,8 +674,8 @@ A menu opens upward if there is no space below. It scrolls after 8 rows.
 
 The primary button is Hire. Messages: "Enter a name.", "Select a harness, a
 model, and a thinking level.", and "Enter a token count such as 250K, or leave
-it blank.". Escape or a click outside closes an open menu first, and then the
-window. Tab moves the focus.
+it blank.". Escape closes an open menu first, and then the window. A click outside closes an open
+menu only. Tab moves the focus.
 
 ### 2.3 Settings page
 
@@ -746,8 +748,8 @@ Computer of an away employee.
 
 ## 3. Whiteboard
 
-Source: `ui/todos.rs`, `ui/timeline.rs`, `ui/tags.rs` and `ui/composer.rs`. Case label: "WHITEBOARD". Screen: 148 x 30
-cells. The other prop windows have 116 x 27. X, Escape, or a click outside closes it. If another window
+Source: `ui/todos.rs`, `ui/timeline.rs`, `ui/tags.rs` and `ui/composer.rs`. Title: "Whiteboard". The largest screen is 148 x 30
+cells. The other prop windows have 116 x 27. X or Escape closes it. If another window
 opened it, see [14. Way back](#14-way-back).
 
 **Known difference:** the priority, the tags, the wider window, the view of a to-do and its files are
@@ -942,7 +944,7 @@ Empty whiteboard.
 
 ## 4. Printer
 
-Source: `ui/files.rs`. Case label: "PRINTER". The printer has all files that get into
+Source: `ui/files.rs`. Window title: "Printer". The printer has all files that get into
 the office. The rules of the store are in
 [v2-architecture.md](v2-architecture.md#35-printer).
 
@@ -1037,7 +1039,7 @@ hard edges. If the file goes away, the page of the Printer shows again.
 
 ## 5. Server rack
 
-Source: `office_ui_jobs.c`. Case label: "SERVER RACK".
+Source: `office_ui_jobs.c`. Window title: "Server Rack".
 
 A running job with its live output, and a failed job.
 
@@ -1129,7 +1131,7 @@ starts and stops them. 4 rows are visible, or 2 in a low window.
 
 ## 6. Coffee table
 
-Source: `office_ui_coffee.c`. Case label: "OFFICE LOUNGE TERMINAL". Title:
+Source: `office_ui_coffee.c`. Window title: "Coffee Table". Title:
 "COFFEE TABLE". Tabs: Team, "Team Retro", "All-Hands".
 
 ### 6.1 Team
@@ -1329,9 +1331,8 @@ question, Enter and the numbers do nothing.
 
 ## 8. Clock settings
 
-Sources: `office_ui_clock.c`, `office_ui_settings.c`. Case label: "OFFICE CLOCK".
-Title: "Office Settings". The case is 512 pixels wide at scale 1. X, Escape, or a
-click outside closes it. The tabs are Office, Accounts, Dictation, and Models.
+Sources: `office_ui_clock.c`, `office_ui_settings.c`. Title: "Office Settings". The window is at most 512 pixels wide at scale 1. X or Escape closes it. A page
+that is too high scrolls. The tabs are Office, Accounts, Dictation, and Models.
 The images here are 960 x 760, so that the full page shows, unless the text says
 something else.
 
@@ -1451,19 +1452,17 @@ The same window: text is 20 pixels, borders are 4 pixels. The computer is still 
 
 ![large-computer](screenshots/large-computer.png)
 
-### 9.2 CRT case
+### 9.2 Window frame
 
-The room behind a window gets black at 60%. The case is centered and never
-larger than the window minus its margins. With `b` as the border:
+Source: `ui/frame.rs`. The room behind a window keeps its colors. With `b` as the border:
 
-- The rim is `6 * b`. The outside line is `casing_shadow`. The bevel has
-  `casing_light` at the top and left, `casing_dark` at the bottom and right, and
-  `casing` as the fill.
-- Inside are thin lines of `bezel_inner`, `bezel`, and `border`, then `screen`.
-- The chin below is one line plus `2 * b`. It has the label at the left, and 3
-  vents and a lamp at the right. The lamp is `led` with a glow at 35%.
+- The title bar is one line plus `3 * b`, in `casing`. It has the title at the left and X at the right. The
+  outside line is `border_active`. A window without the keyboard has `casing_dark` and `casing_shadow`.
+- The shadow is `2 * b` to the right and down, black at 35%.
 - Scan lines cover the screen: each `3 * scale` pixels, `scale` pixels high, in
   `scanline`. There is no curve and no shader.
+- The dialogs, the bug report and the Building Directory have the case of version 1: a rim of
+  `6 * b` and a chin with the label, 3 vents and a lamp. The room behind it gets black at 60%.
 
 ### 9.3 Boxes, buttons, and lists
 
@@ -1603,19 +1602,23 @@ reply or a ticket, and the details of a call in the Machine Inspector.
 
 | Context | Input | Result |
 | --- | --- | --- |
-| Room | `1` to `8` | Open the computer of the desk |
-| Any window | Escape | Close an open menu or list, or answer an open question with Keep. Else go back one window. The first window closes |
-| Any window | X, click outside | Close all windows. A click outside closes an open menu first |
+| Room | `1` to `8` | Open the computer of the desk, or bring its window to the front |
+| Any window | Escape | Close an open menu or list, or answer an open question with Keep. Else stop the recording of this window. Else go back one window. The first window closes |
+| Any window | X | Close this window |
+| Any window | Click | Bring it to the front and give it the keyboard |
+| Any window | Drag of the title | Move it |
+| Any window | Alt+Left, Alt+Right | The window before, the next window, in the order of opening |
+| Room | Click | The room gets the keyboard. The windows stay |
 | Floor | F10 | Open the bug report (section 17) over the room or over any window |
 | Floor | Ctrl+Space, then S | Open the Building Directory over the room or over any window. Ctrl can be up or down for the S. The windows behind it stay. The shortcut ends after 2 seconds, with Escape, or with another key, which does its usual work |
 | Any window | Back button of the mouse | Go back one window. The first window stays |
 | Startup directory | Escape | Keep, if an evict question shows. The screen does not close |
 | Composer | Enter / Shift+Enter | Send / new line |
-| Each box with Mic | Ctrl+R | Start or stop dictation |
+| Each box with Mic | Ctrl+R | Start or stop dictation. If another window records, show where |
 | Computer history | PageUp, PageDown, wheel | Scroll |
 | Work page | Up, Down | Select a changed file |
 | Work page | PageUp, PageDown, wheel | Scroll the file |
-| Work page | Escape | Close the question, or a box without text. Else go back one window |
+| Work page | Escape | Close the question, or a box without text that does not record. Else stop the recording. Else go back one window |
 | Question | Up, Down, Space, Enter, Tab, Shift+Tab | Move, select, continue, change the focus |
 | Lists | Up, Down, wheel | Move the selection, scroll |
 | Forms | Tab | Next field |
@@ -1657,7 +1660,7 @@ are in [room-sim-assets.md](room-sim-assets.md).
 ## 12. Tickets
 
 New in v2, so it has no reference picture. Source: `ui/tickets.rs`, `ui/composer.rs`,
-`ui/document.rs`, `ui/picker.rs`, `ui/menu.rs`. Case label: "TICKETS". Screen, theme
+`ui/document.rs`, `ui/picker.rs`, `ui/menu.rs`. Window title: "Tickets", or "Ticket #N". Screen, theme
 colors and closing are the same as for the Whiteboard. This command draws all states
 in the 3 themes as `target/captures/v2/v2-tickets-*.png`:
 
@@ -1762,7 +1765,7 @@ the entries of the folder.
 ## 13. Mail
 
 New in v2, so it has no reference picture. Source: `ui/mails.rs`, `ui/chain.rs`,
-`ui/composer.rs`. Case label: "MAIL". Screen, theme colors and closing are the same as
+`ui/composer.rs`. Window title: "Mail". Screen, theme colors and closing are the same as
 for the Tickets. The command of section 12 draws all states in the 3 themes as
 `target/captures/v2/v2-mail-*.png`.
 
@@ -1887,7 +1890,11 @@ empty space for it.
 
 The button, Escape and the back button of the mouse do the same. Escape first closes a menu
 or a list, or answers a question. In the first window, Escape closes it, and the back button
-of the mouse does nothing. X and a click outside close all windows, from each depth.
+of the mouse does nothing. X closes the window from each depth.
+
+A link opens in the same window. If another window shows this kind of place, or this employee, that window
+comes to the front and shows the entry. A link of a bubble, or of a window that records, opens its own
+window, because the first one must stay.
 
 - The way back restores the place: the entry, the tab, the scroll positions, "Show archived",
   the types of the mails, "Hide done" and "Hide completed". An open reply has its text, its cursor and its files.
@@ -1954,14 +1961,25 @@ ticket form, a new mail, the reply to a mail, the description of a to-do, a comm
 the instructions of an employee, and the bug report. Fields with one line, tags and filters have none.
 
 - A click records, and the button is a red Rec. The spoken text goes to the end of the box. The next
-  click stops. The button is then "..." until the last text is there. Ctrl+R does the same.
+  click stops. The button is then "..." until the last text is there. Ctrl+R does the same in the window
+  with the box.
+- There is one recording. It stays with its box while the user clicks, moves, scrolls or writes in other
+  windows. While it goes on, the red sign "REC: <window>" with the time is at the top of the office, and the
+  title of the window has "REC". A click on the sign shows the window, and its square stops the recording.
+- Mic or Ctrl+R in another window does not start or stop anything. It shows "Recording in <window>" with
+  Show and Stop.
+- A link or a way back does not change the page of a window that records, or that waits for its last text. The
+  window comes to the front, with the same question while it records. A link to the page that it shows does not ask.
+- Escape in the window that records stops the recording and keeps the window. If a page is behind the box,
+  the next Escape goes back only after the last text. X stops the recording and closes the
+  window. The last text still goes into the draft.
 - The buttons Send, "Create ticket", Add, Save, "Add comment", "Send back" and Hire also work while it
   records. They stop the recording, wait for the last text, and then submit the box. After an error, or
   if nobody spoke, the box stays open. The coffee table and the message to an employee do this only
   for Enter.
 - "Create ticket" and Add still need a title, and the Send of a new mail needs a subject.
 - An error shows at the place for the errors of the window.
-- If the box goes away, also by a change of the tab, the recording stops and its last text is lost.
+- If the box goes away in its own window, also by a change of the tab, the recording stops and its last text is lost.
   The text that is in the box follows the rules of the box. While a comment records, a click on
   another line does nothing.
 
@@ -1985,7 +2003,7 @@ windows of a floor. It does not open over the Building Directory, or while a flo
 
 ## 18. Utilization
 
-New in v2. Source: `ui/utilization.rs`. Case label: "UTILIZATION". A click on the TV
+New in v2. Source: `ui/utilization.rs`. Window title: "Utilization". A click on the TV
 in the lounge opens it. The pictures are
 `target/captures/v2/v2-use*.png`.
 
@@ -2003,7 +2021,7 @@ in the lounge opens it. The pictures are
 
 ## 19. Git
 
-New in v2. Sources: `ui/git.rs` and `ui/graph.rs`. Case label: "GIT". A click on the Git station
+New in v2. Sources: `ui/git.rs` and `ui/graph.rs`. Window title: "Git". A click on the Git station
 opens it. This is the only window with the words of Git. The pictures are `target/captures/v2/v2-git*.png`. Only the user can use Sync and Push.
 
 **Commits.** The window reads the commits again 2 seconds after the last answer. It starts with 200
@@ -2035,3 +2053,31 @@ commits, and the end of the list reads 200 more.
 - A row without an address is not a link.
 - If it does not work: "GitHub is not connected" with the reason. If only a refresh fails, the old lists
   stay and the error is at the bottom.
+
+## 20. Several windows
+
+New in v2. Sources: `windows.rs` and `ui/frame.rs`. The pictures are
+`target/captures/v2/v2-windows*.png`.
+
+- The chats, the computers, the windows of the props and machines, and Office Settings can be open at the
+  same time. Each floor keeps its own windows while the user is on another floor.
+- An employee has one window, and each prop or machine has one. A second click on it in the room brings its
+  window to the front.
+- One window has the keyboard: the one in front that the user clicked. A click on the room takes the
+  keyboard away, and no window closes.
+- A window is 57% of the width and 65% of the height of the office, the Whiteboard 64% x 65%, up to its
+  largest screen. The computers open at the bottom left and the others at the bottom right. If a window is
+  there, the next one takes the corner where it covers the least.
+- The title moves the window. At least 10 columns of the window and its complete title bar stay in the
+  office.
+- After Alt+Left or Alt+Right, a list of the windows shows for 1 second.
+- The Building Directory and the bug report are over all windows. Both end a recording, and its last text
+  still arrives while its floor is open.
+
+**Small office.** With less than 130 columns or 19 rows, for example 640 x 360, one window covers the room.
+The others are hidden and stay open.
+
+- The top row has the tabs Room and one for each window, in the order of opening. The tab of a recording has
+  a lamp.
+- X at the right closes the open window only. The window before it shows then.
+- A hidden window still gets the text of its recording.

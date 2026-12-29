@@ -18,16 +18,14 @@ use crate::printer::Files;
 const TEAM: [&str; 5] = ["Mark", "Emma", "Sunny", "Robert", "Clank"];
 const NOON: i64 = 43_200;
 const COMMIT: &str = "Auto-reopen active floors and resume Working agents after restart";
-/// The case around a page is this much smaller than the window of the Office.
-const MARGIN: i32 = 16;
-/// The sizes of the case.
+/// The sizes of the Office. One window covers it, below the tabs.
 const SIZES: [(i32, i32); 5] = [(400, 300), (420, 320), (460, 340), (520, 380), (560, 400)];
 const NARROW: [(i32, i32); 2] = [(400, 300), (460, 340)];
 /// The height of the visible part of a glyph.
 const GLYPH: f32 = 12.0;
 
-fn resize(desktop: &mut Desktop, (width, height): (i32, i32)) {
-    desktop.size = (width + MARGIN, height + MARGIN);
+fn resize(desktop: &mut Desktop, size: (i32, i32)) {
+    desktop.size = size;
     desktop.frame();
 }
 
@@ -91,16 +89,23 @@ fn is_inside(area: Rect, outer: Rect) -> bool {
         && area.bottom() <= outer.bottom()
 }
 
-/// The glyphs of the window. The room is behind the last fill of the complete screen.
+/// The glyphs of the window and of the tabs. The room is behind the last fill below the tabs.
 fn glyphs(desktop: &Desktop) -> Vec<(char, Point)> {
     let screen = Rect::at(0, 0, desktop.size.0, desktop.size.1);
+    let top = desktop.app.ui.title_height() as f32;
+    let window = Rect {
+        y: top,
+        height: screen.height - top,
+        ..screen
+    }
+    .shrink(desktop.app.ui.border as f32);
     let commands = &desktop.app.ui.canvas.commands;
     let start = commands.iter().rposition(
-        |command| matches!(command, Draw::Fill { area, .. } if is_inside(screen, *area)),
+        |command| matches!(command, Draw::Fill { area, .. } if is_inside(window, *area)),
     );
     let mut clip = screen;
     let mut found = Vec::new();
-    for command in &commands[start.expect("the screen behind the window is dim")..] {
+    for command in &commands[start.expect("the window covers the room")..] {
         match command {
             Draw::Clip(area) => clip = area.unwrap_or(screen),
             Draw::Glyph { glyph, at, .. } if *glyph != ' ' => {
@@ -118,8 +123,7 @@ fn glyphs(desktop: &Desktop) -> Vec<(char, Point)> {
 /// All controls and texts are in the window, and none covers a part of another one.
 fn check(desktop: &Desktop, name: &str) {
     let (width, height) = desktop.size;
-    let half = MARGIN / 2;
-    let case = Rect::at(half, half, width - MARGIN, height - MARGIN);
+    let case = Rect::at(0, 0, width, height);
     let controls = &desktop.app.ui.controls;
     assert!(controls.iter().any(|it| it.name == "X"), "{name}: no X");
     for (i, one) in controls.iter().enumerate() {

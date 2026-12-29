@@ -8,10 +8,10 @@ use crate::world::*;
 
 const GIT_STATION: (u32, u32) = (704, 64);
 const TV: (u32, u32) = (688, 272);
-const SYNC: (u32, u32) = (738, 38);
-const PUSH: (u32, u32) = (780, 38);
+const SYNC: (u32, u32) = (882, 217);
+const PUSH: (u32, u32) = (924, 217);
 /// Push in the question. A short address keeps it at its place.
-const CONFIRM: (u32, u32) = (565, 288);
+const CONFIRM: (u32, u32) = (762, 411);
 const REMOTE: &str = "../r.git";
 
 #[test]
