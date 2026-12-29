@@ -16,9 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: DeterminateSystems/nix-installer-action@main
-      - uses: DeterminateSystems/magic-nix-cache-action@main
       - name: Format check
         run: nix develop .#ci --command cargo fmt --all --check
       - name: Asset & sound generator checks
@@ -35,9 +34,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: DeterminateSystems/nix-installer-action@main
-      - uses: DeterminateSystems/magic-nix-cache-action@main
       - name: Windows Clippy
         run: nix develop .#windows --command cargo clippy --workspace -- -D warnings
       - name: Windows tests in Wine
@@ -48,9 +46,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: DeterminateSystems/nix-installer-action@main
-      - uses: DeterminateSystems/magic-nix-cache-action@main
       - name: Check raylib-sys
         run: nix build .#checks.x86_64-linux.raylib-sys --no-link
       - name: Build Linux, AppImage, and Windows packages

@@ -82,7 +82,9 @@
 
         for program in Office/bin/*.exe; do
           # Windows opens a terminal for other programs.
-          ${compiler.targetPrefix}objdump -p "$program" | grep -q 'Subsystem.*(Windows GUI)'
+          # Read the complete output first: grep closes a pipe at the first match, and objdump then fails.
+          headers=$(${compiler.targetPrefix}objdump -p "$program")
+          grep -q 'Subsystem.*(Windows GUI)' <<< "$headers"
         done
         for library in $(${compiler.targetPrefix}objdump -p Office/bin/*.exe | sed -n 's/.*DLL Name: //p' | tr A-Z a-z | sort -u); do
           case " ${lib.concatStringsSep " " systemLibraries} " in
