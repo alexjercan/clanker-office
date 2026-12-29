@@ -14,14 +14,6 @@ const PUSH: (u32, u32) = (780, 38);
 const CONFIRM: (u32, u32) = (565, 288);
 const REMOTE: &str = "../r.git";
 
-/// Wait until a button is there and on. Its label is brighter than the one of a button that is off.
-fn wait_button(screen: &Screen, (x, y): (u32, u32)) {
-    until("the button is on", || {
-        let area = screen.area((x as usize - 12, y as usize - 6), (24, 12));
-        area.iter().any(|[red, ..]| *red > 200).then_some(())
-    });
-}
-
 #[test]
 fn the_user_syncs_and_pushes_the_project() {
     let mut world = World::new();
@@ -48,7 +40,7 @@ fn the_user_syncs_and_pushes_the_project() {
     screen.wait_room();
     screen.click(GIT_STATION);
     screen.wait_window();
-    wait_button(&screen, SYNC);
+    screen.wait_button("Sync is on", SYNC);
     screen.click(SYNC);
     until("the commit of the other person comes", || {
         (world.git(&project, &["rev-parse", "HEAD"]) == theirs).then_some(())
@@ -58,10 +50,10 @@ fn the_user_syncs_and_pushes_the_project() {
     world.commit(&project, "Remove a line");
     let own = world.git(&project, &["rev-parse", "HEAD"]);
     // Without a new commit, the button is off.
-    wait_button(&screen, PUSH);
+    screen.wait_button("Push is on", PUSH);
     screen.save("git");
     screen.click(PUSH);
-    wait_button(&screen, CONFIRM);
+    screen.wait_button("the question is open", CONFIRM);
     screen.save("git-push");
     assert_eq!(world.git(&remote, &["rev-parse", "main"]), theirs);
     screen.click(CONFIRM);

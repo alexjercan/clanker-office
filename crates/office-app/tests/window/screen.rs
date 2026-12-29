@@ -285,6 +285,20 @@ impl Screen {
         });
     }
 
+    /// A button is there and on. Its label is brighter than the one of a button that is off.
+    fn has_button(&self, (x, y): (u32, u32)) -> bool {
+        let area = self.area((x as usize - 12, y as usize - 6), (24, 12));
+        area.iter().any(|[red, ..]| *red > 200)
+    }
+
+    pub fn wait_button(&self, what: &str, at: (u32, u32)) {
+        until(what, || self.has_button(at).then_some(()));
+    }
+
+    pub fn wait_no_button(&self, what: &str, at: (u32, u32)) {
+        until(what, || (!self.has_button(at)).then_some(()));
+    }
+
     /// A window covers the room with a shade.
     pub fn wait_window(&self) {
         until("a window opens", || {

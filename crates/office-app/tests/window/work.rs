@@ -18,6 +18,8 @@ const APPROVE: (u32, u32) = (790, 448);
 /// The first new line of the file.
 const NEW_LINE: (u32, u32) = (500, 206);
 const ADD_COMMENT: (u32, u32) = (758, 305);
+/// Only the form for the text to the agent has it here.
+const CANCEL: (u32, u32) = (400, 448);
 /// The to-do in the list of the whiteboard, and the button of its form.
 const TODO: (u32, u32) = (250, 69);
 const SHOW_WORK: (u32, u32) = (759, 421);
@@ -88,7 +90,12 @@ fn work_goes_from_a_comment_to_the_approval() {
     let place = &saved["comments"][0]["place"];
     assert_eq!((&place["file"], &place["line"]), (&json!(APP), &json!(2)));
     assert_eq!(place["line_text"], "2");
-    changes(&screen, PANE, || screen.click(SEND_BACK));
+    // The page knows about the save later than the disk. Until then, its buttons are off.
+    screen.wait_no_button("the editor of the comment closes", ADD_COMMENT);
+    screen.wait_button("Send back is on", SEND_BACK);
+    screen.click(SEND_BACK);
+    // Without the form, the next click at this place approves the work.
+    screen.wait_button("the form for the text is open", CANCEL);
     screen.write("Write the word.");
     sleep(MOMENT);
     screen.save("work-send-back");

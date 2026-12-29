@@ -267,7 +267,8 @@ fn queued_messages_survive_a_restart_and_lost_jobs_are_reported() {
     floor.api.save_draft(lead, "my draft");
     let file = floor.state_folder().join(FLOOR);
     until("the state has the message", || {
-        let text = fs::read_to_string(&file).unwrap();
+        // The first save can come later.
+        let text = fs::read_to_string(&file).ok()?;
         (text.contains("after the restart") && text.contains("sleep")).then_some(())
     });
     drop(floor);
