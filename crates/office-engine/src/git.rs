@@ -73,6 +73,8 @@ pub(crate) enum GitError {
     Start(String),
     #[error("Git did not end after {} seconds.", .0.as_secs())]
     Time(Duration),
+    #[error("The Git command was cancelled.")]
+    Cancelled,
     #[error("The output of Git is larger than {OUTPUT_MIB} MiB.")]
     Size,
     #[error("The project is not a Git repository.")]
@@ -254,7 +256,7 @@ impl Call<'_> {
         self
     }
 
-    fn run(self) -> Result<Output, GitError> {
+    fn run(self, is_cancelled: Option<&dyn Fn() -> bool>) -> Result<Output, GitError> {
         let mut environment = self.git.environment.clone();
         for (name, value) in self.environment {
             environment.set(name, value);
@@ -266,8 +268,21 @@ impl Call<'_> {
         };
         let output = collect(&launch, self.folder, self.input);
         self.git.runtime.block_on(async {
-            let output = tokio::time::timeout(self.time, output).await;
-            output.unwrap_or(Err(GitError::Time(self.time)))
+            let cancelled = async {
+                let Some(is_cancelled) = is_cancelled else {
+                    return std::future::pending().await;
+                };
+                while !is_cancelled() {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(GitError::Cancelled)
+            };
+            tokio::select! {
+                biased;
+                result = cancelled => result,
+                result = tokio::time::timeout(self.time, output) =>
+                    result.unwrap_or(Err(GitError::Time(self.time))),
+            }
         })
     }
 
@@ -279,9 +294,19 @@ impl Call<'_> {
         }
     }
 
+    pub fn bytes_until(self, is_cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>, GitError> {
+        match self.split(Some(is_cancelled))? {
+            Ok(text) => Ok(text),
+            Err(output) => Err(GitError::Failed(problem(&output))),
+        }
+    }
+
     /// `Err(problem)` inside: Git ended with the code for "no", for example because of a conflict.
-    fn split(self) -> Result<Result<Vec<u8>, Output>, GitError> {
-        let output = self.run()?;
+    fn split(
+        self,
+        is_cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Result<Result<Vec<u8>, Output>, GitError> {
+        let output = self.run(is_cancelled)?;
         match output.code {
             Some(0) => Ok(Ok(output.text)),
             Some(code) if code < FATAL => Ok(Err(output)),
@@ -296,12 +321,12 @@ impl Call<'_> {
     }
 
     pub fn answer(self) -> Result<Result<Vec<u8>, String>, GitError> {
-        Ok(self.split()?.map_err(|output| problem(&output)))
+        Ok(self.split(None)?.map_err(|output| problem(&output)))
     }
 
     /// The output for a normal end, and also for the code "no".
     pub fn either(self) -> Result<(bool, Vec<u8>), GitError> {
-        Ok(match self.split()? {
+        Ok(match self.split(None)? {
             Ok(text) => (true, text),
             Err(output) => (false, output.text),
         })
@@ -309,7 +334,7 @@ impl Call<'_> {
 
     /// The complete text of Git after each exit code that is not zero.
     pub fn problem(self) -> Result<Option<String>, GitError> {
-        let output = self.run()?;
+        let output = self.run(None)?;
         Ok((output.code != Some(0)).then(|| problem(&output)))
     }
 

@@ -983,8 +983,13 @@ These functions are in `FloorApi` only. No MCP tool, no bridge action and no hoo
   other processes, also the Nix daemon, are only in the numbers of the computer. A number that the
   system does not give is `None`, for example without a graphics card. The memory of the project on
   the card is `None` if the driver does not tell it for each process, which is normal on Windows.
-- **Disk:** a scan starts only on request. Links do not count, and a file with more names counts
-  once on Linux.
+- **Disk:** a scan starts only on request. Symbolic links are skipped and hardlinked files count
+  once on Linux. Work copies include the floor state's `work/` folder and linked Git worktrees
+  outside the project. The scan deduplicates resolved paths and skips missing or prunable worktrees.
+  In a Git project, ignored files and directories count as Build output. Tracked files and Git
+  metadata count as Project files. Without a Git repository, Build output uses `target`,
+  `node_modules`, `__pycache__`, and directories marked with `CACHEDIR.TAG`. The scan does not
+  look for project files in the system temporary directory.
 
 ## 3. Lifecycle and team mechanics
 

@@ -10,12 +10,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use office_core::printer::FILES_FOLDER;
+use office_core::state::resolve;
 use office_core::time;
 use office_core::utilization::{DiskUsage, ProcessOwner, ProcessUsage, Usage, UtilizationView};
 use office_harnesses::usage::{CpuTime, Family, Gpu, GpuReading, Reading};
 
 use crate::copies;
 use crate::floor::{Shared, lock};
+use crate::git::{self, Git, GitError};
 
 const PERIOD: Duration = Duration::from_secs(1);
 /// The use of the processor needs two readings, so the second one comes early.
@@ -310,7 +312,12 @@ impl Scan<'_> {
     }
 
     /// Count a folder with all below it, but no link. False: the scan was cancelled.
-    fn folder(&mut self, folder: &Path, part: Part, inner: impl Fn(&Path, Part) -> Part) -> bool {
+    fn folder(
+        &mut self,
+        folder: &Path,
+        part: Part,
+        inner: impl Fn(&Path, Part, bool) -> Option<Part>,
+    ) -> bool {
         let mut open = vec![(folder.to_owned(), part)];
         while let Some((folder, part)) = open.pop() {
             if (self.is_cancelled)() {
@@ -324,14 +331,19 @@ impl Scan<'_> {
                 let Some(kind) = self.check(entry.file_type()) else {
                     continue;
                 };
+                let path = entry.path();
+                let Some(part) = inner(&path, part, kind.is_dir()) else {
+                    continue;
+                };
                 if kind.is_dir() {
-                    let path = entry.path();
-                    let part = inner(&path, part);
                     open.push((path, part));
                 } else if kind.is_file()
                     && let Some(data) = self.check(entry.metadata())
                 {
                     self.add(part, &data);
+                }
+                if (self.is_cancelled)() {
+                    return false;
                 }
             }
         }
@@ -344,8 +356,91 @@ fn is_build(folder: &Path) -> bool {
     name.is_some_and(|name| BUILD_FOLDERS.contains(&name)) || folder.join(CACHE_MARK).is_file()
 }
 
+/// Git emits an empty field between records and gives the main worktree first.
+fn linked_paths(output: &[u8]) -> Vec<PathBuf> {
+    let fields: Vec<_> = output.split(|byte| *byte == 0).collect();
+    fields
+        .split(|field| field.is_empty())
+        .skip(1)
+        .filter(|record| {
+            !record.iter().any(|field| {
+                *field == b"bare" || *field == b"prunable" || field.starts_with(b"prunable ")
+            })
+        })
+        .filter_map(|record| record.first()?.strip_prefix(b"worktree ").map(git::path))
+        .collect()
+}
+
+impl Scan<'_> {
+    /// Missing Git metadata is normal for non-Git projects.
+    fn git_paths(
+        &mut self,
+        git: Option<&Git>,
+        project: &Path,
+    ) -> (Option<HashSet<PathBuf>>, Vec<PathBuf>) {
+        let Some(git) = git else {
+            self.usage.partial = project.ancestors().any(|path| path.join(".git").exists());
+            return (None, Vec::new());
+        };
+        let ignored = git
+            .call(
+                project,
+                [
+                    "ls-files",
+                    "--others",
+                    "--ignored",
+                    "--exclude-standard",
+                    "--directory",
+                    "-z",
+                ],
+            )
+            .bytes_until(self.is_cancelled);
+        let ignored = match ignored {
+            Err(GitError::NoRepository) => return (None, Vec::new()),
+            Err(GitError::Cancelled) => return (None, Vec::new()),
+            Err(_) => {
+                self.usage.partial = true;
+                HashSet::new()
+            }
+            Ok(bytes) => git::parts(&bytes)
+                .map(|path| git::path(path.strip_suffix(b"/").unwrap_or(path)))
+                .collect(),
+        };
+        let mut linked = Vec::new();
+        match git
+            .call(project, ["worktree", "list", "--porcelain", "-z"])
+            .bytes_until(self.is_cancelled)
+        {
+            Ok(bytes) => {
+                for path in linked_paths(&bytes) {
+                    if (self.is_cancelled)() {
+                        break;
+                    }
+                    if let Some(path) = self.check(resolve(&path))
+                        && path.is_dir()
+                    {
+                        linked.push(path);
+                    }
+                }
+            }
+            Err(_) => self.usage.partial = true,
+        }
+        (Some(ignored), linked)
+    }
+}
+
 /// `None`: the scan was cancelled.
-fn scan(project: &Path, state: &Path, is_cancelled: &dyn Fn() -> bool) -> Option<DiskUsage> {
+fn scan(
+    project: &Path,
+    state: &Path,
+    git: Option<&Git>,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Option<DiskUsage> {
+    if is_cancelled() {
+        return None;
+    }
+    let project = resolve(project).unwrap_or_else(|_| project.to_owned());
+    let state = resolve(state).unwrap_or_else(|_| state.to_owned());
     let mut scan = Scan {
         usage: DiskUsage::default(),
         known: HashSet::new(),
@@ -353,18 +448,57 @@ fn scan(project: &Path, state: &Path, is_cancelled: &dyn Fn() -> bool) -> Option
     };
     let [works, printer]: [PathBuf; 2] =
         [copies::FOLDER, FILES_FOLDER].map(|name| state.join(name));
-    let part_of = |path: &Path, part: Part| match part {
-        // The state can be in the project, for example if the project is the home folder.
-        _ if path == state => Part::State,
-        _ if path == works => Part::Works,
-        _ if path == printer => Part::Printer,
-        Part::Project if is_build(path) => Part::Build,
-        part => part,
+    let (ignored, mut linked) = scan.git_paths(git, &project);
+    if is_cancelled() {
+        return None;
+    }
+    linked.retain(|path| !path.starts_with(&project) && !path.starts_with(&works));
+    linked.sort();
+    linked.dedup();
+
+    let is_linked = |path: &Path| {
+        linked
+            .binary_search_by(|root| root.as_path().cmp(path))
+            .is_ok()
     };
-    let done = scan.folder(project, Part::Project, part_of)
-        && (state.starts_with(project) || scan.folder(state, Part::State, part_of));
+    let part_of = |path: &Path, part: Part, directory: bool| {
+        if path == project {
+            return None;
+        }
+        Some(match part {
+            _ if path == state => Part::State,
+            _ if path == works => Part::Works,
+            _ if path == printer => Part::Printer,
+            _ if is_linked(path) => Part::Works,
+            // Git metadata is project data, including metadata inside ignored folders.
+            Part::Build if path.file_name().is_some_and(|name| name == ".git") => Part::Project,
+            Part::Project
+                if path.file_name().is_none_or(|name| name != ".git")
+                    && ignored.as_ref().map_or_else(
+                        || directory && is_build(path),
+                        |ignored| {
+                            path.strip_prefix(&project)
+                                .is_ok_and(|relative| ignored.contains(relative))
+                        },
+                    ) =>
+            {
+                Part::Build
+            }
+            part => part,
+        })
+    };
+    let mut external = linked
+        .iter()
+        .filter(|root| !root.starts_with(&state) && !root.ancestors().skip(1).any(is_linked));
+    let done = scan.folder(&project, Part::Project, part_of)
+        && (state.starts_with(&project) || scan.folder(&state, Part::State, part_of))
+        && external.all(|root| {
+            scan.folder(root, Part::Works, |path, part, _| {
+                (path != project && path != state).then_some(part)
+            })
+        });
     scan.usage.scanned_at = time::now();
-    done.then_some(scan.usage)
+    (done && !is_cancelled()).then_some(scan.usage)
 }
 
 impl Shared {
@@ -431,7 +565,10 @@ impl Shared {
         }
         self.utilization.change(|view| view.scanning = true);
         self.work_later(|floor| {
-            let usage = scan(&floor.project, floor.folder.path(), &|| floor.is_closing());
+            let git = Git::new(&floor.environment, floor.common.runtime.clone()).ok();
+            let usage = scan(&floor.project, floor.folder.path(), git.as_ref(), &|| {
+                floor.is_closing()
+            });
             floor.utilization.change(|view| {
                 view.disk = usage.or(view.disk);
                 view.scanning = false;
@@ -444,11 +581,11 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use office_harnesses::environment::Environment;
     use office_harnesses::usage::Memory;
     #[cfg(target_os = "linux")]
     use {
         office_core::ids::AgentId,
-        office_harnesses::environment::Environment,
         office_harnesses::launch::Launch,
         office_harnesses::process::{ErrorOutput, Process},
     };
@@ -457,6 +594,14 @@ mod tests {
         let path = folder.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, vec![0; size]).unwrap();
+    }
+
+    fn test_git(runtime: &tokio::runtime::Runtime, folder: &Path) -> Git {
+        let mut environment = Environment::inherit();
+        environment.set("GIT_CONFIG_NOSYSTEM", "1");
+        environment.set("GIT_CONFIG_GLOBAL", folder.join("unused-git-config"));
+        environment.set("XDG_CONFIG_HOME", folder);
+        Git::new(&environment, runtime.handle().clone()).unwrap()
     }
 
     fn reading(busy: u64, total: u64) -> Reading {
@@ -572,7 +717,13 @@ mod tests {
             std::os::unix::fs::symlink(&state, project.join("link")).unwrap();
             std::os::unix::fs::symlink(&project, project.join("src/circle")).unwrap();
         }
-        let usage = scan(&project, &state, &|| false).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let git = test_git(&runtime, folder.path());
+        let usage = scan(&project, &state, Some(&git), &|| false).unwrap();
         assert_eq!((usage.project, usage.build), (7, 60));
         assert_eq!(
             (usage.works, usage.printer, usage.state),
@@ -580,9 +731,9 @@ mod tests {
         );
         assert_eq!(usage.total(), 13_167);
         assert!(!usage.partial && usage.scanned_at > 0);
-        assert_eq!(scan(&project, &state, &|| true), None);
+        assert_eq!(scan(&project, &state, None, &|| true), None);
         // The project has the state in it: no file counts two times.
-        let inside = scan(folder.path(), &state, &|| false).unwrap();
+        let inside = scan(folder.path(), &state, Some(&git), &|| false).unwrap();
         assert_eq!(
             DiskUsage {
                 scanned_at: 0,
@@ -596,6 +747,93 @@ mod tests {
     }
 
     #[test]
+    fn ignored_files_use_git_rules_instead_of_folder_names() {
+        let folder = tempfile::tempdir().unwrap();
+        let (project, state) = (folder.path().join("project"), folder.path().join("state"));
+        fs::create_dir(&project).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let git = test_git(&runtime, folder.path());
+        git.call(&project, ["init", "-q"]).done().unwrap();
+        fs::write(project.join(".gitignore"), "/probe-runs/\n/dist/\n*.log\n").unwrap();
+        write(&project, "dist/tracked", 11);
+        git.call(&project, ["add", "-f", "dist/tracked"])
+            .done()
+            .unwrap();
+        let before = scan(&project, &state, Some(&git), &|| false).unwrap();
+        assert_eq!(before.build, 0);
+        write(&project, "probe-runs/a/result.json", 10);
+        write(&project, "dist/ignored", 20);
+        write(&project, "results/run.log", 30);
+        write(&project, "results/keep", 40);
+        write(&project, "target/source", 50);
+        write(&project, "cache/CACHEDIR.TAG", 60);
+        let usage = scan(&project, &state, Some(&git), &|| false).unwrap();
+        assert!(!usage.partial);
+        assert_eq!(usage.build, 60);
+        assert_eq!(usage.project - before.project, 150);
+    }
+
+    #[test]
+    fn linked_worktrees_count_once_across_project_and_floor_state() {
+        let folder = tempfile::tempdir().unwrap();
+        let (project, state) = (folder.path().join("project"), folder.path().join("state"));
+        fs::create_dir(&project).unwrap();
+        fs::create_dir_all(state.join("work")).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let git = test_git(&runtime, folder.path());
+        git.call(&project, ["init", "-q"]).done().unwrap();
+        git.call(
+            &project,
+            [
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.test",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "Start",
+                "--allow-empty",
+            ],
+        )
+        .done()
+        .unwrap();
+        let external = folder.path().join("external copy");
+        let office = state.join("work/copy");
+        let inside = project.join("nested");
+        let prunable = folder.path().join("prunable");
+        for path in [&external, &office, &inside, &prunable] {
+            git.call(&project, ["worktree", "add", "-q", "--detach"])
+                .args([path])
+                .done()
+                .unwrap();
+        }
+        // The folder still exists, but Git marks this record as prunable.
+        fs::rename(prunable.join(".git"), folder.path().join("old-link")).unwrap();
+        write(&prunable, "data", 500);
+        write(&inside, "data", 300);
+        write(&external, "data", 100);
+        write(&office, "data", 200);
+        #[cfg(unix)]
+        fs::hard_link(external.join("data"), office.join("shared")).unwrap();
+        let expected = 300
+            + fs::metadata(external.join(".git")).unwrap().len()
+            + fs::metadata(office.join(".git")).unwrap().len();
+        let usage = scan(&project, &state, Some(&git), &|| false).unwrap();
+        assert_eq!(usage.works, expected);
+        assert!(!usage.partial);
+    }
+
+    #[test]
     #[cfg(unix)]
     fn a_folder_that_is_not_readable_makes_the_result_partial() {
         use std::os::unix::fs::PermissionsExt;
@@ -606,7 +844,7 @@ mod tests {
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o0)).unwrap();
         let readable = fs::read_dir(&closed).is_ok();
         let state = folder.path().join("missing");
-        let usage = scan(&folder.path().join("project"), &state, &|| false).unwrap();
+        let usage = scan(&folder.path().join("project"), &state, None, &|| false).unwrap();
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
         // The user root can read everything.
         assert!(readable || (usage.partial && usage.project == 7));
