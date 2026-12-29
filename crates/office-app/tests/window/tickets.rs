@@ -33,6 +33,8 @@ pub const LEFT_BUTTON: (u32, u32) = (500, 421);
 pub const RIGHT_BUTTON: (u32, u32) = (803, 421);
 /// Beside the reply.
 pub const TRY_AGAIN: (u32, u32) = (740, 421);
+/// The end of "Delete...". Only a saved ticket or mail has it. The "Cancel" of a form is shorter.
+const DELETE: (u32, u32) = (528, 421);
 const KEEP: (u32, u32) = (720, 421);
 /// The first chip, and the button after one chip.
 pub const FIRST_CHIP: (u32, u32) = (520, 390);
@@ -83,6 +85,12 @@ pub fn create(screen: &Screen, title: &str, text: &str) {
     screen.write(text);
     sleep(MOMENT);
     screen.click(RIGHT_BUTTON);
+    wait_saved(screen);
+}
+
+/// The form closes later than its text is on the disk. Until then, its buttons and Escape do nothing.
+pub fn wait_saved(screen: &Screen) {
+    screen.wait_button("the form closes after its save", DELETE);
 }
 
 /// The picture of a part changes after an action.
@@ -318,6 +326,7 @@ fn the_user_changes_repeats_and_deletes_tickets() {
     wait_ticket(&world, 1, "the ticket has another text", |ticket| {
         ticket.body == "Blue"
     });
+    wait_saved(&screen);
     create(&screen, "Second", "Text");
     wait_ticket(&world, 2, "the second ticket is there", |_| true);
     sleep(MOMENT);

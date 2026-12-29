@@ -27,15 +27,19 @@ fn an_idle_agent_sleeps_and_wakes_in_the_same_session() {
         form("Bob", Harness::Copilot, None),
     ];
     let (world, screen, mut app) = office_with(&team, &[("OFFICE_IDLE_SLEEP_SECS", "1")]);
-    for (desk, text) in [(1, "Hello"), (2, "Remember me")] {
-        send(&screen, desk, text);
-        wait_agent(&world, desk, &format!("Echo: {text}"));
-        if desk == 1 {
-            let job = json!({"description": "Keep the first floor busy", "argv": ["sleep", "100"]});
-            world.mcp(Harness::Claude).ok("background_start", job);
-        }
-        leave(&screen);
-    }
+    // The job starts during the turn. After it, the agent can sleep before the job is there.
+    let hold = Hold::new(&world);
+    send(&screen, 1, "Hello");
+    wait_agent(&world, 1, "Hello");
+    let job = json!({"description": "Keep the first floor busy", "argv": ["sleep", "100"]});
+    let mcp = world.mcp(Harness::Claude);
+    mcp.ok("background_start", job);
+    drop(hold);
+    wait_agent(&world, 1, "Echo: Hello");
+    leave(&screen);
+    send(&screen, 2, "Remember me");
+    wait_agent(&world, 2, "Echo: Remember me");
+    leave(&screen);
     send(&screen, 3, "wait");
     wait_agent(&world, 3, "wait");
     let question = json!({"questions": [{"question": "Which color?", "options": ["Red"],
@@ -43,7 +47,6 @@ fn an_idle_agent_sleeps_and_wakes_in_the_same_session() {
     world.mcp(Harness::Copilot).ok("ask_user", question);
     leave(&screen);
 
-    let mcp = world.mcp(Harness::Claude);
     until("Ada sleeps", || {
         (state(&mcp, 2) == "sleeping").then_some(())
     });

@@ -111,7 +111,7 @@ fn a_question_by_mail_does_not_stop_the_lead() {
         matches!(ticket.state, TicketState::Planning { reply: Some(_), .. })
     });
     // The window goes back to the ticket.
-    sleep(MOMENT);
+    tickets::wait_saved(&screen);
     screen.save("mail-answered");
     close(&screen);
 
@@ -203,7 +203,7 @@ fn a_refusal_comes_by_mail() {
     });
     assert_eq!(mail.last().body, "I want red.");
     wait_mail(&world, 1, "the lead gets the answer", |mail| !mail.waits());
-    sleep(MOMENT);
+    tickets::wait_saved(&screen);
     screen.click(ARCHIVE);
     wait_mail(&world, 1, "the mail is archived", |mail| mail.archived);
     sleep(MOMENT);

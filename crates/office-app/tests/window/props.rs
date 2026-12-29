@@ -17,6 +17,8 @@ use std::thread::sleep;
 const DESCRIPTION: (u32, u32) = (748, 327);
 /// Edit below a to-do, and Add or Save below its form.
 const LAST_BUTTON: (u32, u32) = (900, 421);
+/// Only a saved to-do has it.
+const ADD_SUBTASK: (u32, u32) = (836, 421);
 
 #[test]
 fn an_agent_claims_a_todo_of_the_user() {
@@ -66,7 +68,8 @@ fn a_todo_has_a_file_and_the_user_edits_it() {
     screen.click(LAST_BUTTON);
     let added = wait_todo("Paint");
     assert_eq!(added["files"][0]["name"], "notes.md", "{added}");
-    sleep(MOMENT);
+    // The form closes later than the to-do is on the disk. Until then, its buttons do nothing.
+    screen.wait_button("the form closes after its save", ADD_SUBTASK);
     screen.save("todo-view");
     screen.click(LAST_BUTTON);
     sleep(MOMENT);

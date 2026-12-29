@@ -288,9 +288,10 @@ fn a_minimized_window_continues() {
     };
     sleep(QUIET);
     minimize();
-    screen.xdo(&["windowmap", &screen.window]);
-    // The window manager needs a moment to show it, and a part can be outside of the screen.
+    // The window manager needs a moment to show it, and a part can be outside of the screen. It can also
+    // have one more request to minimize the window.
     until("the window is back", || {
+        screen.xdo(&["windowmap", &screen.window]);
         screen.xdo(&["windowmove", &screen.window, "20", "40"]);
         let picture = ["-window", &screen.window, "-depth", "8", "rgb:-"];
         let picture = screen.run("import", &picture)?;
