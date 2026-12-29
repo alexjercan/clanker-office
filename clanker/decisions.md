@@ -21,6 +21,9 @@ a task says something else, stop and ask the user. Do not choose one yourself.
   jump to another window shows a button with the name of the place to go back, as on iOS.
 - Escape goes back one step. `X` and a click outside close everything.
 - Reference chips in mail, chat, and tickets show a hover preview card. No other floating previews for now.
+- Never wrap reference mentions (to-dos, mails, tickets, printer files, or jobs — e.g. to-do #112,
+  Mail #73, ticket #14, file #350, job #23) in backticks. Inline code spans prevent them from
+  rendering as clickable reference chips.
 - The feeling is an office and a game, not a tool for Git. Say "Work", "Ready for review", "Approve",
   "Send back...". Never "worktree", "merge", "commit" or "rebase" in the rest of the app. The branch
   name can be there, small. Exception: the dedicated **Git station** window (user-approved in v2.1)
