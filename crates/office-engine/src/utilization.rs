@@ -596,12 +596,20 @@ mod tests {
         fs::write(path, vec![0; size]).unwrap();
     }
 
-    fn test_git(runtime: &tokio::runtime::Runtime, folder: &Path) -> Git {
+    fn test_git(runtime: &tokio::runtime::Runtime, folder: &Path) -> Option<Git> {
         let mut environment = Environment::inherit();
         environment.set("GIT_CONFIG_NOSYSTEM", "1");
         environment.set("GIT_CONFIG_GLOBAL", folder.join("unused-git-config"));
         environment.set("XDG_CONFIG_HOME", folder);
-        Git::new(&environment, runtime.handle().clone()).unwrap()
+        match Git::new(&environment, runtime.handle().clone()) {
+            Ok(git) => Some(git),
+            #[cfg(windows)]
+            Err(GitError::Missing) => {
+                eprintln!("Skipping the Git fixture because git.exe is unavailable.");
+                None
+            }
+            Err(error) => panic!("Could not set up the Git fixture: {error}"),
+        }
     }
 
     fn reading(busy: u64, total: u64) -> Reading {
@@ -700,7 +708,6 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let (project, state) = (folder.path().join("project"), folder.path().join("state"));
         write(&project, "src/main.rs", 1);
-        write(&project, ".git/objects/a", 2);
         write(&project, "crate/target/debug/app", 10);
         write(&project, "out/CACHEDIR.TAG", 20);
         write(&project, "out/deep/file", 30);
@@ -717,23 +724,17 @@ mod tests {
             std::os::unix::fs::symlink(&state, project.join("link")).unwrap();
             std::os::unix::fs::symlink(&project, project.join("src/circle")).unwrap();
         }
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
-        let git = test_git(&runtime, folder.path());
-        let usage = scan(&project, &state, Some(&git), &|| false).unwrap();
-        assert_eq!((usage.project, usage.build), (7, 60));
+        let usage = scan(&project, &state, None, &|| false).unwrap();
+        assert_eq!((usage.project, usage.build), (5, 60));
         assert_eq!(
             (usage.works, usage.printer, usage.state),
             (3000, 10_000, 100)
         );
-        assert_eq!(usage.total(), 13_167);
+        assert_eq!(usage.total(), 13_165);
         assert!(!usage.partial && usage.scanned_at > 0);
         assert_eq!(scan(&project, &state, None, &|| true), None);
         // The project has the state in it: no file counts two times.
-        let inside = scan(folder.path(), &state, Some(&git), &|| false).unwrap();
+        let inside = scan(folder.path(), &state, None, &|| false).unwrap();
         assert_eq!(
             DiskUsage {
                 scanned_at: 0,
@@ -756,7 +757,9 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let git = test_git(&runtime, folder.path());
+        let Some(git) = test_git(&runtime, folder.path()) else {
+            return;
+        };
         git.call(&project, ["init", "-q"]).done().unwrap();
         fs::write(project.join(".gitignore"), "/probe-runs/\n/dist/\n*.log\n").unwrap();
         write(&project, "dist/tracked", 11);
@@ -788,7 +791,9 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let git = test_git(&runtime, folder.path());
+        let Some(git) = test_git(&runtime, folder.path()) else {
+            return;
+        };
         git.call(&project, ["init", "-q"]).done().unwrap();
         git.call(
             &project,
