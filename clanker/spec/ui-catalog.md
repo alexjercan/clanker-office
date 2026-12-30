@@ -2010,10 +2010,15 @@ windows of a floor. It does not open over the Building Directory, or while a flo
 `target/captures/v2/v2-report-*.png`.
 
 - At the left is the screenshot: the window as it was before F10. At the right is Description with Mic
-  (section 16). Below them are Cancel and Send.
-- Send makes a ticket of this floor. Its title is the first line of the text. Its text is the
+  (section 16). Below them are Cancel, Floor and Send.
+- Floor is the floor that gets the ticket. Its list has all open floors, with the name of their folder. Folders
+  with the same name show also the folder around them, or the complete path. The choice is for all next
+  reports, from each floor, also after a restart. Without a choice, or while the chosen floor is not open,
+  the report starts with the floor where the user is. This does not change the choice.
+- Send makes a ticket of the floor in Floor. Its title is the first line of the text. Its text is the
   complete text and the picture, which is the attachment `screenshot.png`. Then the report closes, and the
-  ticket comes out of the Tickets machine.
+  ticket comes out of the Tickets machine of its floor. If this floor closed since then, an error shows, and
+  no floor gets the ticket.
 - Send needs a text, and it waits for the screenshot. While the engine saves, the report is disabled.
 - An error shows above the buttons. The text and the screenshot stay. If there is no screenshot because
   of an error, the text can go alone.

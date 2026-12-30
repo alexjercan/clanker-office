@@ -1,5 +1,7 @@
 //! Settings files of the user, for all floors.
 
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
@@ -13,13 +15,18 @@ const VOICE_LOCK: &str = "voice.lock";
 
 pub const THEME_FILE: &str = "theme";
 pub const SOUNDS_FILE: &str = "sounds";
+/// The project of the floor for the bug reports.
+pub const REPORT_FLOOR_FILE: &str = "report-floor";
 const LOOK_LOCK: &str = "look.lock";
 const SOUNDS_ON: &str = "on";
 const SOUNDS_OFF: &str = "off";
 const THEME_PROBLEM: &str = "Could not read the saved theme.";
 const SOUNDS_PROBLEM: &str = "Could not read the saved sound setting.";
+const REPORT_FLOOR_PROBLEM: &str = "Could not read the saved floor for bug reports.";
 const THEME_NOT_SAVED: &str = "Could not save the theme.";
 const SOUNDS_NOT_SAVED: &str = "Could not save the sound setting.";
+const REPORT_FLOOR_NOT_SAVED: &str = "Could not save the floor for bug reports.";
+const REPORT_FLOOR_NOT_TEXT: &str = "Its path is not valid Unicode text.";
 const SOUNDS_INVALID: &str = "The saved sound setting is not on or off.";
 
 /// A loaded setting, and a text for the user if the source was not usable.
@@ -144,12 +151,15 @@ impl VoiceSettings {
     }
 }
 
-/// The look and the sound of the app. All floors and the start screen have the same.
+/// The look and the sound of the app, and the floor for bug reports. All floors and the start screen have the
+/// same.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LookSettings {
     /// The ID of a theme. `None` means the default theme.
     pub theme: Option<String>,
     pub sounds: bool,
+    /// The project that gets the bug reports. `None` until the user chooses one.
+    pub report_floor: Option<PathBuf>,
 }
 
 /// Why the file of a setting is not usable, or does not have the newest value.
@@ -157,11 +167,12 @@ pub struct LookSettings {
 pub struct LookProblems {
     pub theme: Option<String>,
     pub sounds: Option<String>,
+    pub report_floor: Option<String>,
 }
 
 impl LookProblems {
     pub fn text(&self) -> Option<String> {
-        let problems: Vec<&str> = [&self.theme, &self.sounds]
+        let problems: Vec<&str> = [&self.theme, &self.sounds, &self.report_floor]
             .into_iter()
             .filter_map(|problem| problem.as_deref())
             .collect();
@@ -174,6 +185,7 @@ impl Default for LookSettings {
         Self {
             theme: None,
             sounds: true,
+            report_floor: None,
         }
     }
 }
@@ -195,6 +207,7 @@ impl LookSettings {
         };
         let (theme, theme_problem) = read(THEME_FILE, THEME_PROBLEM);
         let (sounds, mut sounds_problem) = read(SOUNDS_FILE, SOUNDS_PROBLEM);
+        let (report_floor, report_floor_problem) = read(REPORT_FLOOR_FILE, REPORT_FLOOR_PROBLEM);
         let sounds = match sounds.as_deref() {
             None | Some(SOUNDS_ON) => true,
             Some(SOUNDS_OFF) => false,
@@ -206,10 +219,14 @@ impl LookSettings {
         let look = Self {
             theme: theme.filter(|theme| !theme.is_empty()),
             sounds,
+            report_floor: report_floor
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from),
         };
         let problems = LookProblems {
             theme: theme_problem,
             sounds: sounds_problem,
+            report_floor: report_floor_problem,
         };
         Ok((look, problems))
     }
@@ -223,6 +240,14 @@ impl LookSettings {
         let text = if on { SOUNDS_ON } else { SOUNDS_OFF };
         Self::write(folders, SOUNDS_FILE, text)
             .map_err(|error| format!("{SOUNDS_NOT_SAVED} {error}"))
+    }
+
+    pub fn save_report_floor(folders: &Folders, project: &Path) -> Result<(), String> {
+        let text = project
+            .to_str()
+            .ok_or_else(|| format!("{REPORT_FLOOR_NOT_SAVED} {REPORT_FLOOR_NOT_TEXT}"))?;
+        Self::write(folders, REPORT_FLOOR_FILE, text)
+            .map_err(|error| format!("{REPORT_FLOOR_NOT_SAVED} {error}"))
     }
 
     /// Each setting has its own file, so another app with old values cannot undo the other setting.
@@ -310,9 +335,14 @@ mod tests {
         assert_eq!(load(), (LookSettings::default(), None));
         LookSettings::save_theme(&folders, "retro-90s").unwrap();
         LookSettings::save_sounds(&folders, false).unwrap();
+        // The files of an app without the floor for bug reports are complete.
+        assert_eq!(load().0.report_floor, None);
+        assert_eq!(load().1, None);
+        LookSettings::save_report_floor(&folders, Path::new("/projects/my office")).unwrap();
         let settings = |sounds| LookSettings {
             theme: Some("retro-90s".into()),
             sounds,
+            report_floor: Some("/projects/my office".into()),
         };
         assert_eq!(load(), (settings(false), None));
         // One damaged file does not change the other setting.

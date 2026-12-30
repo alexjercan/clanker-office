@@ -95,7 +95,7 @@ pub struct Directory {
 }
 
 /// A root folder has no name.
-fn folder_name(path: &Path) -> String {
+pub fn folder_name(path: &Path) -> String {
     let name = path.file_name().unwrap_or(path.as_os_str());
     name.to_string_lossy().into_owned()
 }

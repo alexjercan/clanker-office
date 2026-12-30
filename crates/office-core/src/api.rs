@@ -493,11 +493,12 @@ pub enum DictationEvent {
 
 /// Settings of all floors: the look, accounts, models, voice, and the content for the hire form.
 pub trait SettingsApi: Send + Sync {
-    /// The theme and the sounds of all floors and of the start screen.
+    /// The theme and the sounds of all floors and of the start screen, and the floor for bug reports.
     fn look(&self) -> LookSettings;
     fn save_theme(&self, theme: &str);
     fn save_sounds(&self, on: bool);
-    /// Why a saved theme or sound setting was not usable, or why the last change is not on the disk.
+    fn save_report_floor(&self, project: &Path);
+    /// Why one of these saved settings was not usable, or why the last change is not on the disk.
     fn look_problem(&self) -> Option<String>;
 
     fn accounts(&self) -> Vec<AccountView>;

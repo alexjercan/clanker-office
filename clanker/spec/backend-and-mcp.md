@@ -1107,6 +1107,7 @@ The usage-limit reason works only for Codex, Claude, and AGY models that start w
 | `voice.json` | Dictation | `voice.json.tmp`, `voice.lock` |
 | `theme` | Theme ID of all floors, plain text | `theme.tmp`, `look.lock` |
 | `sounds` | `on` or `off` for all floors, plain text; missing = on | `sounds.tmp`, `look.lock` |
+| `report-floor` | Project path of the floor for bug reports, plain text; missing = no choice | `report-floor.tmp`, `look.lock` |
 | `<project>/agents.json` | Agents, to-dos, transcripts | `agents.tmp`, `agents.lock` |
 | `<project>/agent-<id>.draft` | Text in the message box | `.tmp` suffix |
 | `<project>/agent-<id>.unsent` | Text that was not delivered, at most 16 MiB | `.tmp` suffix |

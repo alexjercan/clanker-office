@@ -1734,6 +1734,10 @@ impl SettingsApi for FakeSettings {
         state.look_problems.sounds = None;
     }
 
+    fn save_report_floor(&self, project: &Path) {
+        lock(&self.0).look.report_floor = Some(project.to_owned());
+    }
+
     fn look_problem(&self) -> Option<String> {
         lock(&self.0).look_problems.text()
     }

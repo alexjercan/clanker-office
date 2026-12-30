@@ -1,7 +1,7 @@
 //! Settings of all floors: the look, accounts, models, skills, prompts and voice.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread::JoinHandle;
 
@@ -35,6 +35,7 @@ struct State {
     /// The file does not have the newest value.
     unsaved_theme: bool,
     unsaved_sounds: bool,
+    unsaved_report_floor: bool,
     accounts: Vec<AccountView>,
     models: Arc<ModelCatalog>,
     models_warning: Option<String>,
@@ -141,13 +142,15 @@ impl Drop for Settings {
 impl Inner {
     /// Only the worker calls this, so an older value cannot come after a newer one.
     fn save_look(&self) {
-        let (theme, sounds) = {
+        let (theme, sounds, report_floor) = {
             let mut state = lock(&self.state);
             let theme = std::mem::take(&mut state.unsaved_theme);
             let sounds = std::mem::take(&mut state.unsaved_sounds);
+            let report_floor = std::mem::take(&mut state.unsaved_report_floor);
             (
                 state.look.theme.clone().filter(|_| theme),
                 sounds.then_some(state.look.sounds),
+                state.look.report_floor.clone().filter(|_| report_floor),
             )
         };
         // The problem of a setting stays until its file is written.
@@ -158,6 +161,10 @@ impl Inner {
         if let Some(on) = sounds {
             let problem = LookSettings::save_sounds(&self.folders, on).err();
             lock(&self.state).look_problems.sounds = problem;
+        }
+        if let Some(project) = report_floor {
+            let problem = LookSettings::save_report_floor(&self.folders, &project).err();
+            lock(&self.state).look_problems.report_floor = problem;
         }
     }
 
@@ -252,6 +259,13 @@ impl SettingsApi for Settings {
         self.change_look(|state| {
             state.look.sounds = on;
             state.unsaved_sounds = true;
+        });
+    }
+
+    fn save_report_floor(&self, project: &Path) {
+        self.change_look(|state| {
+            state.look.report_floor = Some(project.to_owned());
+            state.unsaved_report_floor = true;
         });
     }
 

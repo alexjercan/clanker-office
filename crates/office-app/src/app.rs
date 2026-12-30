@@ -165,12 +165,12 @@ impl Floor {
         ui.selection.clear();
     }
 
-    fn open_feedback(&mut self, ui: &mut Ui, settings: &dyn SettingsApi) {
+    fn open_feedback(&mut self, ui: &mut Ui, office: &dyn OfficeApi, settings: &dyn SettingsApi) {
         if self.feedback.is_some() {
             return;
         }
         Self::cover(ui, settings);
-        self.feedback = Some(Feedback::open(ui));
+        self.feedback = Some(Feedback::open(ui, office, settings, &self.view.path));
     }
 
     /// A new machine asks the user, but only if the user is in the room.
@@ -658,7 +658,7 @@ impl App {
         }
         .draw();
         if !self.has_start_window() && self.ui.input.pressed(Key::KEY_F10) {
-            floor.open_feedback(&mut self.ui, &*self.settings);
+            floor.open_feedback(&mut self.ui, &*self.office, &*self.settings);
         }
         self.handle_keys(floor);
         let tooltip = self.handle_mouse(floor, view);
@@ -717,7 +717,7 @@ impl App {
         }
         if let Some(mut feedback) = floor.feedback.take() {
             self.ui.accept = !is_behind;
-            let stays = feedback.update(&mut self.ui, &*floor.api, &*self.settings);
+            let stays = feedback.update(&mut self.ui, &*self.office, &*self.settings);
             floor.feedback = stays.then_some(feedback);
             self.ui.accept = true;
         }

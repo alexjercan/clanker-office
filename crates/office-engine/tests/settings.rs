@@ -12,7 +12,9 @@ use office_core::account::AccountState;
 use office_core::api::SettingsApi;
 use office_core::harness::Harness;
 use office_core::models::Model;
-use office_core::settings::{LookSettings, SOUNDS_FILE, THEME_FILE, VoiceSettings};
+use office_core::settings::{
+    LookSettings, REPORT_FLOOR_FILE, SOUNDS_FILE, THEME_FILE, VoiceSettings,
+};
 use office_core::state::StateFolder;
 use office_engine::{IDLE_SLEEP, IDLE_SLEEP_VARIABLE, Settings, idle_sleep};
 
@@ -104,7 +106,7 @@ fn the_sleep_time_of_the_environment_must_be_a_number() {
 }
 
 #[test]
-fn the_theme_and_the_sounds_are_for_all_projects_and_stay_after_a_restart() {
+fn the_look_and_the_floor_for_reports_are_for_all_projects_and_stay_after_a_restart() {
     let mut world = World::new();
     let floor = world.open();
     // Files of a project have no effect.
@@ -120,16 +122,22 @@ fn the_theme_and_the_sounds_are_for_all_projects_and_stay_after_a_restart() {
     let look = LookSettings {
         theme: Some("retro-90s".into()),
         sounds: false,
+        report_floor: Some("/projects/office".into()),
     };
     first.save_theme("warm-amber");
     first.save_theme("retro-90s");
     first.save_sounds(false);
+    first.save_report_floor(Path::new("/projects/office"));
     assert_eq!(first.look(), look, "the change is there at once");
     drop(first);
     let again = settings(&world);
     assert_eq!((again.look(), again.look_problem()), (look, None));
     let saved = |folder: &Path, name: &str| fs::read_to_string(folder.join(name)).unwrap();
     assert_eq!(saved(&world.folders().app(), THEME_FILE), "retro-90s");
+    assert_eq!(
+        saved(&world.folders().app(), REPORT_FLOOR_FILE),
+        "/projects/office"
+    );
     assert_eq!(saved(&project, THEME_FILE), "phosphor-green");
     assert_eq!(saved(&project, SOUNDS_FILE), "loud");
 }
