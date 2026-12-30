@@ -170,6 +170,9 @@ capabilities natively from day one:
   - No unread CLI stdout/stderr output,
   - No compaction in progress, no undelivered finished-job notice, and no
     running `/btw` side-question.
+- AGY sessions that have handled a turn stay open when idle. ACP does not report whether AGY's
+  own background work has finished. The running process also keeps its floor out of automatic
+  eviction while the session is open.
 - **MCP state:** `list_agents` reports `"sleeping"` for sleeping agents.
 - **Visuals & simulation:**
   - Floating 3-4 frame animated pixel `Zzz` badge from `assets/office/badges.png`

@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use office_core::agent::{ProcessState, TurnState};
+use office_core::harness::Harness;
 
 use office_core::ids::{AgentId, TodoId};
 use office_core::time;
@@ -355,7 +356,11 @@ impl State {
             || self.ticket_candidate(agent).is_some()
             || self.todo_candidate(agent).is_some();
         let restart = agent.restart && !has_work;
-        let due = now.saturating_duration_since(agent.last_active) >= idle;
+        // AGY can keep CLI-owned background work after its ACP turn ends.
+        // Restarting the process discards that work, even if the conversation resumes.
+        let keeps_background_work = agent.config.harness() == Harness::Agy && agent.can_resume();
+        let due =
+            !keeps_background_work && now.saturating_duration_since(agent.last_active) >= idle;
         if has_work {
             if let Some(agent) = self.quiet_mut(id) {
                 agent.last_active = now;

@@ -196,6 +196,10 @@ agy acp --stdio --sandbox=false --dangerously-skip-permissions
 ```
 
   The Windows command is `type deny.json`. That file has the same decision object.
+- AGY runs an ACP process for each Office agent. After it has handled a turn, Office keeps it
+  alive during idle periods because AGY can have CLI-owned background work after the turn ends.
+  Restarting ACP resumes the conversation but discards that work. A floor close or an explicit
+  restart still stops the ACP process.
 - Model and thinking are not in `argv`. After the session opens, send
   `session/set_config_option` for `model`, then for `thought_level`. Compare
   `configOptions[].currentValue` with the request.

@@ -31,9 +31,12 @@ fn stays_awake(floor: &Floor<'_>, id: AgentId, why: &str) {
 }
 
 #[test]
-fn all_harnesses_sleep_and_wake_with_the_same_session() {
+fn idle_harnesses_sleep_and_wake_with_the_same_session() {
     std::thread::scope(|scope| {
-        for harness in Harness::ALL {
+        for harness in Harness::ALL
+            .into_iter()
+            .filter(|harness| *harness != Harness::Agy)
+        {
             scope.spawn(move || {
                 let world = World::with_sleep(SLEEP);
                 let floor = world.open();
@@ -57,6 +60,17 @@ fn all_harnesses_sleep_and_wake_with_the_same_session() {
             });
         }
     });
+}
+
+#[test]
+fn a_used_agy_session_stays_alive_across_the_idle_timeout() {
+    let world = World::with_sleep(SLEEP);
+    let floor = world.open();
+    let ada = floor.hire("Ada", Harness::Agy, None);
+    assert_eq!(floor.turn(ada, "first"), "Echo: first");
+    stays_awake(&floor, ada, "AGY can still have CLI-owned background work");
+    assert_eq!(floor.turn(ada, "recall"), "First: first");
+    assert_eq!(world.starts(Harness::Agy), 1);
 }
 
 #[test]
