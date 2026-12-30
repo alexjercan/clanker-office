@@ -181,21 +181,23 @@ codex app-server --stdio --config sandbox_mode="danger-full-access"
 
 ```text
 agy acp --stdio --sandbox=false --dangerously-skip-permissions
-  --add-dir <resources>/modules/agent/agy-policy/linux
+  --add-dir <resources>/assets/agent/agy-policy/linux
 ```
 
-- Windows uses `agy-policy/windows`. The folder must have a readable
-  `.agents/hooks.json` (Windows also `.agents/deny.json`). If not: "The Clanker
-  AGY delegation hook is missing or unreadable."
-- The Linux hook blocks the delegation tools of AGY:
+- Windows uses `agy-policy/windows`. All files of the policy must be readable. If
+  not: "The Clanker AGY hook is missing or unreadable."
+- `.agents/hooks.json` denies the tools of AGY that Clanker replaces. AGY still
+  shows them to the model. The reason names the Clanker tools:
 
-```json
-{"clanker-delegation":{"PreToolUse":[{
-  "matcher":"^(invoke_subagent|start_subagent|define_subagent|manage_subagents|send_message|run_workflow|swarm)$",
-  "hooks":[{"type":"command","command":"printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Use the Clanker MCP tools for delegation.\"}'"}]}]}}
-```
+| Tools of AGY | Clanker tools |
+|---|---|
+| `invoke_subagent`, `start_subagent`, `define_subagent`, `manage_subagents`, `send_message`, `run_workflow`, `swarm` | `list_agents`, `todo_create`, `send_message` |
+| `manage_task`, `schedule` | `background_*` |
+| `ask_question` | `ask_user`, `mail_send`, `send_message` |
+| `update_steps` | `todo_*` |
 
-  The Windows command is `type deny.json`. That file has the same decision object.
+  The Linux hook prints the decision with `printf`. The Windows hook prints a file
+  with `type`, for example `type deny-jobs.json`.
 - AGY runs an ACP process for each Office agent. After it has handled a turn, Office keeps it
   alive during idle periods because AGY can have CLI-owned background work after the turn ends.
   Restarting ACP resumes the conversation but discards that work. A floor close or an explicit

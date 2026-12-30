@@ -1,12 +1,39 @@
 {
-  "clanker-delegation": {
+  "clanker-tools": {
     "PreToolUse": [
       {
         "matcher": "^(invoke_subagent|start_subagent|define_subagent|manage_subagents|send_message|run_workflow|swarm)$",
         "hooks": [
           {
             "type": "command",
-            "command": "printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Use the Clanker MCP tools for delegation.\"}'"
+            "command": "printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Use the Clanker MCP tools for delegation: list_agents, todo_create and send_message.\"}'"
+          }
+        ]
+      },
+      {
+        "matcher": "^(manage_task|schedule)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Use the Clanker MCP tools for background jobs: background_start, background_list, background_output and background_stop.\"}'"
+          }
+        ]
+      },
+      {
+        "matcher": "^(ask_question)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Use the Clanker MCP tools for questions: ask_user or mail_send. If you report to an agent, use send_message.\"}'"
+          }
+        ]
+      },
+      {
+        "matcher": "^(update_steps)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Use the Clanker MCP tools for to-dos: todo_list, todo_create and todo_update.\"}'"
           }
         ]
       }

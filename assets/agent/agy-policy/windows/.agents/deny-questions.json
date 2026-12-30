@@ -1,0 +1,1 @@
+{"decision":"deny","reason":"Use the Clanker MCP tools for questions: ask_user or mail_send. If you report to an agent, use send_message."}

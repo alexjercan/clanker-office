@@ -1,0 +1,1 @@
+{"decision":"deny","reason":"Use the Clanker MCP tools for background jobs: background_start, background_list, background_output and background_stop."}

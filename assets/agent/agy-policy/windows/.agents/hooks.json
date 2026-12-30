@@ -1,12 +1,39 @@
 {
-  "clanker-delegation": {
+  "clanker-tools": {
     "PreToolUse": [
       {
         "matcher": "^(invoke_subagent|start_subagent|define_subagent|manage_subagents|send_message|run_workflow|swarm)$",
         "hooks": [
           {
             "type": "command",
-            "command": "type deny.json"
+            "command": "type deny-delegation.json"
+          }
+        ]
+      },
+      {
+        "matcher": "^(manage_task|schedule)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "type deny-jobs.json"
+          }
+        ]
+      },
+      {
+        "matcher": "^(ask_question)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "type deny-questions.json"
+          }
+        ]
+      },
+      {
+        "matcher": "^(update_steps)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "type deny-todos.json"
           }
         ]
       }

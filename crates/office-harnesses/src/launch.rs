@@ -38,7 +38,13 @@ const AGY_POLICY: &str = "assets/agent/agy-policy/windows";
 #[cfg(not(windows))]
 const AGY_POLICY_FILES: [&str; 1] = [".agents/hooks.json"];
 #[cfg(windows)]
-const AGY_POLICY_FILES: [&str; 2] = [".agents/hooks.json", ".agents/deny.json"];
+const AGY_POLICY_FILES: [&str; 5] = [
+    ".agents/hooks.json",
+    ".agents/deny-delegation.json",
+    ".agents/deny-jobs.json",
+    ".agents/deny-questions.json",
+    ".agents/deny-todos.json",
+];
 
 /// Why a harness cannot start on this computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -47,7 +53,7 @@ pub enum Unavailable {
     Claude,
     #[error("Install Antigravity CLI and put agy on PATH.")]
     Agy,
-    #[error("The Clanker AGY delegation hook is missing or unreadable.")]
+    #[error("The Clanker AGY hook is missing or unreadable.")]
     AgyPolicy,
     #[error("Install GitHub Copilot CLI and put copilot on PATH.")]
     Copilot,
