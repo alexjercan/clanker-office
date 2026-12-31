@@ -9,7 +9,7 @@ use crate::harness::{AgentConfig, ContextUsage, Harness};
 use crate::ids::AgentId;
 
 pub const DESK_COUNT: u8 = 8;
-pub const AVATAR_COUNT: u8 = 8;
+pub const AVATAR_COUNT: u8 = 16;
 /// Two failures in sequence send an agent away.
 pub const TURN_FAILURE_LIMIT: u8 = 2;
 /// The text while the account probe runs.
@@ -340,10 +340,12 @@ mod tests {
     }
 
     #[test]
-    fn desks_are_from_one_to_eight() {
+    fn desks_and_avatars_have_a_range() {
         assert_eq!(Desk::new(0), None);
         assert_eq!(Desk::new(9), None);
         assert_eq!(Desk::all().count(), 8);
-        assert!(serde_json::from_str::<Avatar>("9").is_err());
+        assert!(serde_json::from_str::<Avatar>("0").is_err());
+        assert!(serde_json::from_str::<Avatar>("16").is_ok());
+        assert!(serde_json::from_str::<Avatar>("17").is_err());
     }
 }

@@ -100,6 +100,14 @@ const EMPLOYEES: [&str; AVATAR_COUNT as usize] = [
     "employee_6.png",
     "employee_7.png",
     "employee_8.png",
+    "employee_9.png",
+    "employee_10.png",
+    "employee_11.png",
+    "employee_12.png",
+    "employee_13.png",
+    "employee_14.png",
+    "employee_15.png",
+    "employee_16.png",
 ];
 
 impl Sheet {

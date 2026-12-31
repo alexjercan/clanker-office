@@ -662,7 +662,7 @@ A menu opens upward if there is no space below. It scrolls after 8 rows.
 | --- | --- | --- |
 | Left | Name | Placeholder "Employee name" |
 | Left | Reports to | "You (Boss)" or an employee |
-| Left | Look | 8 avatars |
+| Left | Look | 16 avatars |
 | Left | Harness | Pi, Claude Code, AGY, Codex, GitHub Copilot |
 | Left | Model | List of the harness. Without models: "Add models in the clock settings" |
 | Left | Thinking | One button for each level of the model |

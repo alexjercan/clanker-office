@@ -187,6 +187,14 @@ no gap or margin. Dimensions are width x height.
 | `employee_6.png` | 128 x 416 | 32 x 32 | 52 | 4 columns x 13 rows. Walk, idle, talk, and type, as below |
 | `employee_7.png` | 128 x 416 | 32 x 32 | 52 | 4 columns x 13 rows. Walk, idle, talk, and type, as below |
 | `employee_8.png` | 128 x 416 | 32 x 32 | 52 | 4 columns x 13 rows. Walk, idle, talk, and type, as below |
+| `employee_9.png` | 128 x 416 | 32 x 32 | 52 | 4 columns x 13 rows. Walk, idle, talk, and type, as below |
+| `employee_10.png` | 128 x 416 | 32 x 32 | 52 | 4 columns x 13 rows. Walk, idle, talk, and type, as below |
+| `employee_11.png` | 128 x 416 | 32 x 32 | 52 | 4 columns x 13 rows. Walk, idle, talk, and type, as below |
+| `employee_12.png` | 128 x 416 | 32 x 32 | 52 | 4 columns x 13 rows. Walk, idle, talk, and type, as below |
+| `employee_13.png` | 128 x 416 | 32 x 32 | 52 | 4 columns x 13 rows. Walk, idle, talk, and type, as below |
+| `employee_14.png` | 128 x 416 | 32 x 32 | 52 | 4 columns x 13 rows. Walk, idle, talk, and type, as below |
+| `employee_15.png` | 128 x 416 | 32 x 32 | 52 | 4 columns x 13 rows. Walk, idle, talk, and type, as below |
+| `employee_16.png` | 128 x 416 | 32 x 32 | 52 | 4 columns x 13 rows. Walk, idle, talk, and type, as below |
 
 ### Avatar poses and animation
 
@@ -246,6 +254,14 @@ amount to each RGB channel with 0-255 clamping.
 | 6 | `#c68c62` | `#3e2e2c` | beard | `#e0e0d8` | `#545c6e` | tie |
 | 7 | `#704838` | `#2e283a` | cap | `#40acac` | `#30344e` | None |
 | 8 | `#f8d2b2` | `#785cbc` | long | `#464a62` | `#70465a` | headphones |
+| 9 | `#f8d0b0` | `#ac3e2e` | ponytail | `#30427a` | `#ac926e` | scarf |
+| 10 | `#684232` | `#282028` | afro | `#ea7c36` | `#384c78` | earrings |
+| 11 | `#e8ba8c` | `#3e76c0` | bob | `#ee92b0` | `#5c3a68` | None |
+| 12 | `#fad8ba` | `#deb460` | beanie | `#965c3c` | `#46608a` | None |
+| 13 | `#b07854` | `#c8ccd6` | short | `#882e44` | `#626470` | glasses |
+| 14 | `#f4ceb0` | `#f270a8` | mohawk | `#30303e` | `#96363e` | None |
+| 15 | `#8a5a40` | `#b092dc` | headscarf | `#96d6b4` | `#323c64` | None |
+| 16 | `#e2b088` | `#ce6830` | bald | `#70b4e8` | `#46424a` | hood |
 
 <details>
 <summary>Exact RGBA by PNG</summary>
@@ -360,6 +376,37 @@ employee_8.png
   #00000000 #14122446 #222034ff #262838ff #282c44ff #464a62ff #5e3448ff
   #6246a6ff #643a4eff #68e0d0ff #70465aff #785cbcff #8e303cff #9276d6ff
   #d6b090ff #e6c0a0ff #f4f4ecff #f8d2b2ff
+employee_9.png
+  #00000000 #12245cff #14122446 #222034ff #262838ff #30427aff #8e303cff
+  #962818ff #9a805cff #9e2e38ff #a08662ff #ac3e2eff #ac926eff #c65848ff
+  #d04848ff #d6ae8eff #e6be9eff #f4f4ecff #f8d058ff #f8d0b0ff
+employee_10.png
+  #00000000 #120a12ff #14122446 #222034ff #262838ff #263a66ff #282028ff
+  #2c406cff #384c78ff #423a42ff #462010ff #563020ff #684232ff #8e303cff
+  #cc5e18ff #ea7c36ff #f4f4ecff #f8d058ff
+employee_11.png
+  #00000000 #14122446 #222034ff #262838ff #2860aaff #3e76c0ff #4a2856ff
+  #502e5cff #5890daff #5c3a68ff #8e303cff #c6986aff #d07492ff #d6a87aff
+  #e8ba8cff #ee92b0ff #f4f4ecff
+employee_12.png
+  #00000000 #14122446 #222034ff #262838ff #2a6c4aff #344e78ff #3a547eff
+  #46608aff #4a9c54ff #783e1eff #8e303cff #965c3cff #c89e4aff #d8b698ff
+  #deb460ff #e8c6a8ff #f4f4ecff #fad8baff
+employee_13.png
+  #00000000 #14122446 #222034ff #262838ff #343648ff #50525eff #565864ff
+  #626470ff #6a1026ff #882e44ff #8e303cff #8e5632ff #9e6642ff #b07854ff
+  #b2b6c0ff #c8ccd6ff #e2e6f0ff #f4f4ecff
+employee_14.png
+  #00000000 #121220ff #14122446 #222034ff #262838ff #30303eff #84242cff
+  #8a2a32ff #8e303cff #96363eff #d2ac8eff #e2bc9eff #f270a8ff #f4ceb0ff
+  #f4f4ecff #ff8ac2ff
+employee_15.png
+  #00000000 #14122446 #202a52ff #222034ff #262838ff #263058ff #323c64ff
+  #68381eff #78482eff #78b896ff #8a5a40ff #8e303cff #96d6b4ff #9a7cc6ff
+  #b092dcff #caacf6ff #f4f4ecff
+employee_16.png
+  #00000000 #14122446 #222034ff #262838ff #343038ff #3a363eff #46424aff
+  #5296caff #70b4e8ff #8e303cff #c08e66ff #ce6830ff #e2b088ff #f4f4ecff
 ```
 
 </details>

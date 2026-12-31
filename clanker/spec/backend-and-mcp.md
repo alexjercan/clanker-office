@@ -1003,7 +1003,7 @@ These functions are in `FloorApi` only. No MCP tool, no bridge action and no hoo
 
 ### 3.1 Limits
 
-An Office has 8 desks and 8 avatars, one agent for each. The shared engine allows
+An Office has 8 desks, one agent for each, and 16 avatars. The shared engine allows
 32 agents. Name 63 bytes, model 127 bytes, 32 skills for each agent.
 
 ### 3.2 Order of work in one tick
@@ -1128,7 +1128,8 @@ The usage-limit reason works only for Codex, Claude, and AGY models that start w
 | --- | --- | --- |
 | `id` | integer | always |
 | `parentId` | integer, 0 = none | always |
-| `desk`, `avatar` | 1 to 8 | always in an Office |
+| `desk` | 1 to 8 | always in an Office |
+| `avatar` | 1 to 16 | always in an Office |
 | `away` | 1 to 7 | if Away |
 | `substitute` | agent ID | if Away with a temporary lead |
 | `awayUntil` | Unix seconds | if known |

@@ -150,11 +150,47 @@ EMPLOYEES = (
     ((198, 140, 98), (62, 46, 44), "beard", (224, 224, 216), (84, 92, 110), "tie"),
     ((112, 72, 56), (46, 40, 58), "cap", (64, 172, 172), (48, 52, 78), None),
     ((248, 210, 178), (120, 92, 188), "long", (70, 74, 98), (112, 70, 90), "headphones"),
+    ((248, 208, 176), (172, 62, 46), "ponytail", (48, 66, 122), (172, 146, 110), "scarf"),
+    ((104, 66, 50), (40, 32, 40), "afro", (234, 124, 54), (56, 76, 120), "earrings"),
+    ((232, 186, 140), (62, 118, 192), "bob", (238, 146, 176), (92, 58, 104), None),
+    ((250, 216, 186), (222, 180, 96), "beanie", (150, 92, 60), (70, 96, 138), None),
+    ((176, 120, 84), (200, 204, 214), "short", (136, 46, 68), (98, 100, 112), "glasses"),
+    ((244, 206, 176), (242, 112, 168), "mohawk", (48, 48, 62), (150, 54, 62), None),
+    ((138, 90, 64), (176, 146, 220), "headscarf", (150, 214, 180), (50, 60, 100), None),
+    ((226, 176, 136), (206, 104, 48), "bald", (112, 180, 232), (70, 66, 74), "hood"),
 )
 
 
 def draw_hair(c, y, style, hair, direction):
     light, dark = shade(hair, 26), shade(hair, -22)
+    if style == "bald":
+        return
+    if style == "mohawk":
+        if direction == RIGHT:
+            c.rounded(9, y - 4, 12, 6, hair)
+            c.rect(8, y - 1, 3, 9, hair)
+            c.rect(11, y - 3, 7, 1, light)
+        else:
+            c.rounded(14, y - 4, 4, 14 if direction == UP else 9, hair)
+            c.rect(15, y - 3, 1, 5, light)
+        return
+    if style == "headscarf":
+        if direction == UP:
+            c.rounded(8, y - 1, 16, 16, hair)
+            c.rect(10, y + 13, 12, 1, dark)
+        elif direction == DOWN:
+            c.rounded(8, y - 1, 16, 6, hair)
+            c.rect(8, y + 3, 3, 10, hair)
+            c.rect(21, y + 3, 3, 10, hair)
+            c.rounded(9, y + 12, 14, 3, hair)
+            c.rect(11, y + 13, 10, 1, dark)
+        else:
+            c.rounded(8, y - 1, 14, 6, hair)
+            c.rect(8, y + 3, 7, 10, hair)
+            c.rounded(9, y + 12, 12, 3, hair)
+            c.rect(10, y + 13, 9, 1, dark)
+        c.rect(11, y, 7, 1, light)
+        return
     if direction == UP:
         c.rounded(9, y, 14, 11, hair)
         c.rect(11, y + 1, 7, 1, light)
@@ -210,6 +246,48 @@ def draw_hair(c, y, style, hair, direction):
             c.rect(13, y + 3, 6, 1, WHITE)
         else:
             c.rect(16, y + 4, 9, 2, shade(cap, -44))
+    elif style == "ponytail":
+        if direction == UP:
+            c.rounded(13, y + 5, 6, 13, hair)
+            c.rect(15, y + 8, 1, 7, light)
+            c.rect(14, y + 5, 4, 1, YELLOW)
+        elif direction == DOWN:
+            c.rounded(23, y + 2, 4, 9, hair)
+            c.rect(23, y + 3, 1, 2, YELLOW)
+        else:
+            c.rounded(4, y + 2, 5, 11, hair)
+            c.rect(5, y + 4, 1, 6, light)
+            c.rect(8, y + 3, 1, 3, YELLOW)
+    elif style == "afro":
+        if direction == UP:
+            c.ellipse(6, y - 5, 20, 18, hair)
+        elif direction == DOWN:
+            c.ellipse(6, y - 5, 20, 11, hair)
+            c.rounded(6, y, 3, 9, hair)
+            c.rounded(23, y, 3, 9, hair)
+        else:
+            c.ellipse(5, y - 5, 18, 11, hair)
+            c.rounded(5, y - 1, 9, 11, hair)
+        for x, height in ((11, 3), (15, 4), (19, 2), (13, 1), (17, 0)):
+            c.dot(x, y - height, light)
+    elif style == "bob":
+        if direction == UP:
+            c.rounded(8, y + 2, 16, 12, hair)
+            c.rect(9, y + 12, 14, 1, dark)
+        elif direction == DOWN:
+            c.rect(8, y + 3, 3, 10, hair)
+            c.rect(21, y + 3, 3, 10, hair)
+            c.rect(10, y + 4, 12, 2, hair)
+        else:
+            c.rect(8, y + 3, 6, 10, hair)
+            c.rect(8, y + 12, 6, 1, dark)
+            c.rect(14, y + 4, 7, 2, hair)
+    elif style == "beanie":
+        c.rounded(9, y - 3, 14, 7, GREEN_DARK)
+        c.rect(8, y + 2, 16, 3, GREEN)
+        for x in range(9, 24, 3):
+            c.rect(x, y + 2, 1, 3, GREEN_DARK)
+        c.rounded(14, y - 5, 4, 4, WHITE)
 
 
 def draw_person(employee, direction, pose, frame):
@@ -278,6 +356,19 @@ def draw_person(employee, direction, pose, frame):
             c.rect(21, body + 1 + max(-step, 0), 3, 4, shirt_dark)
             c.rect(21, body + 5 + max(-step, 0), 3, 2, skin)
 
+    if accessory == "scarf":
+        c.rect(12 if direction == RIGHT else 10, body + 1, 8 if direction == RIGHT else 12, 2, RED)
+        c.rect({DOWN: 18, RIGHT: 11, UP: 12}[direction], body + 2, 3, 4, RED_DARK)
+    elif accessory == "hood":
+        if direction == UP:
+            c.rounded(11, body, 10, 5, shirt_dark)
+        elif direction == DOWN:
+            c.rect(10, body + 1, 12, 1, shirt_dark)
+            c.rect(14, body + 2, 1, 3, WHITE)
+            c.rect(17, body + 2, 1, 3, WHITE)
+        else:
+            c.rounded(9, body, 5, 4, shirt_dark)
+
     # Head.
     if direction == RIGHT:
         c.rounded(9, head + 1, 13, 12, skin)
@@ -287,7 +378,7 @@ def draw_person(employee, direction, pose, frame):
         c.rect(10, head + 12, 12, 1, skin_dark)
         c.rect(8, head + 7, 1, 3, skin)
         c.rect(23, head + 7, 1, 3, skin)
-    if style == "beard":
+    if style in ("beard", "bald"):
         if direction == DOWN:
             c.rect(10, head + 10, 12, 3, hair)
             c.rect(9, head + 8, 2, 3, hair)
@@ -306,7 +397,7 @@ def draw_person(employee, direction, pose, frame):
         else:
             c.rect(x, head + 7, 2, 3, OUTLINE)
             c.dot(x, head + 7, WHITE)
-    if direction == DOWN and style != "beard":
+    if direction == DOWN and style not in ("beard", "bald"):
         c.dot(11, head + 10, shade(skin, -18))
         c.dot(20, head + 10, shade(skin, -18))
     if pose == TALK and direction != UP:
@@ -319,6 +410,9 @@ def draw_person(employee, direction, pose, frame):
             c.rect(x - 1, head + 6, 4, 1, DARK)
         if direction == DOWN:
             c.rect(15, head + 7, 2, 1, DARK)
+    if accessory == "earrings":
+        for x in {DOWN: (8, 23), RIGHT: (14,)}.get(direction, ()):
+            c.rect(x, head + 10, 1, 2, YELLOW)
     if accessory == "headphones":
         c.rect(10, head - 1, 12, 1, CYAN)
         if direction == RIGHT:
