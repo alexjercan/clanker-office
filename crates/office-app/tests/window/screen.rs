@@ -456,7 +456,10 @@ pub fn prepare_team(world: &World, project: &Path, team: &[AgentForm]) -> Vec<Ag
     let floor = world.open_at(project);
     LookSettings::save_sounds(&world.folders(), false).unwrap();
     let hire = |form: &AgentForm| {
-        let id = floor.hire_form(form.clone());
+        let id = floor.hire_form(AgentForm {
+            avatar: floor.free_look(),
+            ..form.clone()
+        });
         floor.wait_state(id, AgentState::Idle);
         id
     };

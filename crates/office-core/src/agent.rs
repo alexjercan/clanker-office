@@ -262,6 +262,8 @@ pub enum AgentError {
     NoDesk,
     #[error("This desk is taken.")]
     DeskTaken,
+    #[error("That look is already used by another employee.")]
+    AvatarTaken,
 }
 
 #[cfg(test)]

@@ -5,8 +5,8 @@ mod common;
 use std::fs;
 
 use common::{World, form, until};
-use office_core::agent::{AgentState, ProcessState};
-use office_core::api::{Command, MachineChange, Outcome};
+use office_core::agent::{AgentState, Avatar, ProcessState};
+use office_core::api::{AgentForm, Command, MachineChange, Outcome};
 use office_core::content::SkillId;
 use office_core::event::Activity;
 use office_core::harness::Harness;
@@ -687,6 +687,47 @@ fn fire_removes_the_tree_after_the_save() {
     let new = floor.hire("New", Harness::Claude, None);
     assert_eq!(new.get(), 4);
     assert_eq!(floor.run(Command::Select { agent: new }), Outcome::Done);
+}
+
+#[test]
+fn two_agents_cannot_have_the_same_look() {
+    const TAKEN: &str = "That look is already used by another employee.";
+    let look = |look| Avatar::new(look).unwrap();
+    let new = |name: &str, avatar| AgentForm {
+        avatar,
+        ..form(name, Harness::Claude, None)
+    };
+    let hire = |form| Command::Hire { desk: None, form };
+    let mut world = World::new();
+    let floor = world.open();
+    let ada = floor.hire_form(new("Ada", look(5)));
+    assert_eq!(floor.error(hire(new("Bob", look(5)))), TAKEN);
+    let bob = floor.hire_form(new("Bob", look(6)));
+    for id in [ada, bob] {
+        floor.wait_state(id, AgentState::Idle);
+    }
+    let edit = |agent, form| Command::Edit { agent, form };
+    assert_eq!(floor.error(edit(bob, new("Bob", look(5)))), TAKEN);
+    floor.run(edit(bob, new("Robert", look(6))));
+    floor.run(edit(bob, new("Robert", look(7))));
+    assert_eq!(floor.agent(bob).summary.avatar, look(7));
+    floor.run(Command::Fire { agent: ada });
+    let eve = floor.hire_form(new("Eve", look(5)));
+    floor.wait_state(eve, AgentState::Idle);
+    let file = floor.state_folder().join("floor.json");
+    drop(floor);
+    world.restart();
+
+    // An older office can have the same look twice. Both agents keep it.
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for agent in saved["agents"].as_array_mut().unwrap() {
+        agent["avatar"] = json!(5);
+    }
+    fs::write(&file, saved.to_string()).unwrap();
+    let floor = world.open();
+    floor.run(edit(bob, new("Bob", look(5))));
+    let bob = floor.agent(bob).summary;
+    assert_eq!((bob.name.as_str(), bob.avatar), ("Bob", look(5)));
 }
 
 #[test]

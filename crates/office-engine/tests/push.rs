@@ -462,7 +462,15 @@ fn the_bridge_reuses_agent_forms_and_updates_live_settings() {
     assert_eq!(floor.view().agent(id).unwrap().summary.name, "Ada edited");
     form["parent"] = json!(id);
     form["name"] = json!("New agent");
+    const TAKEN: &str = "That look is already used by another employee.";
+    let refused = call(json!({"type": "agent.hire", "form": form}), "failed");
+    assert_eq!(refused["error"], TAKEN, "{refused}");
+    form["avatar"] = json!(2);
     let created = call(json!({"type": "agent.hire", "form": form}), "created");
+    form["avatar"] = json!(1);
+    let edit = json!({"type": "agent.edit", "id": created["agent"], "form": form});
+    let refused = call(edit, "failed");
+    assert_eq!(refused["error"], TAKEN, "{refused}");
     let mut invalid = form.clone();
     invalid.as_object_mut().unwrap().remove("parent");
     call(

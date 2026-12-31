@@ -3,8 +3,8 @@
 mod common;
 
 use common::{World, form, until};
-use office_core::agent::{AgentState, AwayReason, ProcessState, TurnState};
-use office_core::api::{Command, Outcome};
+use office_core::agent::{AgentState, Avatar, AwayReason, ProcessState, TurnState};
+use office_core::api::{AgentForm, Command, Outcome};
 use office_core::harness::Harness;
 use office_core::transcript::{RecordBody, ToolState};
 
@@ -141,7 +141,10 @@ fn a_missing_harness_refuses_the_hire_and_makes_an_old_agent_away() {
         let floor = world.open();
         let error = floor.error(Command::Hire {
             desk: None,
-            form: form("Bob", harness, None),
+            form: AgentForm {
+                avatar: Avatar::new(2).unwrap(),
+                ..form("Bob", harness, None)
+            },
         });
         assert!(error.contains("on PATH"), "{error}");
         floor.prompt(id, "hello");

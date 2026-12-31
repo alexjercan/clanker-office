@@ -1,6 +1,6 @@
 //! The form that hires an agent and changes its settings.
 
-use office_core::agent::{AgentSummary, Avatar, Desk};
+use office_core::agent::{AVATAR_COUNT, AgentSummary, Avatar};
 use office_core::api::{AgentForm, AgentView, FloorView, SettingsApi};
 use office_core::content::{Prompt, SkillId};
 use office_core::harness::{
@@ -19,6 +19,9 @@ use crate::input::Key;
 
 const PROMPT_ROWS: i32 = 4;
 const PORTRAIT: f32 = 32.0;
+const AVATAR_COLUMNS: u8 = 8;
+const AVATAR_ROWS: u8 = AVATAR_COUNT.div_ceil(AVATAR_COLUMNS);
+const AVATAR_GAP: f32 = 2.0;
 /// Of the row for the token count.
 const THRESHOLD_PART: f32 = 0.36;
 /// The labeled rows of the left column above the last one, without the picture.
@@ -27,8 +30,9 @@ const WHEEL_LINES: i32 = 2;
 /// A padlock has 7 parts of the 9 parts of a line.
 const LOCK_LINE_PARTS: i32 = 9;
 const LOCK_PARTS: i32 = 7;
-/// Of the panel color over a locked picture.
+/// Of the panel color over a picture that the user cannot choose.
 const LOCKED_FADE: f32 = 0.45;
+const TAKEN_FADE: f32 = 0.7;
 
 const NAME: &str = "Name";
 const REPORTS_TO: &str = "Reports to";
@@ -92,6 +96,11 @@ impl Source<'_> {
             }
         }
         false
+    }
+
+    fn is_taken(&self, avatar: Avatar) -> bool {
+        let mut agents = self.floor.agents.iter();
+        agents.any(|agent| agent.summary.avatar == avatar)
     }
 
     fn is_available(&self, harness: Harness) -> bool {
@@ -211,8 +220,10 @@ fn default_thinking(harness: Harness) -> Thinking {
 }
 
 impl Form {
-    pub fn hire(source: &Source, desk: Desk, elapsed: f64) -> Self {
-        let mut form = Self::empty(Avatar::new(desk.get()).unwrap_or(Avatar::FIRST));
+    pub fn hire(source: &Source, elapsed: f64) -> Self {
+        // There are more looks than desks.
+        let free = Avatar::all().find(|avatar| !source.is_taken(*avatar));
+        let mut form = Self::empty(free.unwrap_or(Avatar::FIRST));
         form.set_threshold(AUTO_COMPACT_DEFAULT);
         let mut harnesses = [Harness::Codex].into_iter().chain(Harness::ALL);
         if let Some(harness) = harnesses.find(|harness| source.is_available(*harness)) {
@@ -367,8 +378,14 @@ impl Form {
         let (line, gap) = (ui.line, GAP as f32);
         let row = (line + 2 * FIELD_PAD) as f32;
         let picture = PORTRAIT * ui.scale;
-        let left_height =
-            (LEFT_ROWS * (line + GAP + row as i32) + line + GAP) as f32 + picture.floor();
+        let half = (area.width - 2.0 * gap) / 2.0;
+        let avatar_size = picture.min(half / f32::from(AVATAR_COLUMNS) - AVATAR_GAP);
+        let look = if agent.is_some() {
+            picture
+        } else {
+            f32::from(AVATAR_ROWS) * (avatar_size + AVATAR_GAP) - AVATAR_GAP
+        };
+        let left_height = (LEFT_ROWS * (line + GAP + row as i32) + line + GAP) as f32 + look.ceil();
         let content = (left_height as i32).max(area.height as i32);
         self.scroll = self.scroll.clamp(0, content - area.height as i32);
         let (accept, menu) = (ui.accept, self.menu);
@@ -376,7 +393,6 @@ impl Form {
         // A menu covers the form.
         ui.accept &= menu.is_none();
         ui.begin_clip(area);
-        let half = (area.width - 2.0 * gap) / 2.0;
         let top = area.y - self.scroll as f32;
         let mut left = Column {
             x: area.x,
@@ -412,8 +428,8 @@ impl Form {
             ui.portrait(agent.avatar, picture);
             ui.fill(picture, panel.fade(LOCKED_FADE));
         } else {
-            let row = left.row(ui, LOOK, picture);
-            self.avatars(ui, row);
+            let place = left.row(ui, LOOK, look);
+            self.avatars(ui, source, place, avatar_size);
         }
         let harness = self.harness.map_or(NO_HARNESS, Harness::label);
         let mut harness_box = Rect::default();
@@ -524,11 +540,24 @@ impl Form {
         }
     }
 
-    fn avatars(&mut self, ui: &mut Ui, row: Rect) {
-        let step = row.width / f32::from(office_core::agent::AVATAR_COUNT);
-        let size = row.height.min(step - 2.0);
-        for (i, avatar) in Avatar::all().enumerate() {
-            let area = Rect::new(row.x + i as f32 * step, row.y, size, size);
+    /// A look that another agent has is gray, and a click on it does nothing.
+    fn avatars(&mut self, ui: &mut Ui, source: &Source, place: Rect, size: f32) {
+        let step = place.width / f32::from(AVATAR_COLUMNS);
+        for (i, avatar) in (0..).zip(Avatar::all()) {
+            let (column, row) = (i % AVATAR_COLUMNS, i / AVATAR_COLUMNS);
+            let area = Rect::new(
+                place.x + f32::from(column) * step,
+                place.y + f32::from(row) * (size + AVATAR_GAP),
+                size,
+                size,
+            );
+            if source.is_taken(avatar) {
+                let (border, panel) = (ui.theme.border, ui.theme.panel);
+                ui.bordered(area, border, panel);
+                ui.portrait(avatar, area);
+                ui.fill(area, panel.fade(TAKEN_FADE));
+                continue;
+            }
             ui.choice_box(area, self.avatar == avatar);
             ui.portrait(avatar, area);
             if ui.is_clicked(AVATAR, &avatar.to_string(), area) {

@@ -1003,8 +1003,10 @@ These functions are in `FloorApi` only. No MCP tool, no bridge action and no hoo
 
 ### 3.1 Limits
 
-An Office has 8 desks, one agent for each, and 16 avatars. The shared engine allows
-32 agents. Name 63 bytes, model 127 bytes, 32 skills for each agent.
+An Office has 8 desks, one agent for each, and 16 avatars. Two agents of a floor cannot get the
+same avatar: a hire, or an edit to another avatar, then fails with "That look is already used by
+another employee.". An older floor can have an avatar twice, and each agent keeps it. The shared
+engine allows 32 agents. Name 63 bytes, model 127 bytes, 32 skills for each agent.
 
 ### 3.2 Order of work in one tick
 

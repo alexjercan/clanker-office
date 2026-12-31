@@ -195,7 +195,7 @@ impl Computer {
         let agent = place.agent_at(desk);
         let form = match agent {
             Some(agent) => Form::edit(agent),
-            None => Form::hire(&place.source(), desk, elapsed),
+            None => Form::hire(&place.source(), elapsed),
         };
         let chat = agent.map(|agent| Chat::open(place.floor, agent.summary.id, elapsed));
         Self {

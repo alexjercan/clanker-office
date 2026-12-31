@@ -147,6 +147,7 @@ fn a_free_to_do_wakes_one_agent_only() {
     let floor = world.open();
     let auto = |name, harness| AgentForm {
         auto_claim_todos: true,
+        avatar: floor.free_look(),
         ..form(name, harness, None)
     };
     let ada = floor.hire_form(auto("Ada", Harness::Claude));

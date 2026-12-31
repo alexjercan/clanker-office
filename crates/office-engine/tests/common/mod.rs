@@ -369,8 +369,17 @@ impl Floor<'_> {
         }
     }
 
+    pub fn free_look(&self) -> Avatar {
+        let agents = self.view().agents.clone();
+        let is_free = |look: &Avatar| agents.iter().all(|agent| agent.summary.avatar != *look);
+        Avatar::all().find(is_free).expect("a look is free")
+    }
+
     pub fn hire(&self, name: &str, harness: Harness, parent: Option<AgentId>) -> AgentId {
-        let id = self.hire_form(form(name, harness, parent));
+        let id = self.hire_form(AgentForm {
+            avatar: self.free_look(),
+            ..form(name, harness, parent)
+        });
         self.wait_state(id, AgentState::Idle);
         id
     }

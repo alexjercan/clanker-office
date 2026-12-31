@@ -1,6 +1,6 @@
 //! What the user and the agents can change: agents, prompts, questions and messages.
 
-use office_core::agent::{AWAY_USER_HINT, AgentError, Desk, ProcessState, TurnState};
+use office_core::agent::{AWAY_USER_HINT, AgentError, Avatar, Desk, ProcessState, TurnState};
 use office_core::api::{AgentForm, Outcome};
 use office_core::content::check_skills;
 use office_core::floor::{InitialPrompt, QueuedMessage};
@@ -48,6 +48,10 @@ impl State {
         Ok(())
     }
 
+    fn avatar_is_free(&self, avatar: Avatar) -> bool {
+        self.agents().all(|agent| agent.avatar != avatar)
+    }
+
     pub fn check_hire(&self, desk: Option<Desk>, form: &AgentForm) -> Result<Desk, String> {
         let without_parent = AgentForm {
             parent: None,
@@ -60,6 +64,9 @@ impl State {
             .ok_or_else(|| AgentError::NoDesk.to_string())?;
         if desk.is_some_and(|desk| !self.desk_is_free(desk)) {
             return Err(AgentError::DeskTaken.to_string());
+        }
+        if !self.avatar_is_free(form.avatar) {
+            return Err(AgentError::AvatarTaken.to_string());
         }
         self.check_form(None, form)
             .map_err(|error| error.to_string())?;
@@ -82,6 +89,10 @@ impl State {
         let agent = self.agent(id).ok_or(text::UNKNOWN_AGENT)?;
         self.check_form(Some(id), form)
             .map_err(|error| error.to_string())?;
+        // Agents of an older office can have the same look. Each one can keep it.
+        if form.avatar != agent.avatar && !self.avatar_is_free(form.avatar) {
+            return Err(AgentError::AvatarTaken.to_string());
+        }
         if form.config == agent.config {
             return Ok(None);
         }

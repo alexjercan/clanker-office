@@ -1,8 +1,8 @@
 //! The computer of a desk.
 
 use office_app::input::{Event, Key, Modifiers, Poll};
-use office_app::ui::canvas::Point;
-use office_core::agent::{Away, AwayReason, Desk, TurnState};
+use office_app::ui::canvas::{Point, Rect};
+use office_core::agent::{Avatar, Away, AwayReason, Desk, TurnState};
 use office_core::api::{AgentForm, Command, FloorApi, SettingsApi};
 use office_core::harness::{AgentConfig, Harness, Thinking};
 use office_core::ids::QuestionId;
@@ -140,6 +140,83 @@ fn a_free_desk_has_a_form_for_a_new_agent() {
     assert_eq!(form.initial_prompt, "Build things.");
     let skills: Vec<&str> = form.skills.iter().map(|skill| skill.as_str()).collect();
     assert_eq!(skills, ["todos"]);
+}
+
+#[test]
+fn a_look_that_another_agent_has_cannot_be_chosen() {
+    let floor = floor(1, "/projects/alpha", &["Ada", "Bob", "Cleo"]);
+    let look = |id, look| {
+        floor.change_agent(id, |agent| {
+            agent.summary.avatar = Avatar::new(look).unwrap();
+        });
+    };
+    look(3, 9);
+    let mut desktop = open(&floor, 8);
+    let first = desktop.control("Avatar", "3").unwrap();
+    let step = desktop.control("Avatar", "4").unwrap().x - first.x;
+    assert_eq!(desktop.items("Avatar").len(), 13);
+    for taken in ["1", "2", "9"] {
+        assert!(desktop.control("Avatar", taken).is_none(), "{taken}");
+    }
+    let hired = |desktop: &mut Desktop| {
+        floor.take_commands();
+        floor.fail_next("Not now.");
+        desktop.press("Hire", "");
+        match floor.take_commands().as_slice() {
+            [Command::Hire { form, .. }] => form.avatar.get(),
+            commands => panic!("{commands:?}"),
+        }
+    };
+    desktop.fill("Name", "Dan");
+    assert_eq!(hired(&mut desktop), 3, "the first free look");
+    // The place of look 2.
+    let middle = first.center();
+    desktop.click_at(Point {
+        x: middle.x - step,
+        ..middle
+    });
+    assert_eq!(hired(&mut desktop), 3);
+    desktop.press("Avatar", "16");
+    assert_eq!(hired(&mut desktop), 16);
+
+    // The look of an agent that left is free again.
+    floor.change(|view| view.agents.retain(|agent| agent.summary.id != agent_id(2)));
+    desktop.frame();
+    desktop.press("Avatar", "2");
+    assert_eq!(hired(&mut desktop), 2);
+}
+
+#[test]
+fn the_looks_are_in_two_rows_in_each_window() {
+    let floor = floor(1, "/projects/alpha", &[]);
+    for size in [(1280, 720), (960, 512), (640, 360)] {
+        let mut desktop = Desktop::new(std::slice::from_ref(&floor));
+        desktop.size = size;
+        desktop.frame();
+        desktop.open_desk(4);
+        let mut areas: Vec<Rect> = Vec::new();
+        for i in 1..=16 {
+            let look = i.to_string();
+            let harness = desktop.find("Reports to").unwrap().center();
+            for _ in 0..20 {
+                if desktop.control("Avatar", &look).is_some() {
+                    break;
+                }
+                desktop.wheel(harness, -1.0);
+            }
+            areas.push(desktop.control("Avatar", &look).expect(&look));
+        }
+        let (top, bottom) = areas.split_at(8);
+        for (above, below) in top.iter().zip(bottom) {
+            assert_eq!(above.y, top[0].y, "{size:?}");
+            assert_eq!((below.x, below.y), (above.x, bottom[0].y), "{size:?}");
+            assert!(below.y >= above.bottom(), "{size:?}");
+        }
+        assert!(top.windows(2).all(|pair| pair[1].x >= pair[0].right()));
+        let label = desktop.find("Harness").unwrap();
+        assert!(label.y >= bottom[0].bottom(), "{size:?}");
+        assert!(top.iter().all(|area| area.width >= 24.0), "{size:?}");
+    }
 }
 
 #[test]

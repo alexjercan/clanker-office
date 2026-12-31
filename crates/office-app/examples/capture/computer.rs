@@ -259,6 +259,32 @@ fn hire(stage: &mut Stage) {
     stage.move_to(560.0, 180.0);
 }
 
+/// Five of the looks are taken.
+fn hire_looks(stage: &mut Stage) {
+    stage.choices();
+    for (id, (name, look)) in (1..).zip([
+        ("Ada", 1),
+        ("Bob", 4),
+        ("Cleo", 7),
+        ("Dan", 10),
+        ("Eve", 16),
+    ]) {
+        stage.hire(id, name, id as u8);
+        stage.floor.change_agent(id, |agent| {
+            agent.summary.avatar = Avatar::new(look).unwrap();
+        });
+    }
+    stage.open_desk(7);
+    stage.steps.push(Step::Text("Finn"));
+    stage.scroll("Reports to", "Avatar", "15");
+    stage.choose("Avatar", "12");
+}
+
+fn hire_looks_small(stage: &mut Stage) {
+    stage.size = (640, 360);
+    hire_looks(stage);
+}
+
 fn menu(stage: &mut Stage) {
     hire(stage);
     stage.scroll("Reports to", "Harness", "");
@@ -948,6 +974,8 @@ pub(crate) use themes;
 
 /// They are new in version 2.
 pub const FORM_SCENES: &[Scene] = themes! {
+    "v2-hire-looks", hire_looks, TEAM_IDLE;
+    "v2-hire-looks-small", hire_looks_small, TEAM_IDLE;
     "v2-settings", settings, ADA;
     "v2-settings-recording", settings_recording, ADA;
 };
